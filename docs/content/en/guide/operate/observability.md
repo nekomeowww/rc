@@ -1,21 +1,15 @@
 # Observability
 
-This page helps you collect metrics and traces from `rc`, and alert on <RcWorkspace /> starts, archive failures, configuration reloads, and gateway errors.
+`rc` exports metrics and distributed traces through two telemetry pipelines for monitoring <RcWorkspace /> startups, archive operations, config reloads, and gateway traffic:
 
-`rc` has two telemetry outputs:
-
-| Output | Where | What |
+| Output | Component | Signals |
 | --- | --- | --- |
-| <TechPrometheus /> endpoint (`:8443/metrics`) | `rc-controller-manager` | controller-runtime metrics: `controller_runtime_*`, `workqueue_*`, and process metrics |
-| <TechOpenTelemetry /> SDK (`OTEL_*`) | `rc-controller-manager` and `rc-data-plane-gateway` | Domain metrics (`rc.workspace.*`, `rc.manager.*`, `rc.datad.*`), distributed traces, and <TechGo /> runtime metrics |
-
-Use this page when you connect `rc` to Prometheus, an OpenTelemetry Collector, or an OTLP backend.
+| <TechPrometheus /> endpoint (`:8443/metrics`) | `rc-controller-manager` | controller-runtime (`controller_runtime_*`, `workqueue_*`) and process metrics |
+| <TechOpenTelemetry /> SDK (`OTEL_*`) | `rc-controller-manager`, `rc-data-plane-gateway` | Domain metrics (`rc.workspace.*`, `rc.manager.*`, `rc.datad.*`), distributed traces, and <TechGo /> runtime metrics |
 
 ## Prerequisites {#prerequisites}
 
-You need a <TechPrometheus /> that can scrape the cluster, or an <TechOpenTelemetry />
-Collector or OTLP endpoint. The commands assume the <TechHelm /> release `rc` in
-the <KubernetesNamespace>namespace</KubernetesNamespace> `rc-system`.
+Requires a <TechPrometheus /> scraper, an <TechOpenTelemetry /> Collector, or an OTLP-compatible backend. Commands assume <TechHelm /> release `rc` in <KubernetesNamespace>namespace</KubernetesNamespace> `rc-system`.
 
 <Prerequisites>
 <Prerequisite title="The metrics Service exists" command="kubectl -n rc-system get svc rc-controller-manager-metrics-service">
@@ -31,11 +25,11 @@ Empty output means OpenTelemetry export is off. See [Export OpenTelemetry](#expo
 </Prerequisite>
 </Prerequisites>
 
-## Scrape the metrics endpoint
+## Scrape the metrics endpoint {#scrape-the-metrics-endpoint}
 
-`rc-controller-manager` serves <TechPrometheus /> metrics when `--metrics-bind-address` is not `0`. The binary default is `0`. <TechHelm /> and Kustomize turn on `:8443` over HTTPS with <Kubernetes /> <KubernetesServiceAccount /> authentication and authorization. In the Helm chart, `metrics.enabled` is `true` and `metrics.serviceMonitor.enabled` is `false` by default.
+`rc-controller-manager` serves <TechPrometheus /> metrics whenever `--metrics-bind-address` is non-zero (binary default is `0`). Both <TechHelm /> and Kustomize bind `:8443` over HTTPS protected by <Kubernetes /> <KubernetesServiceAccount /> authentication and authorization. The chart sets `metrics.enabled: true` and `metrics.serviceMonitor.enabled: false` by default.
 
-Turn on the endpoint and a Prometheus Operator `ServiceMonitor` in your Helm values:
+Enable both the endpoint and a Prometheus Operator `ServiceMonitor` in Helm values:
 
 ```yaml
 metrics:
@@ -47,19 +41,19 @@ metrics:
 <details>
 <summary>Kustomize patches for metrics and <code>ServiceMonitor</code></summary>
 
-If you deploy with Kustomize, turn on `config/default/manager_metrics_patch.yaml` (`--metrics-bind-address=:8443`) and `config/prometheus/monitor.yaml`. If you use cert-manager, also include `config/prometheus/monitor_tls_patch.yaml`.
+With Kustomize, enable `config/default/manager_metrics_patch.yaml` (`--metrics-bind-address=:8443`) and `config/prometheus/monitor.yaml`. Include `config/prometheus/monitor_tls_patch.yaml` when using cert-manager.
 
 </details>
 
-## Export OpenTelemetry
+## Export OpenTelemetry {#export-opentelemetry}
 
-`rc-controller-manager` and `rc-data-plane-gateway` turn on <TechOpenTelemetry /> through `autoexport` when `OTEL_SDK_DISABLED` is not `true` and at least one of these is set:
+`rc-controller-manager` and `rc-data-plane-gateway` activate <TechOpenTelemetry /> via `autoexport` when `OTEL_SDK_DISABLED` is not `true` and at least one of the following is set:
 
 - `OTEL_EXPORTER_OTLP_ENDPOINT`
-- A signal-specific endpoint (`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`)
+- A per-signal endpoint (`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`)
 - An explicit exporter (`OTEL_METRICS_EXPORTER` or `OTEL_TRACES_EXPORTER`)
 
-Set OTLP export on `rc-controller-manager` with <TechHelm /> `extraEnv` (or `extraEnvFrom` for secret headers):
+Configure OTLP export on `rc-controller-manager` via <TechHelm /> `extraEnv` (use `extraEnvFrom` for secret auth headers):
 
 ```yaml
 extraEnv:
@@ -72,15 +66,15 @@ extraEnv:
 ```
 
 > [!NOTE]
-> When an OpenTelemetry Collector <TechPrometheus /> exporter scrapes metrics, or when a Prometheus-compatible backend ingests OTLP, dot-separated metric and attribute names change to underscores. Monotonic counters gain `_total`, and histograms with unit `s` gain `_seconds_{bucket,sum,count}` (for example, `rc.workspace.start.duration` becomes `rc_workspace_start_duration_seconds_bucket`).
+> When scraped through an OpenTelemetry Collector <TechPrometheus /> exporter or ingested via OTLP into a Prometheus-compatible backend, dots in metric and attribute names become underscores, monotonic counters receive `_total`, and histograms with unit `s` expand to `_seconds_{bucket,sum,count}` (for example, `rc.workspace.start.duration` → `rc_workspace_start_duration_seconds_bucket`).
 
-## Key metrics
+## Key metrics {#key-metrics}
 
-`internal/metrics/` and `internal/managerconfig/` emit the metrics and attributes below. Every attribute has few values and never contains <RcWorkspace /> names or <KubernetesNamespace>namespaces</KubernetesNamespace>.
+Emitted from `internal/metrics/` and `internal/managerconfig/`. All attributes are bounded low-cardinality enums and never include <RcWorkspace /> names or <KubernetesNamespace>namespaces</KubernetesNamespace>.
 
 - **`rc.workspace.*`** (`rc-controller-manager`): Workspace counts, start/suspend/state durations, CPU/memory/storage capacity, active executions, mounts, and secrets.
-- **`rc.manager.*`** (`rc-controller-manager`): `rc-manager-config` reload outcomes, generation, and `rollouts.*` evaluations.
-- **`rc.datad.*`** (`rc-data-plane-gateway`): Active connections/<TechSSH /> channels, connection and request durations, status codes, and network I/O bytes.
+- **`rc.manager.*`** (`rc-controller-manager`): `rc-manager-config` reload outcomes, active generation, and `rollouts.*` evaluations.
+- **`rc.datad.*`** (`rc-data-plane-gateway`): Active connections and <TechSSH /> channels, connection and request latency, status codes, errors, and network I/O bytes.
 
 <details>
 <summary>Workspace Lifecycle &amp; Capacity (<code>rc.workspace.*</code>)</summary>
@@ -130,9 +124,9 @@ extraEnv:
 
 </details>
 
-## Query and alert
+## Query and alert {#query-and-alert}
 
-The queries use the <TechPrometheus /> names described in the note under [Export OpenTelemetry](#export-opentelemetry).
+Queries below use the <TechPrometheus /> naming conversion described under [Export OpenTelemetry](#export-opentelemetry).
 
 <details>
 <summary>PromQL queries (start success rate, P50/P95 latency, suspend duration, storage errors)</summary>
@@ -162,16 +156,16 @@ sum(rate(controller_runtime_reconcile_errors_total{controller="workspace"}[5m]))
 
 </details>
 
-| Alert | Condition | Action |
+| Alert | Trigger condition | Operator response |
 | --- | --- | --- |
 | **Low <RcWorkspace /> Start Success Rate** | Start success rate `< 0.95` for `10m` | Group `rc_workspace_starts_total{rc_workspace_outcome="failure"}` by `error_type` and run `rcctl doctor`. |
-| **Elevated Cold / Resume Latency** | P95 `rc_workspace_start_duration_seconds_bucket` exceeds your cluster baseline for `15m` | Check <KubernetesNode>node</KubernetesNode> provisioning, image cache hits, and [Performance](performance.md). |
+| **Elevated Cold / Resume Latency** | P95 `rc_workspace_start_duration_seconds_bucket` exceeds cluster baseline for `15m` | Check <KubernetesNode>node</KubernetesNode> provisioning, image cache hits, and [Performance](performance.md). |
 | **Storage / Archive Failure Spike** | `error_type="storage_error"` rate `> 0.05` or `controller_runtime_reconcile_errors_total{controller="workspace"}` sustained for `10m` | Inspect `status.storageArchive.state=Failed` Workspaces, <TechS3 /> credentials, and Kopia or `ext4-block` <KubernetesJob /> logs. |
-| **Manager Config Reload Failed** | `rc_manager_config_last_reload_success == 0` for `5m` | Check `ConfigReloadFailed` events on `rc-manager-config`. The active config stays on the previous valid generation. |
-| **Gateway 5xx / Upstream Errors** | `rate(rc_datad_requests_total{rc_datad_status="5xx"}[5m]) > 0` or `rc_datad_outcome="upstream_error"` | Verify SPIFFE SVIDs and `rc-data-plane-gateway` reachability. See [Sandbox Gateway](security/sandbox-gateway.md). |
+| **Manager Config Reload Failed** | `rc_manager_config_last_reload_success == 0` for `5m` | Inspect `ConfigReloadFailed` events on `rc-manager-config`; active config stays pinned to the last valid generation. |
+| **Gateway 5xx / Upstream Errors** | `rate(rc_datad_requests_total{rc_datad_status="5xx"}[5m]) > 0` or `rc_datad_outcome="upstream_error"` | Verify SPIFFE SVIDs and `rc-data-plane-gateway` connectivity ([Sandbox Gateway](security/sandbox-gateway.md)). |
 
-## Next steps
+## Next steps {#next-steps}
 
-- [Performance](performance.md): reference baselines to compare your metrics with.
-- [Progressive Rollouts](../../configuration/rollouts.md): compare a canary with the baseline.
-- [Doctor](doctor.md): diagnose a failing <RcWorkspace />.
+- [Performance](performance.md): reference latency baselines for alert thresholds.
+- [Progressive Rollouts](../../configuration/rollouts.md): compare canary cohorts against baseline metrics.
+- [Doctor](doctor.md): diagnose failing <RcWorkspace>Workspaces</RcWorkspace>.

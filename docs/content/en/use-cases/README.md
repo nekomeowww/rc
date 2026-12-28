@@ -1,14 +1,12 @@
 # Use cases
 
-This page points you to the guide for a common workload on rc.
+Whether you are running desktop apps for Computer Use agents, serving coding sandboxes over E2B or OpenSandbox, or standardizing toolchains across a team, pick the guide that matches what you want to build on `rc`.
 
-Each guide starts from a cluster that already runs rc. If you do not have one
-yet, start with [Installation](../guide/deploy/installation.md) and the
-[Quick start](../guide/get-started/quick-start.md).
+These guides assume you already have a cluster running `rc`. If you are starting from scratch, follow [Installation](../guide/deploy/installation.md) and the [Quick start](../guide/get-started/quick-start.md) first.
 
 ## Pick a guide
 
-| You want to | Read |
+| What you want to do | Where to start |
 | --- | --- |
 | Run desktop apps, headless browsers, or Computer Use with AUV on <TechLinux /> | [Run GUI applications](run-gui-apps.md) |
 | Run Electron or other GUI apps on native <TechWindows /> | [Windows 11](../guide/deploy/targets/for-windows-11-cluster.md) |
@@ -19,5 +17,5 @@ yet, start with [Installation](../guide/deploy/installation.md) and the
 
 ## Next steps
 
-- [Concepts](../guide/get-started/concepts.md): the resources these guides use.
-- [Support matrix](../guide/deploy/support-matrix.md): what each platform supports.
+- [Concepts](../guide/get-started/concepts.md): how the core `rc` resources fit together.
+- [Support matrix](../guide/deploy/support-matrix.md): feature coverage and maturity across platforms and runtimes.

@@ -5,9 +5,7 @@ import VariantTabs from '../../../../../.vitepress/components/environments/Varia
 
 # PyTorch 环境 {#example-pytorch}
 
-目标：一个包含 <TechPython /> 和 <TechPyTorch /> 的 `torch` <RcPrefixEnvironment>Prefix 环境</RcPrefixEnvironment>，供只用 CPU 的 <RcWorkspace /> 或带 NVIDIA GPU 的 Workspace 使用。
-
-rc 通过 `pixi` overlay 安装 Python 软件包，没有 `uv` 或 `pip` 类型的 overlay。下面的 overlay 从 conda-forge 获取 PyTorch，conda-forge 同时提供 CUDA 库，所以 <RcRunnerImage>runner 镜像</RcRunnerImage>不需要 CUDA 工具包。
+为纯 CPU 实验环境或 NVIDIA GPU 训练 <RcWorkspace /> 构建共享的 <TechPython /> + <TechPyTorch /> <RcPrefixEnvironment>Prefix 环境</RcPrefixEnvironment>；`rc` 通过 `pixi` overlay 安装 Python 依赖（暂不提供 `uv` 或 `pip` 类型的 overlay），从 conda-forge 拉取 PyTorch 时会一并携带 CUDA 库，因此 <RcRunnerImage>runner 镜像</RcRunnerImage>无需预装 CUDA 工具包。
 
 ## 前提条件 {#prerequisites}
 
@@ -16,29 +14,29 @@ kubectl get storageclass
 kubectl get nodes -o custom-columns='NAME:.metadata.name,GPU:.status.allocatable.nvidia\.com/gpu'">
 <Prerequisite title="rcctl 能访问命名空间" command="rcctl -n <namespace> env list">
 
-已安装 `rcctl`，且 kubeconfig 指向该集群。见[命令行界面](../../cli/README.md#install)。
+确认已安装 <Rcctl />，且 kubeconfig 指向目标集群（安装见[命令行界面](../../cli/README.md#install)）。
 
 </Prerequisite>
-<Prerequisite title="能克隆卷的 StorageClass" command="kubectl get storageclass">
+<Prerequisite title="支持克隆卷的 StorageClass" command="kubectl get storageclass">
 
-它必须由 <KubernetesCSI>CSI 驱动</KubernetesCSI>提供。用 `--storage-class` 指定，或把它设为默认。Kind 的 `standard` 类不能克隆卷。见[StorageClass 要求](../../operate/storage-volumes.md#storageclass-requirements)。
+需选用底层 <KubernetesCSI>CSI 驱动</KubernetesCSI>支持<KubernetesCSIVolumeClone>卷克隆</KubernetesCSIVolumeClone>的 <KubernetesStorageClass />，通过 `--storage-class` 指定或设为默认类（Kind 的 `standard` 不支持克隆，详见[StorageClass 要求](../../operate/storage-volumes.md#storageclass-requirements)）。
 
 </Prerequisite>
 <Prerequisite title="Build Pod 能访问软件包来源">
 
-Build（构建）会在集群内下载 <RcEnvSpec /> 中列出的内容，例如 conda-forge 软件包或工具发行版。
+每次<RcEnvironmentBuild>环境构建</RcEnvironmentBuild>都会在集群内拉取 <RcEnvSpec /> 声明的 conda-forge 软件包。
 
 </Prerequisite>
 <Prerequisite title="GPU 节点（仅 GPU 版本需要）" command="kubectl get nodes -o custom-columns='NAME:.metadata.name,GPU:.status.allocatable.nvidia\.com/gpu'">
 
-至少一个<KubernetesNode>节点</KubernetesNode>列出可分配的 `nvidia.com/gpu`。只用 CPU 的 Workspace 可以跳过。见 [GPU](../../deploy/features/gpu.md)。
+至少有一个<KubernetesNode>节点</KubernetesNode>报告可分配的 `nvidia.com/gpu`（纯 CPU 场景可跳过，详见 [GPU](../../deploy/features/gpu.md)）。
 
 </Prerequisite>
 </Prerequisites>
 
 ## 步骤 {#steps}
 
-1. 编写 <RcEnvSpec />。选择你需要的版本：
+1. 按目标硬件编写 <RcEnvSpec />：
 
    <VariantTabs :labels="['CPU', 'GPU (CUDA)']" group="torch">
    <VariantTab label="CPU">
@@ -101,7 +99,7 @@ Build（构建）会在集群内下载 <RcEnvSpec /> 中列出的内容，例如
    </VariantTab>
    </VariantTabs>
 
-2. 创建并构建<RcWorkspaceEnvironment>环境</RcWorkspaceEnvironment>。CUDA 版 <TechPyTorch /> 会占用数 GiB，所以给卷留出空间：
+2. 创建并构建<RcWorkspaceEnvironment>环境</RcWorkspaceEnvironment>（CUDA 版 <TechPyTorch /> 占用数 GiB，需给卷留足空间）：
 
    <VariantTabs :labels="['CPU', 'GPU (CUDA)']" group="torch">
    <VariantTab label="CPU">
@@ -124,9 +122,9 @@ Build（构建）会在集群内下载 <RcEnvSpec /> 中列出的内容，例如
    </VariantTab>
    </VariantTabs>
 
-   overlay 安装到 `/opt/rc/envs/<name>/python`。它的 <RcActivation>Activation</RcActivation>（激活）会把 pixi 环境的 `bin` 放到 `PATH` 中，并设置 `CONDA_PREFIX`。
+   该 overlay 会安装到 `/opt/rc/envs/<name>/python`，并由 <RcActivation>Activation</RcActivation> 将 pixi 环境的 `bin` 目录加入 `PATH`，同时设置 `CONDA_PREFIX`。
 
-3. 把它挂接为默认环境。对于 GPU 版本，用 `--gpu` 申请 GPU（参见 [GPU](../../deploy/features/gpu.md)）：
+3. 将环境挂接为默认环境（GPU 版本通过 `--gpu` 申请 GPU，详见 [GPU](../../deploy/features/gpu.md)）：
 
    <VariantTabs :labels="['CPU', 'GPU (CUDA)']" group="torch">
    <VariantTab label="CPU">
@@ -151,25 +149,25 @@ Build（构建）会在集群内下载 <RcEnvSpec /> 中列出的内容，例如
    </VariantTab>
    </VariantTabs>
 
-4. 检查 PyTorch 能否加载，以及在 GPU <RcWorkspace /> 中能否看到 GPU：
+4. 验证 PyTorch 能否正常导入，并在 GPU <RcWorkspace /> 中确认 CUDA 可用：
 
    ```sh
    rcctl -n development exec train -- nvidia-smi
    rcctl -n development exec train -- python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
    ```
 
-   在 GPU Workspace 中，最后一行以 `True` 结尾。在 CPU Workspace 中，请在 `notebook` 里运行这条 `python` 命令，它会输出 `False`。
+   在 `train` 上最后一行应输出 `True`；纯 CPU 场景改为在 `notebook` 中运行该 `python` 命令，预期输出 `False`。
 
 注意事项：
 
-- **驱动。** <KubernetesNode>节点</KubernetesNode>上的 NVIDIA 驱动必须支持 `cuda-version` 固定的 CUDA 版本。`nvidia-smi` 输出头部的 `CUDA Version` 是驱动支持的最高版本。rc 不检查这一点：当前修订版本会拒绝 `platform.cudaDriverMin`。如果 `torch.cuda.is_available()` 输出 `False`，请检查 Workspace 是否申请了 GPU、是否使用了 CUDA 版本，以及驱动是否足够新。
-- **运行时类。** <TechGvisor /> 和 <TechKata /> 需要各自的 GPU 支持。参见[匹配运行时](../../deploy/features/gpu.md#match-the-runtime)。
-- **大小和下载。** <RcEnvironmentRevision>Revision</RcEnvironmentRevision>（修订版本）只保留安装好的环境，不保留 pixi 的下载缓存，所以每次 Build（构建）都会重新下载软件包。每个 Workspace 都会得到卷的一个<KubernetesCSIVolumeClone>克隆</KubernetesCSIVolumeClone>。
-- **可重复的 Build。** 没有 `pixi.lock` 时，每次 Build 都会解析出最新版本。请在本地运行 `pixi lock`，并把 `pixi.lock` 加到 `files` 下。一个 overlay 的文件最多 192 KiB，所以 `platforms` 只保留你用到的平台。
-- **只读。** Prefix 目录在 Workspace 中是只读的，所以向它 `pip install` 会失败。请把软件包加到 `pixi.toml` 中（PyPI 软件包加到 `[pypi-dependencies]`），然后重新构建。PyTorch 自己的缓存（例如下载到 `~/.cache/torch` 的权重）写入可写的 home。
+- **驱动兼容性：**<KubernetesNode>节点</KubernetesNode>上的 NVIDIA 驱动必须支持 `cuda-version` 指定的 CUDA 版本（以 `nvidia-smi` 顶部的 `CUDA Version` 为准）。当前版本的 `rc` 尚未自动校验驱动版本，会拒绝 `platform.cudaDriverMin`。若 `torch.cuda.is_available()` 返回 `False`，请依次确认 Workspace 申请了 `--gpu`、挂接了 `torch-cuda` 且节点驱动满足要求。
+- **运行时类：**<TechGvisor /> 和 <TechKata /> 需要各自启用 GPU 支持，详见[匹配运行时](../../deploy/features/gpu.md#match-the-runtime)。
+- **容量与重复下载：**每个 <RcEnvironmentRevision>Revision</RcEnvironmentRevision> 只保留安装后的环境，不保留 pixi 下载缓存，因此重新构建时会重新下载软件包；每个 Workspace 都会挂载该卷的一份<KubernetesCSIVolumeClone>克隆</KubernetesCSIVolumeClone>。
+- **可复现构建：**缺少 `pixi.lock` 时，每次构建都会解析最新匹配版本。可在本地运行 `pixi lock` 并将 `pixi.lock` 放入 `files`；单个 overlay 的 `files` 上限为 192 KiB，建议只保留实际使用的 `platforms`。
+- **只读目录：**Prefix 目录在 Workspace 中为只读，直接 `pip install` 会失败。新增依赖请写入 `pixi.toml`（PyPI 依赖写入 `[pypi-dependencies]`）后重新构建；PyTorch 自身缓存（如 `~/.cache/torch` 下的模型权重）仍会写入可写的 home 卷。
 
 ## 下一步 {#next-steps}
 
-- [示例](README.md)：其他示例。
-- [把环境挂接到 Workspace](../use.md#attach-environments-to-a-workspace)：Workspace 如何使用环境。
-- [EnvSpec 参考](../../../reference/envspec.md)：文件的每个字段。
+- [示例](README.md)：浏览其他环境示例。
+- [把环境挂接到 Workspace](../use.md#attach-environments-to-a-workspace)：了解 Workspace 挂载与激活环境的机制。
+- [EnvSpec 参考](../../../reference/envspec.md)：查看完整字段说明。

@@ -1,65 +1,87 @@
 # Quick start
 
-This page helps you create your first <RcWorkspace /> and run a command in it with
-`rcctl`.
+Go from zero to a working <RcWorkspace /> in a few minutes with <Rcctl />:
 
-You mirror a <TechGit /> repository into the cluster, branch a <RcWorktree /> from it, mount
-the Worktree in a persistent Workspace, and open a shell. It takes a few
-minutes on a cluster that already runs rc.
+1. *(Optional)* Spin up a disposable local Kind cluster and install `rc`.
+2. Mirror a <TechGit /> repository once into the cluster.
+3. Clone an isolated <RcWorktree /> from it in seconds.
+4. Attach the Worktree to a persistent <RcWorkspace /> and open a shell.
+
+## Set up a local Kind cluster (optional) {#setup-kind}
+
+Already have a <Kubernetes /> cluster with `rc` installed? Skip to [Prerequisites](#prerequisites).
+
+If you want to try `rc` on your laptop (<TechMacOS /> or <TechLinux />), you need <TechDocker />, [Kind](https://kind.sigs.k8s.io/), <KubernetesKubectl />, and <TechHelm />:
+
+```sh
+git clone https://github.com/nekomeowww/rc.git
+cd rc
+
+make setup-kind KIND_CLUSTER=rc-dev
+kubectl config use-context kind-rc-dev
+kubectl create namespace development --dry-run=client -o yaml | kubectl apply -f -
+```
+
+`make setup-kind` creates the Kind cluster and installs `csi-driver-host-path` with the `csi-hostpath-sc` <KubernetesStorageClass /> (Kind's default `standard` class does not support volume cloning).
+
+Next, install `rc` with the Kind preset and wait for the controller to come up:
+
+```sh
+helm upgrade --install rc oci://ghcr.io/nekomeowww/rc/charts/rc \
+  --namespace rc-system --create-namespace \
+  -f charts/rc/examples/values-kind.yaml
+
+kubectl rollout status deployment/rc-controller-manager -n rc-system
+```
+
+> [!NOTE]
+> Kind stores volumes inside the local node container and uses file copies for cloning. Keep this cluster for disposable tryouts; for production clusters, see [Installation](../deploy/installation.md).
 
 ## Prerequisites {#prerequisites}
 
-The checks are read-only. They assume rc in the <KubernetesNamespace>namespace</KubernetesNamespace> `rc-system`, as in
-[Installation](../deploy/installation.md).
+These read-only checks confirm your cluster is ready. They assume `rc` runs in the `rc-system` <KubernetesNamespace>namespace</KubernetesNamespace>, Workspaces live in `development`, and your <KubernetesStorageClass /> is `csi-hostpath-sc` (matching the Kind setup above).
 
 <Prerequisites check="kubectl cluster-info
 kubectl get crd workspaces.workspaces.rc.ayaka.io repositories.repositories.rc.ayaka.io worktrees.repositories.rc.ayaka.io
 kubectl -n rc-system get deploy rc-controller-manager
 kubectl get storageclass csi-hostpath-sc -o jsonpath='{.volumeBindingMode}'
 kubectl get namespace development">
-<Prerequisite title="A kubeconfig that can reach the cluster" command="kubectl cluster-info">
+<Prerequisite title="Cluster access via kubeconfig" command="kubectl cluster-info">
 
-`rcctl` reads kubeconfig the same way as `kubectl`.
+`rcctl` uses the same kubeconfig resolution as <KubernetesKubectl />.
 
 </Prerequisite>
-<Prerequisite title="rc is installed" command="kubectl get crd workspaces.workspaces.rc.ayaka.io repositories.repositories.rc.ayaka.io worktrees.repositories.rc.ayaka.io
+<Prerequisite title="rc installed in the cluster" command="kubectl get crd workspaces.workspaces.rc.ayaka.io repositories.repositories.rc.ayaka.io worktrees.repositories.rc.ayaka.io
 kubectl -n rc-system get deploy rc-controller-manager">
 
-See [Installation](../deploy/installation.md). To try rc on your own machine, use
-a disposable Kind cluster, as described in the Kind section of that page.
+Follow [Set up a local Kind cluster](#setup-kind) above, or [Installation](../deploy/installation.md) for an existing cluster.
 
 </Prerequisite>
-<Prerequisite title="A StorageClass with CSI volume cloning and Immediate binding" command="kubectl get storageclass csi-hostpath-sc -o jsonpath='{.volumeBindingMode}'">
+<Prerequisite title="StorageClass with CSI volume cloning and Immediate binding" command="kubectl get storageclass csi-hostpath-sc -o jsonpath='{.volumeBindingMode}'">
 
-The command prints `Immediate`. The examples use `csi-hostpath-sc`, which the
-Kind setup creates. Replace it with your own. Whether the <KubernetesCSI>CSI driver</KubernetesCSI> can clone
-volumes is in its documentation.
+Expect `Immediate`. Replace `csi-hostpath-sc` with a StorageClass whose <KubernetesCSI>CSI driver</KubernetesCSI> supports <KubernetesCSIVolumeClone>volume cloning</KubernetesCSIVolumeClone> on non-Kind clusters.
 
 </Prerequisite>
-<Prerequisite title="A namespace for your Workspaces" command="kubectl get namespace development">
+<Prerequisite title="Target namespace for Workspaces" command="kubectl get namespace development">
 
-The examples use `development`.
+Create `development`, or substitute your own namespace with `-n`.
 
 </Prerequisite>
 </Prerequisites>
 
-## Install rcctl
+## Install rcctl {#install-rcctl}
 
-Install `rcctl` with Homebrew on <TechMacOS /> or <TechLinux />:
+Install via Homebrew on <TechMacOS /> or <TechLinux /> (release binaries and `go install` are in [Installation](../deploy/installation.md)):
 
 ```sh
 brew install --cask nekomeowww/rc/rcctl
 ```
 
-For release binaries or `go install`, see [Installation](../deploy/installation.md).
+Every `rcctl` command accepts `--kubeconfig`, `--context`, and `--namespace` (`-n`); the commands below use `-n development`.
 
-Every command accepts `--kubeconfig`, `--context`, and `--namespace` (`-n`).
-The examples pass `-n development`.
+## 1. Mirror a repository {#mirror-a-repository}
 
-## Mirror a repository
-
-A <RcRepository /> is a mirror of a <TechGit /> remote, stored on a <KubernetesPVC /> in the cluster.
-Create one:
+A <RcRepository /> keeps a persistent Git mirror on a cluster PVC so Worktrees can clone locally:
 
 ```sh
 rcctl -n development repo clone https://github.com/nekomeowww/rc.git \
@@ -67,24 +89,20 @@ rcctl -n development repo clone https://github.com/nekomeowww/rc.git \
   --storage-class csi-hostpath-sc
 ```
 
-The command waits until the mirror is ready. Public repositories need no
-credential. For a private repository, import a <RcCredential>credential</RcCredential> first, as described
-in [Import credentials](../cli/credentials.md).
+- Blocks until the initial mirror is ready.
+- Public repos need no credentials; for private remotes, import a <RcCredential /> first ([Import credentials](../cli/credentials.md)).
 
-## Branch a Worktree
+## 2. Branch a Worktree {#branch-a-worktree}
 
-A <RcWorktree /> is an independent checkout, made by cloning the <RcRepository />'s <KubernetesPVC />.
-It has its own branch, files, and <TechGit /> history, so changes in one Worktree do
-not affect another.
+Clone an isolated <RcWorktree /> (own branch, files, and Git history) from the Repository mirror in seconds via a <KubernetesCSIVolumeClone />:
 
 ```sh
 rcctl -n development worktree add --repo rc --name rc-dev --branch feat/demo
 ```
 
-## Create a Workspace
+## 3. Create a Workspace and mount the Worktree {#create-a-workspace}
 
-A <RcWorkspace /> is a persistent development machine with its own home volume.
-Create one, and mount the <RcWorktree /> at `/workspace/rc`:
+A <RcWorkspace /> is a persistent development machine with its own home volume. Create one and attach the Worktree:
 
 ```sh
 rcctl -n development workspace create dev \
@@ -94,22 +112,21 @@ rcctl -n development workspace create dev \
 rcctl -n development workspace mount worktree rc-dev --workspace dev --path rc
 ```
 
-Replace `<version>` with the rc release that your <RcManager>controller</RcManager> runs. Without
-`--image`, the controller's default <RcRunnerImage>runner image</RcRunnerImage> is used.
+- Replace `<version>` with the release running on your <RcManager>controller</RcManager>, or omit `--image` for the default <RcRunnerImage>runner image</RcRunnerImage>.
+- Mounted Worktrees appear under `/workspace/<path>`.
 
-## Run a command
+## 4. Open a shell {#run-a-command}
 
-Open an interactive shell in the <RcWorktree />:
+Start an interactive shell inside the mounted Worktree:
 
 ```sh
 rcctl -n development exec -it --cwd /workspace/rc dev -- sh
 ```
 
-Put `rcctl` flags before the <RcWorkspace /> name. Everything after `--` is the
-command. The command runs under `rc-kube`, the supervisor in the <RcWorkspacePod />,
-so it keeps running if your terminal disconnects.
+- `rcctl` flags go before the Workspace name; everything after `--` runs in the Workspace.
+- Inside the <RcWorkspacePod />, <RcKube /> supervises the process so closing your terminal leaves it running.
 
-## Day-2 commands
+## Common day-2 commands {#day-2-commands}
 
 ```sh
 rcctl -n development ps                    # List running processes
@@ -121,9 +138,9 @@ rcctl -n development workspace start dev   # Start it again
 rcctl -n development doctor                # Read-only health and storage audit
 ```
 
-## Clean up
+## Clean up {#clean-up}
 
-Delete the <RcWorkspace />, then the <RcWorktree /> and the <RcRepository />:
+Remove the resources created in this walkthrough:
 
 ```sh
 rcctl -n development workspace delete dev
@@ -131,12 +148,17 @@ rcctl -n development worktree delete rc-dev
 rcctl -n development repo delete rc
 ```
 
-A Worktree that you added with `worktree add` has its own lifetime, so
-deleting the Workspace does not delete it.
+Worktrees created with `worktree add` have independent lifetimes, so deleting the Workspace leaves them intact.
 
-## Next steps
+If you created the disposable Kind cluster above, delete it when you are done:
 
-- [Concepts](concepts.md): the resources you just used, and how they relate.
-- [Command Line Interface](../cli/README.md): credentials, `repo sync`, temporary runs, lifetimes, and processes.
-- [Environments](../environments/README.md): give every new <RcWorkspace /> the same tools.
-- [Protocols & SDKs](../connect/README.md): use Workspaces over <TechSSH /> or from the <TechE2B /> or <TechOpenSandbox /> SDKs.
+```sh
+make cleanup-kind KIND_CLUSTER=rc-dev
+```
+
+## Next steps {#next-steps}
+
+- [Concepts](concepts.md): how Repositories, Worktrees, and Workspaces fit together.
+- [Command Line Interface](../cli/README.md): credentials, `repo sync`, ephemeral runs, lifecycles, and process management.
+- [Environments](../environments/README.md): share pre-installed toolchains across Workspaces with <RcWorkspaceEnvironment>WorkspaceEnvironments</RcWorkspaceEnvironment>.
+- [Protocols & SDKs](../connect/README.md): connect over <TechSSH /> or via the <TechE2B /> and <TechOpenSandbox /> SDKs.

@@ -1,8 +1,6 @@
 # 镜像仓库与升级
 
-本页帮助你从私有镜像仓库拉取 `rc` 镜像，用 <TechHelm /> 管理 <KubernetesCRD />，并安全地升级或回滚 `rc`。
-
-当集群无法从公共镜像仓库拉取镜像、自动扩容的<KubernetesNode>节点</KubernetesNode>触发镜像仓库限流时，以及每次升级 `rc` 之前，都可以参考本页。
+将 `rc` 容器镜像同步至私有仓库，借助 <TechHelm /> 安全管理 <KubernetesCRD />，并在扩容或版本演进期间平稳完成升级与回滚，避免<KubernetesNode>节点</KubernetesNode>拉取公网镜像触发限流。
 
 ## 前提条件 {#prerequisites}
 
@@ -12,46 +10,46 @@
 Kubernetes `1.35` 和 `containerd` `2.1`，或支持 `ImageVolume` 的 CRI-O。见[支持矩阵](../deploy/support-matrix.md#kubernetes-and-cluster-requirements)。
 
 </Prerequisite>
-<Prerequisite title="你知道当前安装的 release" command="helm -n rc-system history rc">
+<Prerequisite title="确认当前安装的 release" command="helm -n rc-system history rc">
 
-用于 Helm 升级或回滚。release 名为 `rc`，位于 `rc-system`，与[安装](../deploy/installation.md)一致。
+用于 Helm 升级或回滚。默认 release 名为 `rc`、位于 `rc-system`，与[安装](../deploy/installation.md)一致。
 
 </Prerequisite>
-<Prerequisite title="目标版本的 rcctl" command="rcctl doctor -A">
+<Prerequisite title="准备好目标版本的 rcctl" command="rcctl doctor -A">
 
 升级前运行。见[用新版 `rcctl` 检查集群](#_2-check-the-cluster-with-the-new-rcctl)。
 
 </Prerequisite>
-<Prerequisite title="私有镜像仓库：镜像已同步" command="docker manifest inspect registry.example.com/rc/controller:<version>">
+<Prerequisite title="私有镜像仓库：镜像已完成同步" command="docker manifest inspect registry.example.com/rc/controller:<version>">
 
-你有推送权限，并且每个节点都能从中拉取。
+具备仓库推送权限，且所有节点均可正常拉取。
 
 </Prerequisite>
 </Prerequisites>
 
 > [!WARNING]
-> `rc` `v0.52.2` 及之后的版本通过 `ImageVolume` 把 `rc-kube` 和 `tini` 挂载到每个 <TechLinux /> <RcWorkspacePod /> 中，并把 `env-tools` 挂载到 `WorkspaceEnvironment` Build（构建）Pod 中。旧的 `rc-kube-install` init 容器已经移除。把 `rc` 升级到该版本或更高版本之前，请先升级每个 Linux 节点上的 kubelet 和 `containerd`。在旧<KubernetesNode>节点</KubernetesNode>上，<KubernetesPod /> 会停留在 `ContainerCreating`，kubelet 报错称不支持 `image` 卷来源，或不支持在镜像卷上使用 `subPath`。
+> `rc` `v0.52.2` 及之后版本通过 <KubernetesImageVolume /> 向每个 <TechLinux /> <RcWorkspacePod /> 挂载 <RcKube /> 和 `tini`，并向 <RcWorkspaceEnvironment /> 构建 Pod 挂载 `env-tools`；旧版 `rc-kube-install` init 容器已彻底移除。升级 `rc` 前请先升级所有 Linux <KubernetesNode>节点</KubernetesNode>的 kubelet 与 <TechContainerd />，否则 <KubernetesPod /> 会卡在 `ContainerCreating`，并报不支持 `image` 卷来源或镜像卷 `subPath`。
 
 ## 把镜像同步到私有镜像仓库 {#mirror-images-to-a-private-registry}
 
-在生产集群或离线集群中，把下面 9 个镜像同步到你的镜像仓库，这样新<KubernetesNode>节点</KubernetesNode>在扩容时不会从公共镜像仓库拉取。每一行都列出了让 `rc` 指向你的副本的配置项。
+在生产或离线集群中，同步以下 9 个镜像至私有仓库，确保新扩容<KubernetesNode>节点</KubernetesNode>不再访问公网仓库。下表给出对应的 Helm 配置项。
 
-| # | 镜像 | 用途 | 配置项 |
+| # | 镜像 | 用途 | Helm 配置项 |
 | --- | --- | --- | --- |
-| 1 | `ghcr.io/nekomeowww/rc/controller:<version>` | <RcManager>控制器 manager</RcManager> 和 <RcSandboxGateway /> | `image.repository` 和 `image.tag` |
-| 2 | `ghcr.io/nekomeowww/rc/rc-kube:<version>` | `rc-kube` 和 `tini`，通过 `ImageVolume` 挂载 | `managerConfig.config.runtime.rcKubeImage` |
-| 3 | `ghcr.io/nekomeowww/rc/env-tools:<version>` | `WorkspaceEnvironment` 构建工具，通过 `ImageVolume` 挂载 | `managerConfig.config.runtime.envToolsImage` |
-| 4 | `ghcr.io/nekomeowww/rc/block-archive:<version>` | `ext4-block` 归档工具（`partclone.ext4` 和 `zstd`） | `managerConfig.config.storageArchive.blockArchiveImage` |
-| 5 | `ghcr.io/nekomeowww/rc/runner:<version>` | 默认的 <TechLinux /> <RcWorkspace /> runner | `managerConfig.config.runtime.runnerImage` |
-| 6 | `ghcr.io/nekomeowww/rc/runner-wayland:<version>` | 可选的无头 Wayland GUI 和 Computer Use runner | `Workspace.spec.image` |
-| 7 | `docker.io/library/docker:<tag>-dind` | <TechDocker>Docker-in-Docker</TechDocker> sidecar。chart 设置为 `docker:29-dind`；内置默认值为 `docker:28-dind`。 | `managerConfig.config.docker.dindImage` |
-| 8 | `docker.io/kopia/kopia:0.22.3` | Kopia 归档和恢复 <KubernetesJob /> | `managerConfig.config.storageArchive.kopia.image` |
-| 9 | `registry.k8s.io/pause:3.10` | 在归档 Job 运行期间占用节点本地 <KubernetesPVC /> | `managerConfig.config.storageArchive.holdImage` |
+| 1 | `ghcr.io/nekomeowww/rc/controller:<version>` | <RcManager>控制器 manager</RcManager> 与 <RcSandboxGateway /> | `image.repository` 与 `image.tag` |
+| 2 | `ghcr.io/nekomeowww/rc/rc-kube:<version>` | 通过 `ImageVolume` 挂载的 `rc-kube` 与 `tini` | `managerConfig.config.runtime.rcKubeImage` |
+| 3 | `ghcr.io/nekomeowww/rc/env-tools:<version>` | 通过 `ImageVolume` 挂载的 `WorkspaceEnvironment` 构建工具 | `managerConfig.config.runtime.envToolsImage` |
+| 4 | `ghcr.io/nekomeowww/rc/block-archive:<version>` | `ext4-block` 归档镜像（`partclone.ext4` 与 `zstd`） | `managerConfig.config.storageArchive.blockArchiveImage` |
+| 5 | `ghcr.io/nekomeowww/rc/runner:<version>` | 默认 <TechLinux /> <RcWorkspace /> runner | `managerConfig.config.runtime.runnerImage` |
+| 6 | `ghcr.io/nekomeowww/rc/runner-wayland:<version>` | 可选无头 Wayland GUI 与 Computer Use runner | `Workspace.spec.image` |
+| 7 | `docker.io/library/docker:<tag>-dind` | <TechDocker>Docker-in-Docker</TechDocker> sidecar（chart 默认 `docker:29-dind`，程序内置默认 `docker:28-dind`） | `managerConfig.config.docker.dindImage` |
+| 8 | `docker.io/kopia/kopia:0.22.3` | Kopia 归档与恢复 <KubernetesJob /> | `managerConfig.config.storageArchive.kopia.image` |
+| 9 | `registry.k8s.io/pause:3.10` | 归档期间固定节点本地 <KubernetesPVC /> 的占位 Pod | `managerConfig.config.storageArchive.holdImage` |
 
-标签和平台见[已发布的容器镜像](../deploy/installation.md#published-container-images)。
+完整标签与支持架构见[已发布的容器镜像](../deploy/installation.md#published-container-images)。
 
 <details>
-<summary>私有镜像仓库和 <code>docker.registryMirror</code> 的 Helm values</summary>
+<summary>私有镜像仓库与 <code>docker.registryMirror</code> 的 Helm values</summary>
 
 ```yaml
 image:
@@ -79,7 +77,7 @@ managerConfig:
 
 ## Helm CRD 生命周期 {#helm-crd-lifecycle}
 
-`charts/rc` OCI chart（`oci://ghcr.io/nekomeowww/rc/charts/rc`）遵循 cert-manager 的 <KubernetesCRD /> 模式。发布 CI 会把 `config/crd/bases/` 中生成的 CRD 打包进 chart。<TechGit /> 中只在 `config/crd/bases/` 保留一份唯一来源。
+`charts/rc` OCI chart（`oci://ghcr.io/nekomeowww/rc/charts/rc`）采用 cert-manager 风格的 <KubernetesCRD /> 管理模式：发布 CI 将 `config/crd/bases/` 下生成的 CRD 打包进 chart，<TechGit /> 仓库内仅维护 `config/crd/bases/` 这一份唯一来源。
 
 ```yaml
 crds:
@@ -91,10 +89,10 @@ crds:
   keep: true
 ```
 
-| 部署方式 | 配置值 | 你需要做的 |
+| 部署方式 | 配置值 | 运维操作 |
 | --- | --- | --- |
-| 标准 <TechHelm /> 安装（推荐） | `crds.enabled: true`、`crds.keep: true`（默认值） | `helm upgrade --install` 会升级 CRD，并在 `helm uninstall` 时保留它们。 |
-| GitOps 或外部管理 CRD | `crds.enabled: false` | 在升级控制器之前运行 `kubectl apply --server-side -f config/crd/bases/`。 |
+| 标准 <TechHelm /> 安装（推荐） | `crds.enabled: true`、`crds.keep: true`（默认值） | `helm upgrade --install` 自动升级 CRD，且 `helm uninstall` 时保留 CRD。 |
+| GitOps 或外部 CRD 管理 | `crds.enabled: false` | 升级控制器前先执行 `kubectl apply --server-side -f config/crd/bases/`。 |
 
 ## 升级 `rc` {#upgrade-rc}
 
@@ -108,7 +106,7 @@ kubectl -n rc-system get deployment rc-controller-manager \
 
 ### 2. 用新版 `rcctl` 检查集群 {#_2-check-the-cluster-with-the-new-rcctl}
 
-对集群运行目标版本的 `rcctl`。它会按新规则检查当前的 <RcRuntimeDefinition />、<RcWorkspace />、<RcDevice /> 和 manager 配置，报告并列、冲突、依赖叠加的定义以及已移除的 manager 配置字段。请在升级前修复这些问题。见 [Doctor](doctor.md#check-runtimedefinitions-before-an-upgrade)。
+升级前，先使用目标版本的 <Rcctl /> 扫描集群。它会按新版规则校验线上 <RcRuntimeDefinition />、<RcWorkspace />、<RcDevice /> 及 `rc-manager-config`，检出优先级并列、调度冲突、历史叠加依赖与已移除配置项（[Doctor](doctor.md#check-runtimedefinitions-before-an-upgrade)）。请先修复阻塞项再继续。
 
 ```sh
 rcctl doctor -A
@@ -124,7 +122,7 @@ helm upgrade --install rc oci://ghcr.io/nekomeowww/rc/charts/rc \
 kubectl rollout status deployment/rc-controller-manager -n rc-system
 ```
 
-确认 `rc-manager-config` 已重新加载，且没有 `ConfigReloadFailed` 警告：
+检查 `rc-manager-config` 事件，确认未触发 `ConfigReloadFailed`：
 
 ```sh
 kubectl -n rc-system get events \
@@ -134,7 +132,7 @@ kubectl -n rc-system get events \
 
 ### 4. 对每种运行时做冒烟测试 {#_4-smoke-test-every-runtime}
 
-在集群中的每种运行时上运行一个冒烟测试 <RcWorkspace />（例如 `runc`、`kata-clh-runtime-rs` 和 `gvisor`；每种都加上对应的 `--runtime-class`）：
+针对集群启用的每种运行时（如 `runc`、`kata-clh-runtime-rs`、`gvisor`，分别传入 `--runtime-class`）创建冒烟 <RcWorkspace />：
 
 ```sh
 kubectl create namespace smoke-test --dry-run=client -o yaml | kubectl apply -f -
@@ -145,15 +143,15 @@ rcctl -n smoke-test doctor
 rcctl -n smoke-test workspace delete upgrade-smoke
 ```
 
-在新版本承接流量期间，关注[关键指标](observability.md#key-metrics)。
+新版本承接流量期间持续观察[关键指标](observability.md#key-metrics)。
 
 ## 回滚 {#roll-back}
 
 > [!WARNING]
-> 回滚时绝不要删除 <KubernetesCRD />。CRD schema 在各个次版本之间只会新增字段。删除一个 CRD 会删除该类型的所有 `Workspace`、`Repository`、`Worktree` 和 `WorkspaceEnvironment` 对象。
+> 回滚时严禁删除 <KubernetesCRD />。次版本升级仅对 CRD schema 做增量扩展；删除 CRD 会连带清除该类型的全部 `Workspace`、`Repository`、`Worktree` 与 `WorkspaceEnvironment` 对象。
 
 <details>
-<summary>回滚命令（Helm 和 Kustomize）</summary>
+<summary>回滚命令（Helm 与 Kustomize）</summary>
 
 ```sh
 # 1. Restore the previous ConfigMap
@@ -171,6 +169,6 @@ kubectl rollout status deployment/rc-controller-manager -n rc-system
 
 ## 后续步骤 {#next-steps}
 
-- [渐进式发布](../../configuration/rollouts.md)：先把镜像版本切换到一个群组。
-- [可观测性](observability.md)：升级期间需要关注的指标。
-- [Doctor](doctor.md)：升级后诊断问题。
+- [渐进式发布](../../configuration/rollouts.md)：先面向灰度群组切换 runner 镜像。
+- [可观测性](observability.md)：升级期间重点关注的指标与告警。
+- [Doctor](doctor.md)：升级后的异常排查。

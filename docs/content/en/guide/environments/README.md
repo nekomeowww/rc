@@ -1,27 +1,29 @@
 # Environments
 
-An <RcWorkspaceEnvironment>Environment</RcWorkspaceEnvironment> (the WorkspaceEnvironment resource) is a reusable setup
-for <RcWorkspace>Workspaces</RcWorkspace>: the tools, dotfiles, and language runtimes that every new
-Workspace starts with. Use one when several Workspaces need the same
-toolchain, or when you want a setup you can review, rebuild, and keep in <TechGit />
-instead of installing tools by hand in each Workspace.
+Setting up compilers, language runtimes, and dotfiles by hand every time you
+spin up a new <RcWorkspace /> quickly gets tedious—and drifts across machines.
+An <RcWorkspaceEnvironment>Environment</RcWorkspaceEnvironment> (the
+`WorkspaceEnvironment` resource) turns that setup into a repeatable, versioned
+starting point that you can review, rebuild, and track in <TechGit />.
 
-This page explains what an Environment is. The pages of this section show how
-to create one, capture one from an interactive session, attach it to
-Workspaces, and keep it up to date; [In this section](#in-this-section) links
-to each of them.
+Define your toolchain once in an <RcEnvSpec /> (or capture it from an
+interactive session), and every new Workspace clones the ready-made result in
+seconds instead of re-running installation scripts from scratch. Ready to jump
+straight into a guide? Skip to [In this section](#in-this-section).
 
 ## Prerequisites {#prerequisites}
 
-- `rcctl` and a cluster with rc installed. See the [Quick start](../get-started/quick-start.md).
-- A <KubernetesStorageClass /> that supports <KubernetesCSIVolumeClone>CSI volume cloning</KubernetesCSIVolumeClone>. See
-  [Storage volumes](../operate/storage-volumes.md#storageclass-requirements).
+- <Rcctl /> installed and configured against a cluster running `rc`. See the
+  [Quick start](../get-started/quick-start.md).
+- A <KubernetesStorageClass /> that supports <KubernetesCSIVolumeClone>CSI volume cloning</KubernetesCSIVolumeClone>.
+  See [Storage volumes](../operate/storage-volumes.md#storageclass-requirements).
 
-The examples use the <KubernetesNamespace>namespace</KubernetesNamespace> `development`, the StorageClass
-`csi-hostpath-sc`, and the <RcRunnerImage>runner image</RcRunnerImage> `ghcr.io/nekomeowww/rc/runner:<version>`.
-Replace them with your own. Use the runner image of the rc release that your
-controller runs (see [Choose a runner image](../cli/workspace.md#choose-a-runner-image)).
-`rcctl env` also answers to `rcctl environment` and `rcctl environments`.
+Examples across this section use the <KubernetesNamespace>namespace</KubernetesNamespace>
+`development`, the StorageClass `csi-hostpath-sc`, and the <RcRunnerImage>runner image</RcRunnerImage>
+`ghcr.io/nekomeowww/rc/runner:<version>`—replace them with your own, matching
+the runner image to your controller's release (see
+[Choose a runner image](../cli/workspace.md#choose-a-runner-image)). `rcctl env`
+also accepts the aliases `rcctl environment` and `rcctl environments`.
 
 ## What an Environment is {#what-an-environment-is}
 
@@ -35,18 +37,18 @@ flowchart LR
 
 ### The EnvSpec is the environment {#the-envspec-is-the-environment}
 
-An environment is described by a script, the <RcEnvSpec />, much as a Dockerfile
-describes an image. An EnvSpec lists what to install and in which order:
+Think of an <RcEnvSpec /> the way you think of a Dockerfile for a container
+image: it is the declarative source of truth for everything an Environment
+installs and configures, in order:
 
-- system packages and root-level steps;
+- system packages and root-level setup;
 - toolchain declarations, such as a pixi project, a proto tool list, or mise
   tools;
-- files to write into the home;
-- shell steps to run as the <RcWorkspace /> user;
-- variables and `PATH` entries that shells get when the environment is
-  active.
+- files written into the home directory;
+- shell steps run as the <RcWorkspace /> user;
+- environment variables and `PATH` entries active when a shell starts.
 
-A small EnvSpec, with what each part does:
+Here is a compact example:
 
 ```yaml
 schemaVersion: envspec/v1                       # always envspec/v1
@@ -72,26 +74,27 @@ runtime:                                        # what shells get when the envir
       value: vim
 ```
 
-[Write an EnvSpec](envspec.md) builds this file step by step and explains
-each section. The [EnvSpec reference](../../reference/envspec.md) lists every field.
+Walk through building this file section by section in
+[Write an EnvSpec](envspec.md), or look up every field in the
+[EnvSpec reference](../../reference/envspec.md).
 
-Everything else is a cache of that script. Each <RcEnvironmentRevision>environment revision</RcEnvironmentRevision> keeps a
-copy of a volume (a <KubernetesPVC />) and, optionally, an OCI image. Workspaces use those
-caches because cloning a volume is faster than running the script again, but
-the EnvSpec is what counts. You can read it, review it, change it, and build
-it again.
+Everything else is a cache of that script. Each <RcEnvironmentRevision>environment revision</RcEnvironmentRevision>
+stores a prepared volume (a <KubernetesPVC />) and, optionally, an OCI image. Workspaces
+clone those volumes because cloning takes seconds instead of minutes, while the
+EnvSpec remains the source of truth you can read, review, edit, and rebuild at
+any time.
 
-There are two ways to make a new revision:
+You can produce a new revision in two ways:
 
 | Way | What you do | What rc does |
 | --- | --- | --- |
 | Build | Write an EnvSpec file and run `rcctl env build` | Runs the EnvSpec in a build <KubernetesPod /> on blank storage |
-| Edit and commit | Open a shell in a <RcEnvironmentDraft>draft</RcEnvironmentDraft> with `rcctl env edit`, set things up by hand, and run `rcctl env commit` | Turns the files you changed into an EnvSpec, shows it to you for review, and saves the draft as the next revision |
+| Edit and commit | Open a shell in a <RcEnvironmentDraft>draft</RcEnvironmentDraft> with `rcctl env edit`, configure things by hand, and run `rcctl env commit` | Proposes an EnvSpec from the files you changed for review, then saves the draft as the next revision |
 
 ### Home and Prefix environments {#home-and-prefix-environments}
 
-An environment's scope (`spec.scope`) is set when you create it and cannot be
-changed.
+Every Environment chooses a scope (`spec.scope`) at creation time, and that
+scope cannot change later:
 
 | | Home | Prefix |
 | --- | --- | --- |
@@ -103,40 +106,43 @@ changed.
 | Can hold overlays | no | yes |
 | Can change the system | yes, with an image (see [Add system packages](build.md#add-system-packages)) | no |
 
-`RC_ENV_PREFIX` holds the directory of a <RcPrefixEnvironment />
-(`/opt/rc/envs/<name>`). It is set in its edit sessions, in its builds and
-replays, and in shells where it is active. In a Prefix environment, install
-into that directory. Anything written to the home is lost. A Prefix build that
-leaves the directory empty fails with reason `EmptyPrefix`, and
-`rcctl env commit` refuses to commit an empty one.
+Keep two rules in mind when combining them:
 
-A Workspace can mix them: one <RcHomeEnvironment /> for your dotfiles and shell
-setup, and one Prefix environment per toolchain. A Workspace with only Prefix
-environments uses its own `--image` and `--storage-class`.
+- **Install Prefix tools under `$RC_ENV_PREFIX`.** The variable holds the <RcPrefixEnvironment />'s
+  directory (`/opt/rc/envs/<name>`) during edit sessions, builds, replays, and
+  active shells. Anything written to home is discarded; an empty prefix fails
+  builds with `EmptyPrefix` and is refused by `rcctl env commit`.
+- **Mix one Home with many Prefixes.** Put your dotfiles and shell preferences
+  in a <RcHomeEnvironment />, and package each language or project toolchain in
+  its own Prefix environment. A Workspace using only Prefix environments supplies
+  its own `--image` and `--storage-class`.
 
 ### Activation and `enva` {#activation-and-enva}
 
-Activation is what a shell gets from an Environment: directories in front of
-`PATH`, environment variables, and shell hooks. rc computes it when it makes a
-revision. In a Workspace, the Home environment and the default Prefix
-environment are always active. `enva`, a small tool next to `rc-kube` on
-`PATH`, lists the mounted Prefix environments and switches between them per
-shell (`enva shell node`, `enva run node -- npm test`). See
+What a shell inherits from an Environment—directories prepended to `PATH`,
+environment variables, and shell hooks—is its <RcActivation>activation</RcActivation>,
+computed once when a revision is created.
+
+Inside a Workspace, the Home environment and the default Prefix environment are
+always active. To inspect other mounted Prefix environments or switch toolchains
+per shell (`enva shell node`, `enva run node -- npm test`), use <RcEnva />, a
+small binary installed next to <RcKube /> on `PATH`. See
 [Activate environments in a shell](use.md#activate-environments-in-a-shell).
 
 ### Revisions and pinning {#revisions-and-pinning}
 
-Every build or commit makes a new revision with a number that only goes up.
-The controller assigns these numbers. Each revision stores:
+Every <RcEnvironmentBuild>build</RcEnvironmentBuild> or <RcEnvironmentCommit>commit</RcEnvironmentCommit>
+creates an immutable revision with a monotonically increasing number assigned by
+the controller. Each revision records:
 
-- its EnvSpec, in a <KubernetesConfigMap /> named `<env>-rev-<n>`;
-- its <RcActivation>activation</RcActivation>: the variables, `PATH` entries, and shell hooks that a shell
-  gets when the environment is active;
-- its volume and, when the environment captures images, its image.
+- its EnvSpec, stored in a <KubernetesConfigMap /> named `<env>-rev-<n>`;
+- its <RcActivation>activation</RcActivation> (`PATH` entries, environment
+  variables, and shell hooks);
+- its volume—and, when image capture is enabled, its OCI image.
 
-A Workspace pins the current revision of each of its environments when it
-first uses them. Later revisions do not change existing Workspaces. Revisions
-that no Workspace pins are deleted, except for the newest three. See
+A Workspace pins the current revision of each attached Environment the first
+time it uses it, so later updates never break running Workspaces. Unpinned
+revisions are automatically cleaned up except for the newest three. See
 [Move a Workspace to a newer revision](use.md#move-a-workspace-to-a-newer-revision).
 
 ## In this section {#in-this-section}

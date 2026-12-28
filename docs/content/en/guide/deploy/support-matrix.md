@@ -4,33 +4,29 @@ import Mark from '../../../../.vitepress/components/shared/Mark.vue'
 
 # Support Matrix
 
-This page helps you check which <Kubernetes /> versions, operating systems, isolation runtimes, and storage layouts `rc` supports, and which of them work together.
+Minimum <Kubernetes />, container runtime, and storage requirements for `rc`, together with OS, isolation runtime, and archival compatibility. Check this matrix before installing `rc`, introducing a new runtime or <KubernetesNode>node</KubernetesNode> pool, or upgrading nodes.
 
-Use it before you install `rc`, before you add a runtime or a <KubernetesNode>node</KubernetesNode> type, and before you upgrade nodes. Other pages link here for the version minimums.
-
-The tables use these words:
-
-| Word | Meaning |
+| Status | Meaning |
 | --- | --- |
 | <Mark mark="yes">Yes</Mark> | Supported. |
-| <Mark mark="partial">Partial</Mark> | Supported with a condition. The note says which. |
+| <Mark mark="partial">Partial</Mark> | Supported with a condition (see footnote). |
 | <Mark mark="no">No</Mark> | Not supported. |
-| <Mark mark="no">Not yet</Mark> | Not supported on this platform yet. |
+| <Mark mark="no">Not yet</Mark> | Not yet supported on this platform. |
 
-## Kubernetes and cluster requirements
+## Kubernetes and cluster requirements {#kubernetes-and-cluster-requirements}
 
-| Requirement | Applies to | Minimum |
+| Requirement | Scope | Minimum |
 | --- | --- | --- |
-| `ImageVolume` (KEP-4639) | Every <TechLinux /> <KubernetesNode>node</KubernetesNode> that runs <RcWorkspace>Workspaces</RcWorkspace>, for `rc` `v0.52.2` and later | <Kubernetes /> `1.35` and `containerd` `2.1`, or CRI-O with `ImageVolume` support |
-| `PodCertificateRequest` | <TechKata>Kata</TechKata> CLH Workspaces with datad mTLS | Kubernetes `1.37`, or an earlier version with the `PodCertificateRequest`, `PodCertificates`, and `ClusterTrustBundle` feature gates, plus a SPIRE signer (`spiffe.io/spire`) |
-| <KubernetesCSI>CSI storage driver</KubernetesCSI> | All Workspaces | Dynamic provisioning, `volumeBindingMode: Immediate`, and CSI <KubernetesPVC /> cloning (`dataSource` or `VolumeSnapshot`). `WaitForFirstConsumer` is not supported. |
-| <TechS3 /> object store | Only if you enable `storageArchive` | Any S3-compatible store, for example AWS S3 with IRSA or Pod Identity, MinIO, Cloudflare R2, or Ceph RGW |
+| `ImageVolume` (KEP-4639) | Every <TechLinux /> <KubernetesNode>node</KubernetesNode> running <RcWorkspace>Workspaces</RcWorkspace> (`rc` `v0.52.2`+) | <Kubernetes /> `1.35` and <TechContainerd /> `2.1`, or CRI-O with `ImageVolume` support |
+| `PodCertificateRequest` | <TechKata>Kata</TechKata> CLH Workspaces with <RcDatad /> mTLS | Kubernetes `1.37`, or an earlier release with the `PodCertificateRequest`, `PodCertificates`, and `ClusterTrustBundle` feature gates plus a SPIRE signer (`spiffe.io/spire`) |
+| <KubernetesCSI>CSI storage driver</KubernetesCSI> | All Workspaces | Dynamic provisioning, `volumeBindingMode: Immediate`, and CSI <KubernetesPVC /> cloning (`dataSource` or `VolumeSnapshot`); `WaitForFirstConsumer` is unsupported |
+| <TechS3 /> object store | Only when `storageArchive` is enabled | Any S3-compatible store (e.g., AWS S3 with IRSA or Pod Identity, MinIO, Cloudflare R2, or Ceph RGW) |
 
-`rc` mounts `rc-kube`, `tini`, and `env-tools` read-only into <KubernetesPod>Pods</KubernetesPod> with `ImageVolume`. There is no init container fallback. On a node without `ImageVolume` support, Pods stay in `ContainerCreating`, and kubelet reports errors about an unsupported `image` volume source or a `subPath` on an <KubernetesImageVolume>image volume</KubernetesImageVolume>. Upgrade kubelet and `containerd` on every Linux node before you upgrade `rc` to `v0.52.2` or later.
+`rc` mounts <RcKube />, `tini`, and `env-tools` read-only into <KubernetesPod>Pods</KubernetesPod> via <KubernetesImageVolume /> with no init-container fallback. On nodes without `ImageVolume` support, Pods remain stuck in `ContainerCreating` and kubelet reports an unsupported `image` volume source or `subPath` on an image volume. Upgrade kubelet and `containerd` on every Linux node before upgrading `rc` to `v0.52.2` or later.
 
-For storage details, see [StorageClass requirements](../operate/storage-volumes.md#storageclass-requirements). For the gateway setup, see [Sandbox Gateway](../operate/security/sandbox-gateway.md).
+Related guides: [StorageClass requirements](../operate/storage-volumes.md#storageclass-requirements) and [Sandbox Gateway](../operate/security/sandbox-gateway.md).
 
-## Operating systems and isolation runtimes
+## Operating systems and isolation runtimes {#operating-systems-and-isolation-runtimes}
 
 | Capability | Linux `runc` | Linux `gVisor` | Linux `Kata CLH` | macOS (`vz`) | Windows 11 |
 | --- | :---: | :---: | :---: | :---: | :---: |
@@ -44,9 +40,9 @@ For storage details, see [StorageClass requirements](../operate/storage-volumes.
 | **`WorkspaceWarmPool`** | <Mark mark="yes">Yes</Mark>[^warmpool-dp] | <Mark mark="yes">Yes</Mark>[^warmpool-dp] | <Mark mark="partial">Partial</Mark>[^warmpool-kata] | <Mark mark="no">Not yet</Mark> | <Mark mark="no">Not yet</Mark> |
 | **<TechLXCFS /> resource view** | <Mark mark="yes">Yes</Mark> | <Mark mark="partial">Own view</Mark>[^lxcfs] | <Mark mark="partial">Own view</Mark>[^lxcfs] | <Mark mark="no">No</Mark> | <Mark mark="no">No</Mark> |
 
-For what each runtime isolates, see [Isolation](../operate/security/isolation.md). For per-OS <RcWorkspace /> features (terminal, GUI, AUV, <RcWorktree /> mounts), see [Platform support](../../../../../README.md#platform-support). For setup, see [Choose a Runtime](runtimes/README.md), [macOS Workspaces](targets/for-macos-cluster.md), and [Windows Workspaces](targets/for-windows-11-cluster.md).
+Related guides: [Isolation](../operate/security/isolation.md) (security boundaries), [Platform support](../../../../../README.md#platform-support) (per-OS <RcWorkspace /> features such as terminal, GUI, AUV, and <RcWorktree /> mounts), [Choose a Runtime](runtimes/README.md), [macOS Workspaces](targets/for-macos-cluster.md), and [Windows Workspaces](targets/for-windows-11-cluster.md).
 
-## Storage and archival
+## Storage and archival {#storage-and-archival}
 
 | Capability | `Filesystem` + `kopia` (`pod` restore) | `Filesystem` + `kopia` (`job` restore) | `Block` + `ext4-block` |
 | --- | :---: | :---: | :---: |
@@ -55,23 +51,23 @@ For what each runtime isolates, see [Isolation](../operate/security/isolation.md
 | **Linux `gVisor`** | <Mark mark="partial">Partial</Mark>[^gvisor-kopia] | <Mark mark="yes">Yes (recommended)</Mark> | <Mark mark="no">No</Mark> |
 | **Linux `Kata CLH`** | <Mark mark="partial">Partial</Mark>[^kata-kopia] | <Mark mark="partial">Partial</Mark>[^kata-kopia] | <Mark mark="yes">Yes (recommended)</Mark>[^kata-block] |
 | **Needs a raw `Block` <KubernetesCSI>CSI driver</KubernetesCSI>** | No | No | Yes |
-| **Restore time does not depend on file count** | <Mark mark="no">No</Mark> | <Mark mark="no">No</Mark> | <Mark mark="yes">Yes</Mark> |
+| **Restore time independent of file count** | <Mark mark="no">No</Mark> | <Mark mark="no">No</Mark> | <Mark mark="yes">Yes</Mark> |
 
 > [!TIP]
-> One cluster can run `Kata CLH` (`Block` + `ext4-block`) and `gVisor` (`Filesystem` + `kopia` with `archiveRestoreMode: job`) side by side. Route the settings per runtime with `rollouts.*` rules. See [Storage archives](../operate/storage-archive.md) and [Progressive Rollouts](../../configuration/rollouts.md).
+> One cluster can run `Kata CLH` (`Block` + `ext4-block`) and `gVisor` (`Filesystem` + `kopia` with `archiveRestoreMode: job`) side by side by routing settings per runtime with `rollouts.*` rules. See [Storage archives](../operate/storage-archive.md) and [Progressive Rollouts](../../configuration/rollouts.md).
 
-[^runc-dind]: Needs a privileged container on `runc`. It is not safe for untrusted multi-tenant workloads.
-[^kata-dind]: Set `docker.lazy: true` to start `dockerd` only when a process first uses <TechDocker />.
-[^gvisor-kopia]: On `gVisor`, use `archiveRestoreMode: job` with `restoreParallel: 16`. A Kopia restore inside the <KubernetesPod /> runs in the <TechGvisor /> Sentry and is more than 2x slower.
-[^kata-pcr]: Requires configuration: set `spiffe.mode: podCertificate`. The host `spire-agent.sock` cannot cross `virtio-fs`, so `Kata CLH` needs `PodCertificateRequest` instead of the `csi` mode.
-[^warmpool-dp]: A <RcWorkspace /> with `spec.dataPlane.enabled: true` does a cold create instead of claiming a warm Pod, because its SPIFFE ID cannot exist before the claim.
-[^warmpool-kata]: Works on `Kata CLH` when the Workspace `spec.resources` matches the pool template. The datad rule above also applies.
-[^lxcfs]: `gVisor` and `Kata CLH` already show a sandbox-scoped `/proc` and `/sys`, so they need no LXCFS. `runtime.lxcfsDir` applies to `runc` <KubernetesNode>nodes</KubernetesNode> only. Do not set it for `Kata CLH` and `gVisor` nodes, or Pods fail with `FailedMount`.
-[^kata-kopia]: Supported, but a `Filesystem` PVC on `Kata CLH` goes through `virtio-fs`, which adds metadata cost on small-file workloads. Prefer `Block` (`virtio-blk`) with `ext4-block`.
-[^kata-block]: Needs a raw `Block` CSI driver (`topolvm-thin`, OpenEBS LVM, or `democratic-csi` iSCSI) and `block_device_cache_direct = true` in the <TechKata>Kata</TechKata> drop-in configuration.
+[^runc-dind]: Requires a privileged container on `runc`. Unsafe for untrusted multi-tenant workloads.
+[^kata-dind]: Set `docker.lazy: true` to defer `dockerd` startup until first <TechDocker /> use.
+[^gvisor-kopia]: On `gVisor`, use `archiveRestoreMode: job` with `restoreParallel: 16`. In-Pod Kopia restores run inside the <TechGvisor /> Sentry and are more than 2x slower.
+[^kata-pcr]: Requires `spiffe.mode: podCertificate`. The host `spire-agent.sock` cannot cross `virtio-fs`, so `Kata CLH` requires `PodCertificateRequest` instead of `csi` mode.
+[^warmpool-dp]: A <RcWorkspace /> with `spec.dataPlane.enabled: true` falls back to a cold create instead of claiming a warm Pod, because its SPIFFE ID cannot be issued before claim.
+[^warmpool-kata]: Supported on `Kata CLH` when Workspace `spec.resources` matches the pool template. The datad rule above also applies.
+[^lxcfs]: `gVisor` and `Kata CLH` already expose a sandbox-scoped `/proc` and `/sys` and need no LXCFS. `runtime.lxcfsDir` applies to `runc` <KubernetesNode>nodes</KubernetesNode> only; setting it on `Kata CLH` or `gVisor` nodes causes `FailedMount`.
+[^kata-kopia]: Supported, but `Filesystem` PVCs on `Kata CLH` traverse `virtio-fs`, adding metadata overhead on small-file workloads. Prefer `Block` (`virtio-blk`) with `ext4-block`.
+[^kata-block]: Requires a raw `Block` CSI driver (`topolvm-thin`, OpenEBS LVM, or `democratic-csi` iSCSI) and `block_device_cache_direct = true` in the <TechKata>Kata</TechKata> drop-in configuration.
 
-## Next steps
+## Next steps {#next-steps}
 
 - [Installation](installation.md): install `rc`.
-- [Deployment Guide](README.md): choose a combination.
-- [Registries and upgrades](../operate/registries-and-upgrades.md): upgrade `rc` safely.
+- [Deployment Guide](README.md): choose a deployment combination.
+- [Registries and upgrades](../operate/registries-and-upgrades.md): plan image mirroring and upgrades.

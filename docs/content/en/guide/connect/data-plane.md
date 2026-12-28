@@ -1,23 +1,12 @@
 # datad Prerequisites {#data-plane-prerequisites}
 
-SSH, the <TechE2B /> SDK (`envd`), and the <TechOpenSandbox /> SDK (`execd`) all reach a <RcWorkspace />
-through <RcDatad />. datad is rc's dedicated data plane of sandboxes. It has
-two parts: the <RcSandboxGateway />, the public entry point that clients connect
-to, and the servers that `rc-kube` runs in each <RcWorkspacePod />. See
-[datad](../get-started/concepts.md#datad) for the concept.
+Clients connecting over <TechSSH />, the <TechE2B /> SDK (`envd`), or the <TechOpenSandbox /> SDK (`execd`) all reach a <RcWorkspace /> through <RcDatad />—rc's sandbox data plane. It pairs the cluster-wide <RcSandboxGateway /> with the in-Pod servers managed by <RcKube /> inside each <RcWorkspacePod />.
 
-Check the list below before you follow the page for your client. The rest of
-this page shows how datad works, what a cluster operator sets up, how to turn
-it on for a Workspace, and how to read the access token.
-
-`rcctl` does not need any of this. It reaches Workspaces through the <Kubernetes />
-API. See [Protocols & SDKs](README.md) to choose a client.
+Complete the checklist below before configuring a client. If you only use <Rcctl />, skip this page—it talks to Workspaces directly through the <Kubernetes /> API (see [Protocols & SDKs](README.md)).
 
 ## Checklist {#prerequisites}
 
-The commands are read-only. They assume the <TechHelm /> release `rc`
-in the <KubernetesNamespace>namespace</KubernetesNamespace> `rc-system`, as in [Installation](../deploy/installation.md).
-Replace `<namespace>` and `<workspace>` with your own.
+All checks below are read-only and assume the <TechHelm /> release `rc` in the `rc-system` <KubernetesNamespace>namespace</KubernetesNamespace> (matching [Installation](../deploy/installation.md)). Replace `<namespace>` and `<workspace>` with your values.
 
 <Prerequisites check="kubectl -n rc-system get deploy rc-controller-manager rc-data-plane-gateway
 kubectl -n rc-system get svc rc-data-plane-gateway
@@ -28,51 +17,51 @@ kubectl -n <namespace> auth can-i patch workspaces.workspaces.rc.ayaka.io
 kubectl -n <namespace> auth can-i get secrets">
 <Prerequisite title="rc is installed" command="kubectl -n rc-system get deploy rc-controller-manager">
 
-The controller manager is Available. See [Installation](../deploy/installation.md).
+The controller manager deployment is `Available`. Follow [Installation](../deploy/installation.md) if it is not deployed yet.
 
 </Prerequisite>
 <Prerequisite title="The Sandbox Gateway runs" command="kubectl -n rc-system get deploy rc-data-plane-gateway">
 
-The chart deploys it with `dataPlaneGateway.enabled: true`. See [Turn on the gateway](#turn-on-the-gateway).
+Deployed by the chart when `dataPlaneGateway.enabled: true` is set ([Turn on the gateway](#turn-on-the-gateway)).
 
 </Prerequisite>
 <Prerequisite title="The manager knows the gateway's SPIFFE ID" command="kubectl -n rc-system get configmap rc-manager-config -o yaml | grep gatewaySPIFFEID">
 
-`managerConfig.config.dataPlane.gatewaySPIFFEID` is set. A <RcWorkspace /> with datad enabled fails while it is empty.
+`managerConfig.config.dataPlane.gatewaySPIFFEID` must be non-empty; otherwise a <RcWorkspace /> with datad enabled fails to reconcile.
 
 </Prerequisite>
 <Prerequisite title="SPIFFE identities are registered" command="kubectl get clusterspiffeids">
 
-With SPIRE, two `ClusterSPIFFEID` objects: one for the gateway and one for the <RcWorkspacePod>Workspace Pods</RcWorkspacePod> that serve datad. See [Sandbox Gateway and mTLS](../operate/security/sandbox-gateway.md#set-up-the-gateway).
+With SPIRE, register two `ClusterSPIFFEID` resources: one for the gateway and one for <RcWorkspacePod>Workspace Pods</RcWorkspacePod> serving datad ([Sandbox Gateway and mTLS](../operate/security/sandbox-gateway.md#set-up-the-gateway)).
 
 </Prerequisite>
 <Prerequisite title="You can reach the gateway" command="curl -fsS https://dataplane.example.com/healthz">
 
-Use the HTTPS address your operator gave you. For <TechSSH />, the gateway <KubernetesService /> must list an `ssh` or `unified-tls` port: `kubectl -n rc-system get svc rc-data-plane-gateway`.
+Use the HTTPS address provided by your cluster operator. For <TechSSH />, verify the gateway <KubernetesService /> exposes an `ssh` or `unified-tls` port (`kubectl -n rc-system get svc rc-data-plane-gateway`).
 
 </Prerequisite>
 <Prerequisite title="The Workspace has datad enabled" command="kubectl -n <namespace> get workspace <workspace> -o jsonpath='{.spec.dataPlane}'">
 
-Empty output means it is off. See [Turn on datad for a Workspace](#enable-the-data-plane-on-a-workspace).
+Empty output means datad is disabled on this Workspace ([Turn on datad for a Workspace](#enable-the-data-plane-on-a-workspace)).
 
 </Prerequisite>
-<Prerequisite title="You may edit the Workspace and read its Secrets" command="kubectl -n <namespace> auth can-i patch workspaces.workspaces.rc.ayaka.io
+<Prerequisite title="You can edit the Workspace and read its Secrets" command="kubectl -n <namespace> auth can-i patch workspaces.workspaces.rc.ayaka.io
 kubectl -n <namespace> auth can-i get secrets">
 
-Both print `yes`. Reading <KubernetesSecret>Secrets</KubernetesSecret> is only needed for the access token of `envd` and `execd`.
+Both checks must return `yes`. Reading <KubernetesSecret>Secrets</KubernetesSecret> is only required for `envd` and `execd` access tokens.
 
 </Prerequisite>
 </Prerequisites>
 
 ## How datad works {#how-the-data-plane-works}
 
-A datad request passes through three parts:
+Every datad request traverses three components:
 
-| Part | Where it runs | What it does |
+| Part | Where it runs | Responsibility |
 | --- | --- | --- |
-| In-Pod servers | `rc-kube`, the process supervisor inside every <RcWorkspacePod /> | Serve `execd` on port `44772`, `envd` on port `49983`, and <TechSSH /> on port `2222`. The code is in [`internal/datad`](../../../../../internal/datad/). No sidecar is added, and the <RcRunnerImage>runner image</RcRunnerImage> needs no change. |
-| <RcSandboxGateway /> | `rc-data-plane-gateway`, a <KubernetesDeployment /> in the cluster | The single entry point for clients. It checks the caller (access token or SSH key), finds the Workspace Pod, and forwards the request. |
-| SPIFFE mTLS | Between the gateway and each Workspace Pod | Both sides prove their identity with short-lived SPIFFE X.509 certificates (SVIDs). The Pod accepts only the gateway's SPIFFE ID, and the gateway accepts only the Workspace's ID, `spiffe://<trust-domain>/ns/<namespace>/ws/<name>`. |
+| In-Pod servers | <RcKube /> inside each <RcWorkspacePod /> | Serves `execd` on port `44772`, `envd` on port `49983`, and <TechSSH /> on port `2222` ([`internal/datad`](../../../../../internal/datad/)). Adds no sidecar and requires no changes to the <RcRunnerImage>runner image</RcRunnerImage>. |
+| <RcSandboxGateway /> | `rc-data-plane-gateway` <KubernetesDeployment /> | Single public entry point. Authenticates callers (access token or SSH key), resolves the target Workspace Pod, and forwards traffic. |
+| SPIFFE mTLS | Between the gateway and each Workspace Pod | Mutual TLS 1.3 with short-lived SPIFFE X.509 SVIDs. The Pod trusts only the gateway's SPIFFE ID, and the gateway trusts only `spiffe://<trust-domain>/ns/<namespace>/ws/<name>`. |
 
 ```mermaid
 flowchart LR
@@ -88,18 +77,14 @@ flowchart LR
   class kube workspace
 ```
 
-Each request crosses two hops: the client proves to the gateway that it may
-use the Workspace (access token or SSH key), and the gateway and the Pod prove
-their identities to each other with SPIFFE mTLS. The access token never enters
-the Pod spec. [How a request is authenticated](../operate/security/sandbox-gateway.md#how-a-request-is-authenticated)
-explains both checks.
+Authentication happens across two separate hops (details in [How a request is authenticated](../operate/security/sandbox-gateway.md#how-a-request-is-authenticated)):
+
+- **Client to gateway**: verified by an access token (`envd`, `execd`) or an OpenSSH public key (`SSH`). The access token is never injected into the Pod spec.
+- **Gateway to Workspace Pod**: mutually authenticated over SPIFFE mTLS on every connection.
 
 ## Turn on the gateway (cluster operator) {#turn-on-the-gateway}
 
-A cluster operator does this once per cluster. The full procedure, with
-SPIRE installation and troubleshooting, is in
-[Sandbox Gateway and mTLS](../operate/security/sandbox-gateway.md#set-up-the-gateway).
-In short, the <TechHelm /> values look like this:
+Run this once per cluster. The minimal <TechHelm /> configuration enables the gateway, declares its SPIFFE ID to the manager, and selects a SPIFFE mode:
 
 ```yaml
 managerConfig:
@@ -117,22 +102,20 @@ dataPlaneGateway:
     trustDomain: cluster.example.com
 ```
 
-Every value, with its default, is in the
-[Helm chart reference](../../configuration/helm.md#data-plane-gateway).
-Then expose the gateway behind one HTTPS endpoint, for example
-`https://dataplane.example.com`.
+After upgrading the release:
+
+- Expose the gateway behind one HTTPS endpoint (for example `https://dataplane.example.com`).
+- For full SPIRE setup and troubleshooting, follow [Sandbox Gateway and mTLS](../operate/security/sandbox-gateway.md#set-up-the-gateway).
+- For all chart defaults and options, refer to the [Helm chart reference](../../configuration/helm.md#data-plane-gateway).
 
 ## Turn on datad for a Workspace {#enable-the-data-plane-on-a-workspace}
 
-All three protocols share one datad endpoint set per <RcWorkspace />. `rcctl workspace
-create` has no datad flag, so set the field on the Workspace resource:
+All three protocols share a single `spec.dataPlane` block on each <RcWorkspace />. Because `rcctl workspace create` does not expose a datad flag, patch an existing Workspace or set the block in its manifest:
 
 ```sh
 kubectl -n development patch workspace sandbox-1 --type merge \
   -p '{"spec":{"dataPlane":{"enabled":true}}}'
 ```
-
-Or in a manifest:
 
 ```yaml
 apiVersion: workspaces.rc.ayaka.io/v1alpha1
@@ -154,66 +137,58 @@ spec:
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `spec.dataPlane.enabled` | `true` when `dataPlane` is set | Turns on `envd` and `execd` in the Pod and routing in the gateway. |
-| `spec.dataPlane.accessTokenSecretRef` | none | Your own <KubernetesSecret /> key with a token of at least 32 bytes. Without it, the controller generates one. |
-| `spec.dataPlane.ssh.enabled` | `true` when `ssh` is set | Turns on the in-Pod SSH listener and SSH routing in the gateway. |
-| `spec.dataPlane.ssh.authorizedKeys` | none | <TechSSH>OpenSSH</TechSSH> public keys, at most 64. |
-| `spec.dataPlane.ssh.authorizedKeysSecretRefs` | none | Secret keys that hold `authorized_keys` lines. The key defaults to `authorized_keys`. |
+| `spec.dataPlane.enabled` | `true` when `dataPlane` is set | Starts `envd` and `execd` inside the Pod and enables gateway routing. |
+| `spec.dataPlane.accessTokenSecretRef` | none | Reference to your own <KubernetesSecret /> key holding a token of at least 32 bytes. Generated automatically if omitted. |
+| `spec.dataPlane.ssh.enabled` | `true` when `ssh` is set | Starts the in-Pod SSH server and enables SSH routing in the gateway. |
+| `spec.dataPlane.ssh.authorizedKeys` | none | Inline <TechSSH>OpenSSH</TechSSH> public keys (up to 64). |
+| `spec.dataPlane.ssh.authorizedKeysSecretRefs` | none | Secret keys containing `authorized_keys` lines (key defaults to `authorized_keys`). |
 
-The source of these fields is
-[`workspace_types.go`](../../../../../apis/kubernetes/workspaces/v1alpha1/workspace_types.go)
-(`WorkspaceDataPlaneSpec`).
+Schema definition: [`workspace_types.go`](../../../../../apis/kubernetes/workspaces/v1alpha1/workspace_types.go) (`WorkspaceDataPlaneSpec`).
 
 ::: warning Warm pools
-A <RcWorkspace /> with datad enabled is never claimed from a <RcWorkspaceWarmPool />.
-It starts cold, because its SPIFFE ID depends on its name.
-See [Warm pools](../operate/warm-pools.md).
+A <RcWorkspace /> with datad enabled is never claimed from a <RcWorkspaceWarmPool />. It always starts cold because its SPIFFE ID is bound to the Workspace's name (see [Warm pools](../operate/warm-pools.md)).
 :::
 
 ## Read the access token {#read-the-access-token}
 
-The HTTP protocols (`envd` and `execd`) use the access token. <TechSSH /> does not.
+HTTP protocols (`envd` and `execd`) authenticate with an access token; <TechSSH /> does not use it.
 
-By default, the controller generates the token into a <KubernetesSecret /> that the <RcWorkspace />
-owns, under the key `token`, and publishes the Secret's name in
-`status.dataPlane.accessTokenSecretName`. Wait for the Workspace to become
-`Ready`, then read the token:
+- **Auto-generated token (default)**: the controller creates a <KubernetesSecret /> owned by the <RcWorkspace /> with key `token` and writes its name to `status.dataPlane.accessTokenSecretName`. Wait for `Ready`, then export it:
 
-```sh
-SECRET_NAME=$(kubectl -n development get workspace sandbox-1 \
-  -o jsonpath='{.status.dataPlane.accessTokenSecretName}')
-export WORKSPACE_ACCESS_TOKEN=$(kubectl -n development get secret "$SECRET_NAME" \
-  -o jsonpath='{.data.token}' | base64 -d)
-```
+  ```sh
+  SECRET_NAME=$(kubectl -n development get workspace sandbox-1 \
+    -o jsonpath='{.status.dataPlane.accessTokenSecretName}')
+  export WORKSPACE_ACCESS_TOKEN=$(kubectl -n development get secret "$SECRET_NAME" \
+    -o jsonpath='{.data.token}' | base64 -d)
+  ```
 
-To bring your own token instead, point `spec.dataPlane.accessTokenSecretRef`
-at a Secret key:
+- **Bring your own token**: point `spec.dataPlane.accessTokenSecretRef` to an existing Secret key (at least 32 bytes):
 
-```yaml
-spec:
-  dataPlane:
-    enabled: true
-    accessTokenSecretRef:
-      name: sandbox-1-token
-      key: token
-```
+  ```yaml
+  spec:
+    dataPlane:
+      enabled: true
+      accessTokenSecretRef:
+        name: sandbox-1-token
+        key: token
+  ```
 
-The gateway reads the token from the Secret on each request. A rotated token
-takes effect at once, without restarting the <RcWorkspacePod />. A missing Secret,
-a missing key, or a token shorter than 32 bytes blocks the Workspace.
+- **Live rotation & validation**: the gateway reads the Secret on every request, so rotating a token takes effect immediately without restarting the <RcWorkspacePod />. A missing Secret, missing key, or token shorter than 32 bytes blocks the Workspace.
 
 ## How datad behaves {#how-the-data-plane-behaves}
 
 | Topic | Behavior |
 | --- | --- |
-| Shared filesystem and supervisor | All clients share one filesystem and one `rc-kube` supervisor. A file written through `envd` is visible at once through `execd`, <TechSSH />, and `rcctl`. Commands started through datad appear in `rcctl ps`, with transcripts. |
-| Activity | Active requests and running datad processes count as <RcWorkspace /> activity, so they delay idle suspension. They are not <RcWorkspaceExec /> resources: they do not hold back `maxRunDuration`, <KubernetesPod /> replacement, or deletion. |
-| Suspended Workspaces | The gateway never starts a suspended Workspace. Start it with `rcctl workspace start` first. |
-| HTTP `503` | The Workspace is suspended, starting, or not Ready. The response has `Retry-After: 5`. |
-| HTTP `404` | The Workspace does not exist, or datad is turned off for it. |
-| HTTP `401` | The token is missing or wrong. |
+| Shared filesystem and supervisor | All clients share one filesystem and one `rc-kube` supervisor. Files written through `envd` are immediately visible via `execd`, <TechSSH />, and `rcctl`. Commands launched over datad appear in `rcctl ps` with transcripts. |
+| Activity | Active requests and running datad processes count as <RcWorkspace /> activity and delay idle suspension. They are not <RcWorkspaceExec /> resources and do not block `maxRunDuration`, <KubernetesPod /> replacement, or deletion. |
+| Suspended Workspaces | The gateway never auto-starts a suspended Workspace. Start it first with `rcctl workspace start`. |
+| HTTP `503` | The Workspace is suspended, starting, or not `Ready`. Responses include `Retry-After: 5`. |
+| HTTP `404` | The Workspace does not exist, or datad is disabled on it. |
+| HTTP `401` | The access token is missing or invalid. |
 
 ## Verify {#verify}
+
+Wait for the Workspace to become `Ready`, confirm the gateway is healthy, and probe the unauthenticated `envd` health endpoint:
 
 ```sh
 kubectl -n development wait workspace/sandbox-1 --for=condition=Ready --timeout=5m
@@ -221,8 +196,11 @@ curl -fsS https://dataplane.example.com/healthz
 curl -i https://dataplane.example.com/namespaces/development/workspaces/sandbox-1/envd/health
 ```
 
-The `envd` health check needs no token and returns `204`. Then follow the page
-for your client.
+Expected results:
+
+- `kubectl wait` succeeds with `condition met`.
+- `/healthz` returns HTTP `200`.
+- `/envd/health` requires no token and returns HTTP `204`.
 
 ## Next steps {#next-steps}
 
@@ -230,3 +208,4 @@ for your client.
 - [Connect with the E2B SDK](e2b.md)
 - [Connect with the OpenSandbox SDK](opensandbox.md)
 - [Sandbox Gateway and mTLS](../operate/security/sandbox-gateway.md): deploy and troubleshoot the gateway.
+- [datad concept](../get-started/concepts.md#datad): architectural overview.

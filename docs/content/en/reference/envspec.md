@@ -1,31 +1,20 @@
 # EnvSpec reference {#envspec-reference}
 
-An EnvSpec is YAML or JSON. Unknown fields are rejected. This reference
-describes the `envspec/v1` schema, defined by the `envspec.EnvSpec` type in
-[`enva/pkg/envspec`](../../../../enva/pkg/envspec).
+An <RcEnvSpec /> is a strict YAML or JSON document conforming to `envspec/v1` (unknown fields are rejected; Go definition: `envspec.EnvSpec` in [`enva/pkg/envspec`](../../../../enva/pkg/envspec)).
 
-rc uses an EnvSpec in three ways. Not every field is used by each of them:
+rc consumes an EnvSpec across three paths, each using a different subset of fields:
 
-- **Build**: `rcctl env build`, or any change to the ConfigMap that
-  `spec.envSpec` names. A build Pod runs the EnvSpec on blank storage, as the
-  Workspace user, in the environment's image. It never runs `system`.
-- **Capture**: on a Linux environment with `spec.distribution.image`, a build,
-  and a commit whose EnvSpec changes the system, first run `system` as root
-  and push the result as an image.
-- **Commit**: `rcctl env commit`. Apart from a capture, nothing is run. The
-  draft's volume becomes the revision, and the EnvSpec documents it. Only
-  `runtime` and the installed overlays affect the revision, through
-  activation.
+- **<RcEnvironmentBuild>Build</RcEnvironmentBuild>:** Triggered by `rcctl env build` or edits to the <KubernetesConfigMap /> named in `spec.envSpec`. A build <KubernetesPod /> executes the EnvSpec on blank storage as the <RcWorkspace /> user in the environment's image. It never runs `system`.
+- **Capture:** On a <TechLinux /> environment with `spec.distribution.image`, builds — and commits whose EnvSpec modifies `system` — run `system` as root first and push the resulting OCI image.
+- **<RcEnvironmentCommit>Commit</RcEnvironmentCommit>:** Triggered by `rcctl env commit`. Outside capture, nothing executes: the <RcEnvironmentDraft>draft's</RcEnvironmentDraft> volume becomes the <RcEnvironmentRevision>revision</RcEnvironmentRevision> documented by the EnvSpec, and only `runtime` plus installed overlays affect <RcActivation>activation</RcActivation>.
 
-Builds and commits both reject an EnvSpec that sets a field rc does not
-apply, with reason `UnsupportedEnvSpecFields`, before anything runs. They also
-reject overlays in a Home environment (`OverlaysNeedPrefix`) and runtime
-values that activation cannot honor (`UnsupportedRuntime`).
+Validation guards enforced before execution on both builds and commits:
 
-Workspaces also run the user part of a Prefix environment's EnvSpec when the
-pinned revision has neither a volume nor an image. Revisions made by builds
-and commits have a volume, so this is rare. Such a run sets `RC_ENV_PREFIX`,
-but cannot read `spec.buildSecretRefs`.
+- **`UnsupportedEnvSpecFields`:** Any field rc does not apply at this revision.
+- **`OverlaysNeedPrefix`:** Overlays declared in a <RcHomeEnvironment />.
+- **`UnsupportedRuntime`:** `runtime` settings activation cannot honor.
+
+When a pinned revision of a <RcPrefixEnvironment /> has neither a volume nor an image (uncommon, since builds and commits produce volumes), Workspaces replay the user section directly with `RC_ENV_PREFIX` set, without access to `spec.buildSecretRefs`.
 
 ## Summary {#summary}
 
@@ -48,13 +37,11 @@ but cannot read `spec.buildSecretRefs`.
 | `runtime.env`, `pathPrepend`, `shellHook` | — | — | — | applied |
 | `runtime.workdir`, a secret `runtime.env` value | rejected | rejected | rejected | — |
 
-"Not run" means the field is accepted and has no effect on that path.
+"Not run" means the field is accepted and ignored on that path.
 
 ## A complete example {#a-complete-example}
 
-This example shows every section, but no single environment can use all of
-them: the `system` part applies only to a Home environment with capture, and
-overlays need a Prefix environment, as the sections below explain.
+This example illustrates every section together; in practice, `system` applies only to a <RcHomeEnvironment /> with image capture, while `overlays` require a <RcPrefixEnvironment />.
 
 ```yaml
 schemaVersion: envspec/v1
@@ -122,76 +109,63 @@ runtime:
 
 ## `schemaVersion` {#schemaversion}
 
-String, required. Must be `envspec/v1`.
+Required string. Must equal `envspec/v1`.
 
 ## `platform` {#platform}
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `os` | `linux`, `windows`, or `darwin`; optional | The OS the EnvSpec is for. Omit it to mean any OS. |
-| `arch` | `amd64` or `arm64`; required | The CPU architecture. |
-| `libc` | string | A libc constraint, such as `glibc`. Rejected at this revision. |
-| `cudaDriverMin` | string | The lowest CUDA driver version required. Rejected at this revision. |
+| `os` | `linux`, `windows`, or `darwin`; optional | Target OS; omit for any OS. |
+| `arch` | `amd64` or `arm64`; required | CPU architecture. |
+| `libc` | string | libc constraint (e.g., `glibc`). Rejected at this revision. |
+| `cudaDriverMin` | string | Minimum CUDA driver version. Rejected at this revision. |
 
-Builds use the WorkspaceEnvironment's `spec.os`, not `platform.os`, and do not
-check `arch` against the nodes. Capture uses `arch` as the platform of the
-image it pushes. Nothing checks `libc` or `cudaDriverMin` yet, so an EnvSpec
-that sets either is rejected with reason `UnsupportedEnvSpecFields`. A first
-commit omits `os` and sets `arch` to the editor Pod's architecture.
+- Builds use the <RcWorkspaceEnvironment /> `spec.os` (ignoring `platform.os`) and do not verify `arch` against cluster nodes.
+- Capture sets the pushed image's platform from `arch`.
+- Setting `libc` or `cudaDriverMin` fails with `UnsupportedEnvSpecFields`.
+- A first commit omits `os` and sets `arch` from the editor Pod.
 
 ## `base` {#base}
 
-Exactly one of:
+Set exactly one of:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `image` | string | An OCI image reference, such as `ghcr.io/nekomeowww/rc/runner:<version>`. |
-| `preset` | string | A named base from a preset catalog. |
+| `image` | string | OCI image reference (e.g., `ghcr.io/nekomeowww/rc/runner:<version>`). |
+| `preset` | string | Named base from a preset catalog. |
 
-Builds run in the WorkspaceEnvironment's image (`spec.image`, or the
-controller's runner image when it is empty) and ignore `base`. Capture
-appends its layer to `base.image`, so set it to the same image. rc has no
-preset catalog yet, so a capture with `base.preset` fails. A commit without
-an earlier EnvSpec sets `base.image` to the editor's image.
+- Builds execute in the WorkspaceEnvironment's image (`spec.image`, or the controller's <RcRunnerImage>runner image</RcRunnerImage> when empty) and ignore `base`.
+- Capture appends its OCI layer onto `base.image` — match it to the environment's image. Because rc has no preset catalog yet, captures specifying `base.preset` fail.
+- A first commit without a prior EnvSpec sets `base.image` to the editor Pod's image.
 
 ## `system` {#system}
 
-Changes to the root filesystem, run as root. Builds never run them, because
-the volume of a revision does not hold the root filesystem. Only capture runs
-them, on Linux with `spec.distribution.image`, and Workspaces then use the
-captured image as their runner image. A Prefix environment's `system` part is
-not applied anywhere. Edit sessions do not track the root filesystem, so a
-commit never proposes a `system` part: add one with `--edit` or in an EnvSpec
-file.
+Root-filesystem modifications executed as root.
+
+- **Execution scope:** Skipped by builds (revision volumes do not store `/`). Executed only during capture on <TechLinux /> with `spec.distribution.image`; resulting Workspaces run the captured image. Ignored for <RcPrefixEnvironment>Prefix environments</RcPrefixEnvironment>.
+- **Commits:** Edit sessions do not track `/`, so commits never propose `system`; add it via `--edit` or directly in the EnvSpec file.
+- **Linux guard:** A Workspace rejects a Home revision whose EnvSpec specifies `packages` or `layers` without a captured image (`SystemReplayUnavailable`); the environment reports `SystemChangesNeedImage=True`.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `packageManager` | `auto`, `apt`, `apk`, `dnf`, or `pacman`; optional | The package manager for `packages`. `auto` (or omitted) uses the first one found in the image. All of them are Linux package managers. |
-| `packages` | list of strings | Packages to install, before the layers. |
-| `layers` | list of layers | Ordered root steps, after the packages. |
-| `env` | map of [values](#values) | Variables for the package install and every layer. They are not part of activation. |
+| `packageManager` | `auto`, `apt`, `apk`, `dnf`, or `pacman`; optional | Linux package manager for `packages`; `auto` (or omitted) selects the first available in the image. |
+| `packages` | list of strings | Packages installed before `layers`. |
+| `layers` | list of layers | Ordered root steps run after `packages`. |
+| `env` | map of [values](#values) | Variables visible to package installation and all layers (not exported to activation). |
 
-Each entry of `layers` sets exactly one of `feature` and `run`:
+Each `layers` entry must set exactly one of `feature` or `run`:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `name` | string, optional | The step name in build status and logs. |
-| `feature.ref` | string, required with `feature` | A Dev Container Feature in an OCI registry, such as `ghcr.io/devcontainers/features/github-cli:1`. |
-| `feature.with` | map of string, boolean, or integer | The Feature's options. Floating-point numbers are rejected. |
-| `run` | string | A shell script. |
-| `env` | map of [values](#values) | Variables for this layer, on top of `system.env`. |
-
-On Linux, a Workspace refuses a Home revision whose EnvSpec has `packages` or
-`layers` but no captured image (reason `SystemReplayUnavailable`). The
-environment's `SystemChangesNeedImage` condition is `True` for such a
-revision.
+| `name` | string, optional | Step name in build status and logs. |
+| `feature.ref` | string, required with `feature` | <TechDevContainer /> Feature OCI reference (e.g., `ghcr.io/devcontainers/features/github-cli:1`). |
+| `feature.with` | map of string, boolean, or integer | Feature options; floating-point values are rejected. |
+| `run` | string | Shell script. |
+| `env` | map of [values](#values) | Layer-scoped variables layered on top of `system.env`. |
 
 ### Capture system changes into an image {#capture-system-changes-into-an-image}
 
-`spec.distribution.image` is a WorkspaceEnvironment field, not an EnvSpec
-field. With it set on a Linux environment, every build also captures the
-EnvSpec's `system` part as an OCI layer on top of `base.image`, and pushes it.
-So does a commit whose EnvSpec changes the system:
+`spec.distribution.image` is a <RcWorkspaceEnvironment /> field (not part of the EnvSpec). When set on a Linux environment, every build — and every commit modifying `system` — captures `system` as an OCI layer atop `base.image` and pushes it:
 
 ```yaml
 spec:
@@ -202,129 +176,92 @@ spec:
         name: registry-push   # a kubernetes.io/dockerconfigjson Secret
 ```
 
-The commit's revision becomes current once its capture succeeds.
-`Committed` reports `CapturingSystem` while it runs. The image's digest is
-recorded in the revision. A Workspace with that Home revision uses the image
-as its runner image.
+While capture runs, `Committed` reports `CapturingSystem`. Once capture succeeds, the image digest is recorded on the revision, the revision becomes current, and Workspaces using that Home revision run the captured image as their runner image.
 
 ## `overlays` {#overlays}
 
-Toolchains that are installed into their own directory and activated from
-there. Each entry:
+Self-contained toolchains installed into dedicated directories and activated from them.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `name` | string, required | 1 to 63 characters: lowercase letters, digits, `.`, `_`, `-`, starting with a letter or digit. Unique within the EnvSpec. |
-| `kind` | `pixi`, `proto`, or `mise`; required | How the overlay is produced. The schema also has `nix`, `oci`, and `weights`, which are rejected at this revision. |
-| `files` | map of relative path to content | The inputs of `pixi` (`pixi.toml`, required; `pixi.lock`, optional), `proto` (`.prototools`, required), and `mise` (`mise.toml`, `.tool-versions`, or both; at least one required). At most 192 KiB per overlay. |
-| `lockPath` | string, optional | For `pixi`, the name of the lockfile among `files`, `pixi.lock` by default. |
-| `envName` | string, optional | For `pixi`, the pixi environment to install and activate, `default` by default. |
-| `ref` | string | For `oci` and `weights`, the image to mount. Required for those kinds, and not allowed with `files`. |
-| `mountPath` | absolute path, optional | Where the overlay is installed. It must not be `/`, `/opt`, or inside a system directory such as `/usr` or `/home`. |
-| `default` | boolean | Rejected at this revision: a Workspace names its default environment instead. |
+| `name` | string, required | 1–63 characters (`[a-z0-9._-]`, starting with `[a-z0-9]`), unique within the EnvSpec. |
+| `kind` | `pixi`, `proto`, or `mise`; required | Overlay producer. Schema values `nix`, `oci`, and `weights` are rejected at this revision. |
+| `files` | map of relative path to content | Inputs for `pixi` (`pixi.toml` required; `pixi.lock` optional), `proto` (`.prototools` required), and `mise` (`mise.toml` and/or `.tool-versions`; at least one required). Maximum 192 KiB per overlay. |
+| `lockPath` | string, optional | For `pixi`, lockfile name inside `files` (default `pixi.lock`). |
+| `envName` | string, optional | For `pixi`, environment name to install and activate (default `default`). |
+| `ref` | string | Image reference for `oci` and `weights` (mutually exclusive with `files`). |
+| `mountPath` | absolute path, optional | Install directory; must not be `/`, `/opt`, or inside system paths such as `/usr` or `/home`. |
+| `default` | boolean | Rejected at this revision (Workspaces designate their default environment directly). |
 
-How each path uses overlays:
+Path-specific behavior:
 
-- **Prefix environments only.** A build or commit of a Home environment with
-  overlays is rejected with reason `OverlaysNeedPrefix`: overlays install
-  under `/opt/rc/envs`, outside the home volume.
-- **Build:** `pixi`, `proto`, and `mise` overlays are installed under
-  `/opt/rc/envs/<env>/<overlay>`, or at `mountPath` when it is inside
-  `/opt/rc/envs/<env>`. A `mountPath` outside it fails with reason
-  `OverlayOutsidePrefix`. `pixi` runs `pixi install`, with `--locked` when the
-  lockfile is present. `proto` runs `proto install` with `PROTO_HOME` set to
-  the overlay's directory. `mise` runs `mise install` from the overlay's
-  `mise.toml` and `.tool-versions` with `MISE_DATA_DIR` set to the overlay's
-  directory. On Linux, the tools come from the `env-tools` image mounted at
-  `/opt/rc/env-tools`.
-- **Capture** does not install overlays.
-- **Commit:** a changed `pixi.toml` or `.prototools` inside the environment's
-  directory becomes an overlay named after its directory, with `mountPath`
-  set to that directory and the manifest (and `pixi.lock`) as `files`. Its
-  activation is read from what the session installed there.
-- **Activation:** derived from each installed overlay. `pixi` uses
-  `pixi shell-hook` (the environment's `bin` on `PATH` and variables such as
-  `CONDA_PREFIX`). `proto` puts the overlay's `bin` and each tool's `bin` on
-  `PATH` and sets `PROTO_HOME`. `mise` uses `mise env --json` (each installed
-  tool's `bin` on `PATH` and the variables `mise env` reports).
+- **Prefix environments only:** Home builds or commits containing overlays fail with `OverlaysNeedPrefix`, as overlays install under `/opt/rc/envs` outside the home volume.
+- **Build:** Installs `pixi`, `proto`, and `mise` overlays under `/opt/rc/envs/<env>/<overlay>` (or `mountPath` if inside `/opt/rc/envs/<env>`; paths outside fail with `OverlayOutsidePrefix`). `pixi` runs `pixi install` (`--locked` when the lockfile exists); `proto` runs `proto install` with `PROTO_HOME` set to the overlay directory; `mise` runs `mise install` with `MISE_DATA_DIR` set to the overlay directory. On Linux, these binaries come from the `env-tools` image mounted at `/opt/rc/env-tools`.
+- **Capture:** Does not install overlays.
+- **Commit:** A modified `pixi.toml` or `.prototools` inside the environment directory is proposed as an overlay named after its directory (`mountPath` = that directory, manifest and `pixi.lock` in `files`), with activation read from the installed contents.
+- **Activation:** Derived automatically — `pixi shell-hook` (`PATH` + variables like `CONDA_PREFIX`), `proto` (overlay `bin`, per-tool `bin`, `PROTO_HOME`), and `mise env --json` (installed tool `bin` directories + reported variables).
 
 ## `userSpace` {#userspace}
 
-What the Workspace user sets up in the home. A build runs it in this order:
-`files`, then `tools`, then `setup` (with the tools' activation applied), then
-the overlays.
+User-level setup executed during builds in strict order: `files` → `tools` → `setup` (with tool activation active) → `overlays`.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `files` | list of files | Files to write. |
-| `setup` | list of steps | Shell steps to run, in order. |
-| `toolManager` | `auto`, `mise`, or `proto`; optional | Tool manager for `tools`. `auto` (or omitted) uses `mise`. `proto` is rejected at this revision (use a `proto` overlay instead). A commit sets it from a changed tool manager file such as `mise.toml`. |
-| `tools` | map of tool name to version | Tools installed with `mise` (from `/opt/rc/env-tools/mise` on Linux) before `setup` runs: into `~/.local/share/mise` in a Home environment, or into `<prefix>/.tools` (`/opt/rc/envs/<name>/.tools`) in a Prefix environment (both builds and edit sessions set `MISE_DATA_DIR` there). Activation is derived automatically with `mise env --json`. A commit proposes them from changed tool manager or version files. |
-| `dotfiles` | object: `repository`, `ref`, `targetPath`, `installCommand`, `secretRef` | Rejected at this revision. Use a setup step that clones and installs your dotfiles. |
+| `files` | list of files | Files written before tool installation. |
+| `setup` | list of steps | Ordered shell steps. |
+| `toolManager` | `auto`, `mise`, or `proto`; optional | Manager for `tools`; `auto` (or omitted) uses `mise`. `proto` is rejected here (use a `proto` overlay). Commits infer it from modified tool-manager files such as `mise.toml`. |
+| `tools` | map of tool name to version | Installed with `mise` (`/opt/rc/env-tools/mise` on Linux) before `setup`: under `~/.local/share/mise` (Home) or `<prefix>/.tools` (`/opt/rc/envs/<name>/.tools`, Prefix, with `MISE_DATA_DIR` set in both builds and edit sessions). Activation is derived via `mise env --json`; commits propose entries from changed version/tool files. |
+| `dotfiles` | object (`repository`, `ref`, `targetPath`, `installCommand`, `secretRef`) | Rejected at this revision; clone and install dotfiles in a `setup` step instead. |
 | `maintenance` | list of steps | Rejected at this revision. |
 
-Each entry of `files`:
+`files[]` fields:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `path` | string, required | A file under `~/` or `/workspace/`, without `..`. |
-| `content` | string | The file's content. |
-| `mode` | octal string, optional | The file mode, such as `"0600"`. Default `"0644"`. |
-| `overwrite` | boolean, optional | Replace an existing file. Without it, an existing file is kept. |
+| `path` | string, required | File under `~/` or `/workspace/` without `..`. |
+| `content` | string | File contents. |
+| `mode` | octal string, optional | Permissions (e.g., `"0600"`; default `"0644"`). |
+| `overwrite` | boolean, optional | Overwrite existing file; defaults to preserving existing files. |
 
-`~/` is the home of the build: the home volume for a Home environment, and a
-scratch directory, which is discarded, for a Prefix environment. A
-`/workspace/` path is written into the build Pod's `/workspace`, which no
-revision keeps. Files a commit proposes use `~/` or `/workspace/`,
-`overwrite: true`, and the file's mode.
+During builds, `~/` maps to the home volume for Home environments and a discarded scratch directory for Prefix environments; `/workspace/` writes to the build Pod's ephemeral `/workspace`. Commit proposals use `~/` or `/workspace/`, `overwrite: true`, and the observed file mode.
 
-Each entry of `setup`:
+`setup[]` fields:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `run` | string, required | A shell script, run as the Workspace user. |
-| `name` | string, optional | The step name in build status and logs. Default `setup-<index>`. |
-| `workdir` | string, optional | The working directory: `~`, `~/...`, a relative path (under the home), `/workspace/...`, or another absolute path. Default: the home. |
-| `timeout` | duration, optional | A positive Go duration, such as `10m`. The step fails when it runs longer. |
-| `env` | map of [values](#values) | Variables for this step. |
-| `os` | `linux`, `windows`, or `darwin`; optional | Run the step only on this OS. It is skipped elsewhere. |
+| `run` | string, required | Shell script executed as the Workspace user. |
+| `name` | string, optional | Step name in status and logs (default `setup-<index>`). |
+| `workdir` | string, optional | `~`, `~/...`, relative path (under home), `/workspace/...`, or absolute path (default: home). |
+| `timeout` | duration, optional | Positive Go duration (e.g., `10m`); exceeding it fails the step. |
+| `env` | map of [values](#values) | Step-scoped environment variables. |
+| `os` | `linux`, `windows`, or `darwin`; optional | Restricts execution to the matching OS; skipped on other OSes. |
 
-A build stops at the first step that fails, and `rcctl env build --wait`
-reports it. A commit never proposes setup steps, because it sees files, not
-commands. Add steps with `rcctl env commit --edit`, as in
-[Capture an interactive setup](../guide/environments/capture.md).
+Builds halt on the first failing step (`rcctl env build --wait` reports the failure). Commits never propose `setup` steps (they inspect files, not command history); add them with `rcctl env commit --edit` ([Capture an interactive setup](../guide/environments/capture.md)).
 
 ## `runtime` {#runtime}
 
-What shells get when the environment is active. A revision made by a build or
-by a commit adds these to its activation after the overlays' values and before
-the environment's `spec.pathPrepend` and `spec.shellHooks`.
+Settings injected into shell <RcActivation>activation</RcActivation> after overlay values and before the environment's `spec.pathPrepend` and `spec.shellHooks`.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `env` | map of [values](#values) | Variables to set, as written, without expansion. Only `literal` values are allowed. A `secret` value is rejected. |
-| `pathPrepend` | list of strings | Directories to put in front of `PATH`, in order. They are used as written, without variable expansion. |
-| `shellHook` | string | POSIX shell source that shells run on activation. It appears in the activation as the hook `envspec`. Processes started without a shell do not run it. |
+| `env` | map of [values](#values) | Literal variables set verbatim without expansion; `secret` values are rejected. |
+| `pathPrepend` | list of strings | Directories prepended to `PATH` in order, verbatim without variable expansion. |
+| `shellHook` | string | POSIX shell source executed on shell activation (registered as hook `envspec`); non-shell processes do not run it. |
 | `workdir` | absolute path | Rejected: Workspace processes choose their own working directory. |
 
-A build whose EnvSpec sets `runtime.workdir` or a secret `runtime.env` value
-fails with reason `UnsupportedRuntime`. A commit with one is refused with
-reason `InvalidPendingCommit`.
+Setting `runtime.workdir` or a `secret` value in `runtime.env` fails builds with `UnsupportedRuntime` and rejects commits with `InvalidPendingCommit`.
 
 ## Values {#values}
 
-`system.env`, `system.layers[].env`, `userSpace.setup[].env`, and
-`runtime.env` map variable names to values. A name must start with a letter
-or `_` and contain only letters, digits, and `_`. Each value:
+Used by `system.env`, `system.layers[].env`, `userSpace.setup[].env`, and `runtime.env`. Variable names must start with a letter or `_` and contain only letters, digits, and `_`.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `type` | `literal` or `secret`; required | |
-| `value` | string, required | For `literal`, the value itself. For `secret`, the `id` of an entry in the environment's `spec.buildSecretRefs`. |
-| `label` | string, optional | A display label. It is not used by builds. |
+| `type` | `literal` or `secret`; required | Value source. |
+| `value` | string, required | Raw value (`literal`), or an `id` matching `spec.buildSecretRefs` (`secret`). |
+| `label` | string, optional | Display label; ignored by builds. |
 
-A `secret` value is read from the Secret that `spec.buildSecretRefs` names,
-only while the step runs, and is never stored in a revision:
+A `secret` value is read from the referenced <KubernetesSecret /> only during step execution and never persisted into a revision:
 
 ```yaml
 spec:
@@ -334,31 +271,27 @@ spec:
       key: token
 ```
 
-A step whose secret `id` is not in `spec.buildSecretRefs` fails with
-`missing required build secret`.
+Referencing an `id` absent from `spec.buildSecretRefs` fails the step with `missing required build secret`.
 
 ## WorkspaceEnvironment fields used by environments {#workspaceenvironment-fields-used-by-environments}
 
-These fields are on the WorkspaceEnvironment, next to `storage` and the other
-fields listed in [Custom resources](crds/README.md):
+Environment-related fields on <RcWorkspaceEnvironment /> (alongside `storage` and other fields in [Custom Resources](crds/README.md)):
 
 | Field | Meaning |
 | --- | --- |
-| `image` | The runner image of the editor and build Pods, which new Workspaces copy. Optional: empty selects the controller's runner image for the environment's OS. |
-| `scope` | `Home` (default) or `Prefix`. Cannot be changed. |
-| `envSpec.configMapRef` | The ConfigMap key holding the EnvSpec. A change of its content starts a build. `rcctl env build` and `rcctl env commit` keep it up to date. |
-| `distribution.image` | Capture into `repository` on Linux; see [above](#capture-system-changes-into-an-image). |
-| `buildSecretRefs` | Secrets that steps can read; see [Values](#values). |
-| `pathPrepend` | Extra `PATH` entries, after the derived activation. |
-| `shellHooks` | Inline scripts (`name`, `script`) that shells source on activation, after the derived activation. |
+| `image` | Runner image for editor and build Pods, copied to new Workspaces. Optional; empty selects the controller's runner image for `spec.os`. |
+| `scope` | `Home` (default) or `Prefix`; immutable. |
+| `envSpec.configMapRef` | ConfigMap key holding the EnvSpec; content changes trigger a build. Maintained by `rcctl env build` and `rcctl env commit`. |
+| `distribution.image` | Captures `system` into `repository` on Linux ([above](#capture-system-changes-into-an-image)). |
+| `buildSecretRefs` | Secrets available to build steps ([Values](#values)). |
+| `pathPrepend` | Additional `PATH` entries applied after derived activation. |
+| `shellHooks` | Inline scripts (`name`, `script`) sourced on activation after derived activation. |
 
-A Workspace lists its environments in `spec.environments`, each with a
-`name` and an optional `default: true` for one Prefix environment.
-`rcctl workspace create --env NAME --default-env NAME` fills it in.
+A <RcWorkspace /> attaches environments via `spec.environments` (`name`, plus optional `default: true` on one Prefix environment), populated by `rcctl workspace create --env NAME --default-env NAME`.
 
 ## Next steps {#next-steps}
 
-- [Build an environment from an EnvSpec](../guide/environments/build.md#build-an-environment-from-an-envspec): run an EnvSpec.
-- [How a commit proposes an EnvSpec](../guide/environments/capture.md#how-a-commit-proposes-an-envspec): where a committed EnvSpec comes from.
-- [WorkspaceEnvironment](crds/workspaces/workspace-environment.md): every field of the resource.
-- [EnvSpec design notes](../../../ai/references/envspec/INDEX.md): why the EnvSpec looks the way it does.
+- [Build an environment from an EnvSpec](../guide/environments/build.md#build-an-environment-from-an-envspec): run an EnvSpec build.
+- [How a commit proposes an EnvSpec](../guide/environments/capture.md#how-a-commit-proposes-an-envspec): commit proposal mechanics.
+- [WorkspaceEnvironment](crds/workspaces/workspace-environment.md): complete CRD schema.
+- [EnvSpec design notes](../../../ai/references/envspec/INDEX.md): schema design rationale.

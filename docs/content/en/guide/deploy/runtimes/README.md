@@ -232,55 +232,53 @@ const notes = {
 
 # Choose a Runtime
 
-This page helps you choose the container runtime that runs your <TechLinux /> <RcWorkspacePod>Workspace Pods</RcWorkspacePod>, and run several runtimes in one cluster.
+Each <TechLinux /> <RcWorkspacePod /> selects its container runtime through <Kubernetes /> `spec.runtimeClassName`. `rc` matches the lowercase prefix of that <KubernetesRuntimeClass /> name (`kata`, `gvisor` or `runsc`, `sysbox`; all other names default to `runc`) to pick a built-in capability preset, which a <RcRuntimeDefinition /> can override. Because `rc` does not install container runtimes, actual isolation depends on what runs on the <KubernetesNode>node</KubernetesNode>.
 
-The <Kubernetes /> <KubernetesRuntimeClass /> of a <KubernetesPod /> selects its low-level runtime. rc sets `runtimeClassName` on each Workspace Pod and reads the name to decide what the <RcWorkspace /> may use. It picks a built-in preset by the lowercase prefix of the name (`kata`, `gvisor` or `runsc`, `sysbox`; any other name gets the `runc` preset). A [RuntimeDefinition](../../../configuration/runtime-definitions.md) can change the preset. rc does not install runtimes. The isolation is as strong as the runtime installed on the <KubernetesNode>node</KubernetesNode>.
+## Isolation levels {#isolation-levels}
 
-## Isolation levels
-
-The runtimes differ in what sits between a <RcWorkspace /> process and the host kernel. More isolation costs more.
+Runtimes trade startup latency, memory overhead, and host requirements against kernel isolation.
 
 <IsolationLevels :levels="levels" :labels="levelLabels" />
 
-Every <TechLinux /> runtime container also runs as UID `1000`, with all Linux capabilities dropped, no privilege escalation, and the `RuntimeDefault` seccomp profile. For the threat model and every privileged component, see [Isolation](../../operate/security/isolation.md).
+In addition, every <TechLinux /> runtime container runs as UID `1000`, drops all Linux capabilities, disables privilege escalation, and uses the `RuntimeDefault` seccomp profile. Full threat model and privileged components: [Isolation](../../operate/security/isolation.md).
 
 ## Compare the runtimes {#compare-the-runtimes}
 
-Select a row title to open its guide, and a value with an info mark to read its note. On a narrow screen, scroll the table sideways.
+Select any row title to open its guide, or select an info mark to inspect runtime-specific constraints.
 
 <RuntimeMatrix :labels="matrixLabels" :runtimes="matrixRuntimes" :rows="rows" />
 
-**Evidence.** The <TechDocker />, GPU, volume, <TechLXCFS />, SPIFFE, and resize rows come from the built-in presets in [`pkg/k8s/runtimedef/defaults.go`](../../../../../../pkg/k8s/runtimedef/defaults.go), which [`defaults_test.go`](../../../../../../pkg/k8s/runtimedef/defaults_test.go) tests. They say what rc allows, not what the runtime on your <KubernetesNode>node</KubernetesNode> does. The kwok e2e test [`runtime_profiles_dra_test.go`](../../../../../../test/e2e/kwok/runtime_profiles_dra_test.go) checks the rendered <TechSysbox /> <KubernetesPod /> and the refusal of Docker on <TechGvisor />. The Maturity row says what backs each runtime on real nodes.
+**Evidence:** The <TechDocker />, GPU, volume, <TechLXCFS />, SPIFFE, and resize rows reflect the built-in presets in [`pkg/k8s/runtimedef/defaults.go`](../../../../../../pkg/k8s/runtimedef/defaults.go) (verified by [`defaults_test.go`](../../../../../../pkg/k8s/runtimedef/defaults_test.go)) — they define what `rc` allows, not what your <KubernetesNode>node</KubernetesNode> enforces. The kwok e2e test [`runtime_profiles_dra_test.go`](../../../../../../test/e2e/kwok/runtime_profiles_dra_test.go) verifies rendered <TechSysbox /> <KubernetesPod>Pods</KubernetesPod> and <TechGvisor /> Docker refusal; see the Maturity row for real-node coverage.
 
 ## Find your runtime {#find-your-runtime}
 
 <RuntimeChooser :labels="chooserLabels" :questions="questions" :runtimes="chooserRuntimes" :notes="notes" />
 
-The chooser uses the same planner as the wizard on the [Deployment Guide](../README.md#plan-your-deployment). In short:
+The chooser shares its decision logic with the [Deployment Guide](../README.md#plan-your-deployment) wizard:
 
-| Your case | Runtime |
+| Workload profile | Runtime |
 | --- | --- |
-| Local Kind, or one trusted team | [runc](runc.md) |
+| Local Kind or a single trusted team | [runc](runc.md) |
 | Untrusted agents without <TechDocker />, or <KubernetesNode>nodes</KubernetesNode> without `/dev/kvm` | [gVisor](gvisor.md) |
-| Untrusted agents that need Docker, `buildx`, or a full <TechLinux /> kernel | [Kata Containers](kata.md) |
-| Docker without a privileged container and without a VM | [Sysbox](sysbox.md) |
+| Untrusted agents needing Docker, `buildx`, or full <TechLinux /> kernel compatibility | [Kata Containers](kata.md) |
+| Unprivileged Docker without a VM | [Sysbox](sysbox.md) |
 
 ## Run several runtimes in one cluster {#run-several-runtimes-in-one-cluster}
 
-One cluster can run several runtimes. A common setup has <TechKata>Kata</TechKata> on <TechKVM /> <KubernetesNode>nodes</KubernetesNode> for <TechDocker /> <RcWorkspace>Workspaces</RcWorkspace> and <TechGvisor /> on standard nodes for light sandboxes. Four settings route each Workspace:
+Clusters commonly pair <TechKata>Kata</TechKata> on <TechKVM /> <KubernetesNode>nodes</KubernetesNode> (for <TechDocker /> <RcWorkspace>Workspaces</RcWorkspace>) with <TechGvisor /> on standard nodes (for light sandboxes). Four settings coordinate routing:
 
-| What | Where | Example |
+| Concern | Configuration | Example |
 | --- | --- | --- |
-| Which <KubernetesRuntimeClass /> a Workspace gets | `spec.runtimeClassName`, `defaults.workspace.runtimeClassName` and `defaults.rules`, and `docker.runtimeClass` for Workspaces that enable Docker | Docker Workspaces go to `kata-clh-runtime-rs`, others to `gvisor` |
-| Which nodes each runtime runs on | A <RcRuntimeDefinition /> with `spec.pod.nodeSelector` and `tolerations` | `kata-*` to `feature.node.kubernetes.io/kvm: "true"` |
-| Storage and archive settings per runtime | `rollouts` rules with `matchRuntimeClasses` | `Block` homes on `kata-*`, `Filesystem` elsewhere |
-| <TechLXCFS /> | `runtime.lxcfsDir`, cleared per runtime with `rollouts.lxcfsDir` | On for `runc`, off for `kata-*` and `gvisor` |
+| Assigned <KubernetesRuntimeClass /> | `spec.runtimeClassName`, `defaults.workspace.runtimeClassName` / `defaults.rules`, and `docker.runtimeClass` when Docker is enabled | Docker Workspaces → `kata-clh-runtime-rs`; others → `gvisor` |
+| Node placement | <RcRuntimeDefinition /> with `spec.pod.nodeSelector` and `tolerations` | `kata-*` → `feature.node.kubernetes.io/kvm: "true"` |
+| Per-runtime storage & archival | `rollouts` rules with `matchRuntimeClasses` | `Block` homes on `kata-*`, `Filesystem` elsewhere |
+| <TechLXCFS /> | `runtime.lxcfsDir`, cleared per runtime with `rollouts.lxcfsDir` | Enabled on `runc`, cleared on `kata-*` and `gvisor` |
 
-`docker.runtimeClass` wins over `defaults.workspace.runtimeClassName` for a Workspace that enables Docker and sets no `spec.runtimeClassName`. See [Configuration](../../../configuration/README.md) for the full order.
+For a Workspace with Docker enabled and no explicit `spec.runtimeClassName`, `docker.runtimeClass` takes precedence over `defaults.workspace.runtimeClassName`. Full precedence table: [Configuration](../../../configuration/README.md).
 
 ### Kata and gVisor in one cluster {#kata-and-gvisor-in-one-cluster}
 
-Start from the [Kata values](kata.md#deploy-kata-clh-with-lazy-docker-in-docker). Set the base default to `Filesystem`, and route the Kata-specific values with `rollouts`:
+Starting from the [Kata values](kata.md#deploy-kata-clh-with-lazy-docker-in-docker), switch the cluster default to `Filesystem` and route Kata-specific volume modes through `rollouts`:
 
 ```diff
      defaults:
@@ -351,11 +349,11 @@ managerConfig:
 
 </details>
 
-`charts/rc/examples/values-eks-production.yaml` is a complete preset for this setup, with <TechS3 /> archives routed per runtime (`ext4-block` on Kata, `kopia` with `job` restore on gVisor). For how rules match, see [Progressive Rollouts](../../../configuration/rollouts.md). To place each runtime on its nodes, see [Place each runtime on its nodes](#place-each-runtime-on-its-nodes).
+A complete preset with per-runtime <TechS3 /> archival (`ext4-block` on Kata, `kopia` with `job` restore on gVisor) ships in `charts/rc/examples/values-eks-production.yaml`. Rule matching details: [Progressive Rollouts](../../../configuration/rollouts.md); node placement: [Place each runtime on its nodes](#place-each-runtime-on-its-nodes).
 
 ### Place each runtime on its nodes {#place-each-runtime-on-its-nodes}
 
-Give each runtime one [RuntimeDefinition](../../../configuration/runtime-definitions.md) with its node placement. When their `runtimeClasses` globs do not overlap, no workload has two candidates and no `priority` is needed:
+Assign one <RcRuntimeDefinition /> per runtime with non-overlapping `runtimeClasses` globs so no workload matches multiple candidates (no `priority` needed):
 
 ```yaml
 apiVersion: configs.rc.ayaka.io/v1alpha1
@@ -381,7 +379,7 @@ spec:
       feature.node.kubernetes.io/kvm: "true"
 ```
 
-A special case, such as Kata Workspaces with GPUs on KVM nodes that have GPUs, needs a second definition with a higher `priority`. Definitions do not stack, so it repeats the KVM selector:
+For a narrower subset such as Kata GPU Workspaces, add a higher-`priority` definition. Because definitions never stack, repeat the base KVM selector:
 
 ```yaml
 apiVersion: configs.rc.ayaka.io/v1alpha1
@@ -399,28 +397,28 @@ spec:
       accelerator: nvidia-gpu
 ```
 
-With <TechHelm />, put each definition under `runtimeDefinitions`. See [Helm Chart](../../../configuration/helm.md#runtimedefinitions). To check which definition a Workspace got, see [Check the result](../../../configuration/runtime-definitions.md#check-the-result).
+Under <TechHelm />, declare these entries under `runtimeDefinitions` ([Helm Chart](../../../configuration/helm.md#runtimedefinitions)). To verify which definition matched a Workspace, see [Check the result](../../../configuration/runtime-definitions.md#check-the-result).
 
-| Mistake | What you see | Fix |
+| Misconfiguration | Symptom | Resolution |
 | --- | --- | --- |
-| Two definitions select the same workload at the same priority | `RuntimeResolved=False`, reason `RuntimeDefinitionTie` | Give one a higher `priority`, or narrow `spec.match` |
-| Expecting two definitions to combine | Fields of the lower-priority one are missing. `rcctl doctor` reports `RuntimeDefinitionStacking` | Merge them into one definition per target |
-| A VM runtime whose RuntimeClass name has no known prefix, such as `my-vm` | It gets the `runc` preset: unsafe Docker, LXCFS, in-place resize | Rename the RuntimeClass, or write a definition with the right capabilities |
-| Docker placement still in `docker.nodeSelector` or `docker.tolerations` | Ignored. `rcctl doctor` reports `LegacyDockerPlacement` | Move the placement into a definition that matches the Docker RuntimeClass |
+| Two definitions match the same workload at equal priority | `RuntimeResolved=False` (`RuntimeDefinitionTie`) | Raise one `priority` or narrow `spec.match` |
+| Assuming two definitions merge | Lower-priority fields disappear; `rcctl doctor` flags `RuntimeDefinitionStacking` | Consolidate into one definition per target |
+| VM runtime using an unrecognized RuntimeClass prefix (e.g., `my-vm`) | Falls back to the `runc` preset (unsafe Docker, LXCFS, in-place resize) | Rename the RuntimeClass or declare an explicit RuntimeDefinition |
+| Docker placement left in `docker.nodeSelector` / `docker.tolerations` | Ignored; `rcctl doctor` flags `LegacyDockerPlacement` | Move placement into a RuntimeDefinition matching the Docker RuntimeClass |
 
 ### Set LXCFS for each runtime {#set-lxcfs-for-each-runtime}
 
-LXCFS gives a `runc` Workspace its own view of memory, CPUs, and uptime. Kata and gVisor already show a guest-scoped `/proc` and `/sys`.
+Because <TechKata>Kata</TechKata> and <TechGvisor /> already provide guest-scoped `/proc` and `/sys`, <TechLXCFS /> applies only to `runc` nodes:
 
-| Cluster | `runtime.lxcfsDir` |
+| Cluster layout | `runtime.lxcfsDir` |
 | --- | --- |
-| Kata or gVisor only | Do not set it. On a node without LXCFS, kubelet fails <KubernetesPod /> startup with `FailedMount`. |
-| `runc` only | Install LXCFS on the nodes and set `/var/lib/lxcfs`. |
-| `runc` mixed with Kata or gVisor | Set `/var/lib/lxcfs` and clear it for `kata-*` and `gvisor` with `rollouts.lxcfsDir`. |
+| Kata or gVisor only | Leave unset; nodes without LXCFS fail <KubernetesPod /> startup with `FailedMount` |
+| `runc` only | Install LXCFS on nodes and set `/var/lib/lxcfs` |
+| `runc` mixed with Kata or gVisor | Set `/var/lib/lxcfs` and clear it for `kata-*` and `gvisor` via `rollouts.lxcfsDir` |
 
-See [LXCFS](../features/lxcfs.md) for the values and node setup.
+Node setup and Helm values: [LXCFS](../features/lxcfs.md).
 
-## Next steps
+## Next steps {#next-steps}
 
 <FeatureGrid min="15rem">
 

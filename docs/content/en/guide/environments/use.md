@@ -1,8 +1,14 @@
 # Attach and Activate Environments
 
-Attach <RcWorkspaceEnvironment>Environments</RcWorkspaceEnvironment> to a <RcWorkspace />, activate them in a shell, and keep them up
-to date. This page also covers moving a Workspace to a newer <RcEnvironmentRevision>revision</RcEnvironmentRevision>, and
-inspecting and deleting Environments.
+Once your <RcWorkspaceEnvironment>Environments</RcWorkspaceEnvironment> are
+ready, you can compose them freely on any <RcWorkspace />—pairing one personal <RcHomeEnvironment />
+with as many shared <RcPrefixEnvironment>Prefix environments</RcPrefixEnvironment>
+as your project needs, and switching toolchains per shell with <RcEnva />
+without restarting your Workspace.
+
+Below, we attach Environments to Workspaces, roll out updates as new <RcEnvironmentRevision>revisions</RcEnvironmentRevision>,
+control shell <RcActivation>activation</RcActivation>, move Workspaces to newer
+revisions, and inspect or delete Environments.
 
 ## Prerequisites {#prerequisites}
 
@@ -28,16 +34,15 @@ The command prints `yes`.
 
 ## Attach environments to a Workspace {#attach-environments-to-a-workspace}
 
-A <RcWorkspace /> mounts at most one <RcHomeEnvironment /> and any
-number of <RcPrefixEnvironment>Prefix environments</RcPrefixEnvironment>. Name each one with `--env`. `--default-env` names the Prefix
-environment that new shells activate:
+A <RcWorkspace /> mounts at most one <RcHomeEnvironment /> and any number of <RcPrefixEnvironment>Prefix environments</RcPrefixEnvironment>.
+Pass each with `--env`, and pick which Prefix environment new shells activate by
+default with `--default-env`:
 
 ```sh
 rcctl -n development workspace create dev --env ubuntu-dev --env py --env node --default-env py
 ```
 
-In the Workspace resource, this is `spec.environments`: each entry has a
-`name` and an optional `default: true` for one Prefix environment:
+In a Workspace manifest, the same attachment lives under `spec.environments`:
 
 ```yaml
 spec:
@@ -48,28 +53,31 @@ spec:
     - name: node           # Prefix
 ```
 
-An <RcWorkspaceEnvironment>Environment</RcWorkspaceEnvironment> must be `Ready` before a Workspace can use it. What a
-Workspace gets:
+Every attached <RcWorkspaceEnvironment>Environment</RcWorkspaceEnvironment> must
+be `Ready`. Here is what the Workspace receives:
 
-- **From a Home environment:** its <RcRunnerImage>runner image</RcRunnerImage> (or captured image)
-  and a <KubernetesCSIVolumeClone>clone</KubernetesCSIVolumeClone> of its home volume. Without `--storage-class` and `--size`, the
-  Workspace inherits the Environment's storage. A larger `--size` is allowed.
+- **From a Home environment:** its <RcRunnerImage>runner image</RcRunnerImage>
+  (or captured image) and a <KubernetesCSIVolumeClone>clone</KubernetesCSIVolumeClone>
+  of its home volume. When `--storage-class` and `--size` are omitted, the
+  Workspace inherits the Environment's storage settings (a larger `--size` is
+  allowed).
 - **From each Prefix environment:** its own clone of the Environment's volume,
   mounted read-only at `/opt/rc/envs/<name>`.
 
-For <RcTemporaryWorkspace>temporary runs</RcTemporaryWorkspace>, `rcctl run --environment NAME` creates the Workspace from
-an Environment. `rcctl env default NAME` stores a default Environment for the
-current kubeconfig context and namespace, which `rcctl run` uses when you pass
-no `--environment`.
+Two extra workflows to know:
 
-To add an Environment to an existing Workspace, add it to
-`spec.environments`. It pins that Environment's current <RcEnvironmentRevision>revision</RcEnvironmentRevision>, and the
-change takes effect at the next <RcWorkspacePod /> start.
+- **Temporary runs:** pass `rcctl run --environment NAME` to launch a <RcTemporaryWorkspace>temporary Workspace</RcTemporaryWorkspace>
+  with that Environment, or save a default for the current kubeconfig context
+  and namespace with `rcctl env default NAME`.
+- **Existing Workspaces:** append an Environment to `spec.environments`. It pins
+  that Environment's current <RcEnvironmentRevision>revision</RcEnvironmentRevision>
+  and takes effect the next time the <RcWorkspacePod /> starts.
 
 ## Update an environment {#update-an-environment}
 
-An <RcWorkspaceEnvironment>Environment</RcWorkspaceEnvironment> changes by new <RcEnvironmentRevision>revisions</RcEnvironmentRevision>. Existing <RcWorkspace>Workspaces</RcWorkspace> keep the
-revision they pinned; new Workspaces get the current one.
+Updates always produce a new <RcEnvironmentRevision>revision</RcEnvironmentRevision>.
+Running <RcWorkspace>Workspaces</RcWorkspace> stay on the revision they pinned,
+while new Workspaces pick up the latest one:
 
 | You changed | Do this | Result |
 | --- | --- | --- |
@@ -79,32 +87,34 @@ revision they pinned; new Workspaces get the current one.
 | Only `spec.pathPrepend` or `spec.shellHooks` | `kubectl patch workspaceenvironment NAME ...` | A new revision with the same volume and new <RcActivation>activation</RcActivation>. Nothing runs again. |
 | The <KubernetesConfigMap /> that `spec.envSpec` names | Edit it (for example with GitOps) | A change of its content starts a build. |
 
-To move an existing Workspace to the new revision, see
+To upgrade an existing Workspace to the newer revision, see
 [Move a Workspace to a newer revision](#move-a-workspace-to-a-newer-revision).
 
 ## Activate environments in a shell {#activate-environments-in-a-shell}
 
-Activation is what a shell gets from an environment. rc works it out when the
-revision is made, in this order:
+Activation defines the `PATH` entries, environment variables, and shell hooks a
+shell receives from an Environment. `rc` computes it when creating each revision
+in three layers:
 
-1. `userSpace.tools` (installed with `mise`) and overlays (`pixi`, `proto`,
-   `mise`) add their own variables and `PATH` entries, for example from
-   `pixi shell-hook` or `mise env --json`;
-2. the <RcEnvSpec />'s `runtime` adds variables, `PATH` entries, and a shell hook;
-3. the environment's `spec.pathPrepend` and `spec.shellHooks` come last.
+1. `userSpace.tools` (`mise`) and overlays (`pixi`, `proto`, `mise`) contribute
+   their own variables and `PATH` entries (for example from `pixi shell-hook` or
+   `mise env --json`);
+2. the <RcEnvSpec />'s `runtime` section adds variables, `PATH` entries, and a
+   shell hook;
+3. the Environment's `spec.pathPrepend` and `spec.shellHooks` layer on last.
 
-Plain setup steps add nothing to activation. What they change lives in your
-dotfiles, which your shell reads anyway.
+Plain `userSpace.setup` steps do not contribute to activation—their effects live
+in your dotfiles, which shells read directly.
 
-In a <RcWorkspace />, the <RcHomeEnvironment /> is always active. A new shell also
-activates the default <RcPrefixEnvironment />. Processes started without a shell,
-such as `rcctl exec dev -- python3 script.py`, get the Home environment and
-the default as well.
+Inside a <RcWorkspace />, the <RcHomeEnvironment /> is always active, and new
+shells also activate the default <RcPrefixEnvironment />. Processes launched
+without a shell—such as `rcctl exec dev -- python3 script.py`—inherit the Home
+environment and default Prefix environment as well.
 
 ### Switch with `enva` {#switch-with-enva}
 
-To inspect, enter, or run commands in another mounted Prefix environment, use
-`enva`:
+Use <RcEnva /> to inspect mounted Prefix environments, open a subshell with
+another toolchain active, or run a single command inside one:
 
 ```sh
 enva list                          # every Prefix environment; * marks active ones (--json for scripts)
@@ -116,16 +126,15 @@ enva env node                      # print POSIX export/unset statements (use wi
 enva env node --shell fish         # fish syntax (also supports --shell pwsh and --json)
 ```
 
-`enva` is installed next to `rc-kube` on `PATH`, so it works in any shell
-(including `bash`, `zsh`, `sh`, `fish`, and PowerShell) and in non-interactive
-`rcctl exec` commands, without shell function injection. You can also call it
-as `rc-kube enva`.
+Because `enva` sits next to <RcKube /> on `PATH`, it works in `bash`, `zsh`,
+`sh`, `fish`, PowerShell, and non-interactive `rcctl exec` commands with no
+shell function injection required. You can also invoke it as `rc-kube enva`.
 
 ### Shell startup files {#shell-startup-files}
 
-On shell startup, `/run/rc/env/profile.sh` (and `C:\run\rc\env\profile.ps1`
-on <TechWindows />) restores `PATH` after login shells reset it, and runs the shell hooks
-of the Home environment and the active environments:
+When a shell starts, `/run/rc/env/profile.sh` (`C:\run\rc\env\profile.ps1` on <TechWindows />)
+restores `PATH` after login shells reset it and sources the shell hooks for the
+Home environment and active Prefix environments:
 
 | Shell | How it reads the profile |
 | --- | --- |
@@ -134,44 +143,46 @@ of the Home environment and the active environments:
 | `zsh` | Add `. /run/rc/env/profile.sh` to `~/.zshrc` |
 | PowerShell (Windows) | Dot-source `C:\run\rc\env\profile.ps1` |
 
-Edit sessions do not depend on these files: the editor's rc-kube snapshots
-the files of the session, whatever shell you use.
+Edit sessions do not depend on these startup files: the editor's `rc-kube`
+snapshots files regardless of which shell you run.
 
 ### What is and is not isolated {#what-is-and-is-not-isolated}
 
-Environments are not containers inside the <RcWorkspace />. They change what your
-shell finds first, and nothing else:
+Environments are not containers inside the <RcWorkspace />—they only change what
+your shell resolves first:
 
-- Activation puts directories in front of `PATH` and sets variables. Tools
-  from the <RcRunnerImage>runner image</RcRunnerImage> stay visible behind them. For example, the rc runner
-  image ships <TechNodejs /> and <TechPython /> 3, so when no <RcPrefixEnvironment /> overrides
-  them (or after exiting an `enva shell`), `node` and `python3` fall back to
-  the image's.
-- Every Prefix environment of a Workspace is mounted all the time. Only
-  activation changes, so a program can still use another environment by its
-  full path.
-- Every process of a Workspace shares the home, `/workspace`, and the network.
-- A Prefix environment cannot change the system. Its `system` part never
-  reaches a Workspace.
+- **Runner image tools remain behind activated paths.** Activation prepends
+  directories to `PATH` and sets variables. Because the official <RcRunnerImage>runner image</RcRunnerImage>
+  ships <TechNodejs /> and <TechPython /> 3, exiting an `enva shell` (or using
+  no overriding <RcPrefixEnvironment />) falls back to the image's versions.
+- **All Prefix environments stay mounted.** Only activation switches; any
+  program can still invoke tools from another mounted Prefix by full path.
+- **Processes share workspace state.** Every process in the Workspace shares
+  home, `/workspace`, and the network.
+- **Prefix environments never alter the OS.** A Prefix environment's `system`
+  section never reaches a Workspace.
 
 ## Move a Workspace to a newer revision {#move-a-workspace-to-a-newer-revision}
 
-A <RcWorkspace /> keeps the <RcEnvironmentRevision>revisions</RcEnvironmentRevision> it pinned. To move to a newer revision, create
-a new Workspace. There is no upgrade in place yet. Keep these points in mind:
+A <RcWorkspace /> stays on the <RcEnvironmentRevision>revisions</RcEnvironmentRevision>
+it pinned—in-place upgrades are not supported yet. To move to a newer revision,
+create a new Workspace and keep two behaviors in mind:
 
-- A <RcHomeEnvironment /> is cloned into the Workspace's home, so a new Workspace
-  starts from the new revision's home. Anything the old Workspace changed in
-  its home is not carried over.
-- Removing a <RcPrefixEnvironment /> from a Workspace and adding it back does not
-  pick up a newer revision. The Workspace keeps the volume it made for that
-  environment.
+- A <RcHomeEnvironment /> is cloned into the Workspace's home, so the new
+  Workspace starts fresh from the newer revision's home without carrying over
+  changes from the old Workspace's home.
+- Removing a <RcPrefixEnvironment /> from a Workspace and adding it back reuses
+  the volume that Workspace already created for it rather than cloning the newer
+  revision.
 
-`rcctl workspace get` lists the pinned revisions under `Pinned environments`,
-for example `dev@2 (Clone), py@3 (Clone)`. When a Home environment has a newer
-revision, the Workspace's `Outdated` condition is `True` with reason
+Run `rcctl workspace get` to see pinned versions under `Pinned environments`
+(for example `dev@2 (Clone), py@3 (Clone)`). When a Home environment advances to
+a newer revision, the Workspace reports `Outdated: True` with reason
 `EnvironmentAdvanced`.
 
 ## Inspect environments {#inspect-environments}
+
+Inspect Environments with `rcctl`:
 
 ```sh
 rcctl -n development env list
@@ -180,17 +191,16 @@ rcctl -n development env show py              # the EnvSpec of the current revis
 rcctl -n development env show py --revision 2
 ```
 
-- `env list` shows each environment's scope, current <RcEnvironmentRevision>revision</RcEnvironmentRevision>, readiness, and
-  latest build. An environment defined by an <RcEnvSpec /> is `False
-  (AwaitingBuild)` until its first build replaces the blank revision.
-- `env get` adds the image, the revisions with their EnvSpec digests,
-  volumes, and images, the <RcActivation>activation</RcActivation> of the current revision, the latest
-  build with the step and message that failed it, and the conditions.
-  When <RcWorkspace>Workspaces</RcWorkspace> pin an older revision, it says how many. New Workspaces get the
-  current one.
-- `env show` prints the EnvSpec that a revision stores.
+- `env list` summarizes scope, current <RcEnvironmentRevision>revision</RcEnvironmentRevision>,
+  readiness, and latest build (an EnvSpec-backed environment shows
+  `False (AwaitingBuild)` until its first build replaces the blank revision).
+- `env get` expands the image, all revisions (with EnvSpec digests, volumes, and
+  images), the current <RcActivation>activation</RcActivation>, the latest build
+  status (including any failed step and error message), conditions, and how many <RcWorkspace>Workspaces</RcWorkspace>
+  still pin older revisions.
+- `env show` prints the stored EnvSpec for a revision.
 
-The same data is on the resource, for `kubectl` and other clients:
+The same fields are available directly through <KubernetesKubectl />:
 
 ```sh
 kubectl -n development get workspaceenvironment py -o yaml     # status.revisions, status.activation, status.build, conditions
@@ -199,7 +209,7 @@ kubectl -n development get configmap py-rev-2 -o jsonpath='{.data.envspec\.yaml}
 
 ### Conditions {#conditions}
 
-The conditions of a <RcWorkspaceEnvironment /> tell you what went wrong:
+Check a <RcWorkspaceEnvironment />'s conditions to diagnose failures:
 
 | Condition | Meaning |
 | --- | --- |
@@ -216,8 +226,10 @@ The conditions of a <RcWorkspaceEnvironment /> tell you what went wrong:
 rcctl -n development env delete py
 ```
 
-`env delete` removes the <RcWorkspaceEnvironment>environment</RcWorkspaceEnvironment> with its <RcEnvironmentRevision>revisions</RcEnvironmentRevision>, volumes, and <RcEnvironmentDraft>draft</RcEnvironmentDraft>.
-It asks first on a terminal. Without one, it needs `--yes`.
+Deleting an <RcWorkspaceEnvironment>Environment</RcWorkspaceEnvironment> removes
+its <RcEnvironmentRevision>revisions</RcEnvironmentRevision>, volumes, and <RcEnvironmentDraft>draft</RcEnvironmentDraft>.
+It prompts for confirmation on a terminal; pass `--yes` in non-interactive
+environments.
 
 ## Next steps {#next-steps}
 

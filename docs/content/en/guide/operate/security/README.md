@@ -1,76 +1,72 @@
 # Security Model
 
-This page explains what protects a <RcWorkspace />, what a Workspace can reach, and what you, as the operator, must secure yourself.
+Each <RcWorkspace /> runs as a <Kubernetes /> <KubernetesPod />, inheriting its core isolation from Kubernetes primitives (<KubernetesNamespace>namespaces</KubernetesNamespace>, RBAC, container runtimes, and <KubernetesSecret>Secrets</KubernetesSecret>). On top of that foundation, rc adds per-Workspace runtime selection, an authenticated external data plane (<RcDatad />), and explicit per-process credential delivery.
 
-rc runs each Workspace as a <Kubernetes /> <KubernetesPod />. So most of its security comes from Kubernetes: <KubernetesNamespace>namespaces</KubernetesNamespace>, RBAC, the container runtime, and <KubernetesSecret>Secrets</KubernetesSecret>. rc adds a few things on top: a runtime choice per Workspace, an authenticated data plane, <RcDatad />, for clients outside the cluster, and explicit, per-process delivery of credentials. This page names each boundary and links to the code or decision record that backs it.
+## What is the trust boundary? {#what-is-the-trust-boundary}
 
-## What is the trust boundary?
+- **One <RcWorkspace /> = one trust boundary:** Every process inside a Workspace runs as the same user and shares files, the home volume, and process environment. One process can read another's files and environment—selecting a <RcCredential /> per process is ergonomic scoping, not isolation. Run mutually untrusted tasks in separate Workspaces ([Workspace runtime design, "Credentials and Agent homes"](../../../../../design/workspace-runtime.md#credentials-and-agent-homes)).
+- **One <KubernetesNamespace>namespace</KubernetesNamespace> = one tenant boundary:** By default, a Workspace runs under the namespace's `rc-workspace` <KubernetesServiceAccount />, whose Role permits full rc resource management and `pods/exec` across every <KubernetesPod /> in that namespace (including sibling Workspaces). Isolate tenants that must not reach each other into separate namespaces. The [needy integration](../../../configuration/components.md#needy-actors) also uses the namespace as its tenant boundary.
 
-**A <RcWorkspace /> is one trust boundary.** All processes in a Workspace run as the same user and share its files, its home volume, and its process environment. A process can read another process's files and environment in the same Workspace. Selecting a <RcCredential /> for one process is a convenience, not isolation. Run tasks that do not trust each other in different Workspaces. Source: [Workspace runtime design, "Credentials and Agent homes"](../../../../../design/workspace-runtime.md#credentials-and-agent-homes).
+## What can a Workspace reach? {#what-can-a-workspace-reach}
 
-**A <KubernetesNamespace>namespace</KubernetesNamespace> is the tenant boundary.** By default a Workspace runs with the namespace's `rc-workspace` <KubernetesServiceAccount />. Its Role lets processes create and change rc resources in the namespace and run `pods/exec` on any <KubernetesPod /> there, which includes other Workspaces. So put users or agents that must not reach each other in different namespaces. The [needy integration](../../../configuration/components.md#needy-actors) uses the namespace as its tenant boundary too.
-
-## What can a Workspace reach?
-
-| Target | Default | How to restrict it |
+| Target | Default access | How to restrict |
 | --- | --- | --- |
-| The <Kubernetes /> API | Yes, as the `rc-workspace` <KubernetesServiceAccount /> of its <KubernetesNamespace>namespace</KubernetesNamespace> | Set `spec.automountServiceAccountToken: false` (`rcctl workspace create --no-service-account`), or choose another ServiceAccount with `spec.serviceAccountName`. |
-| rc resources in its namespace | Full access to <RcWorkspace>Workspaces</RcWorkspace>, <RcWorkspaceEnvironment>WorkspaceEnvironments</RcWorkspaceEnvironment>, <RcWorkspaceExec>WorkspaceExecs</RcWorkspaceExec>, <RcRepository>Repositories</RcRepository>, <RcRepositoryExec>RepositoryExecs</RcRepositoryExec>, <RcRepositorySync>RepositorySyncs</RcRepositorySync>, and <RcWorktree>Worktrees</RcWorktree>; read access to <RcCredential>Credentials</RcCredential> and <RcAgentCredential>AgentCredentials</RcAgentCredential> | Use a narrower ServiceAccount. |
-| <KubernetesPod>Pods</KubernetesPod> in its namespace | Full access, including `pods/exec`, `pods/log`, and `pods/portforward` | Use a narrower ServiceAccount, or one namespace per tenant. |
-| <KubernetesSecret>Secrets</KubernetesSecret> in its namespace | Create only. The default Role cannot read Secrets. | Note that `pods/exec` into another Pod reaches that Pod's mounted Secrets. |
-| Other namespaces | No access through the default Role | Keep it so: do not bind the ServiceAccount to cluster roles. |
-| The Pod network | Whatever your CNI allows. rc creates no NetworkPolicy for Workspace Pods. | Add your own NetworkPolicies. |
-| Credentials | Only the Credentials and AgentCredentials that the Workspace lists, and only through the paths described in [Credentials](credentials.md) | Do not list a Credential the Workspace does not need. |
+| <Kubernetes /> API | Allowed as the namespace's `rc-workspace` <KubernetesServiceAccount /> | Set `spec.automountServiceAccountToken: false` (`rcctl workspace create --no-service-account`), or assign a narrower ServiceAccount via `spec.serviceAccountName`. |
+| rc resources in the same <KubernetesNamespace>namespace</KubernetesNamespace> | Full access to <RcWorkspace>Workspaces</RcWorkspace>, <RcWorkspaceEnvironment>WorkspaceEnvironments</RcWorkspaceEnvironment>, <RcWorkspaceExec>WorkspaceExecs</RcWorkspaceExec>, <RcRepository>Repositories</RcRepository>, <RcRepositoryExec>RepositoryExecs</RcRepositoryExec>, <RcRepositorySync>RepositorySyncs</RcRepositorySync>, and <RcWorktree>Worktrees</RcWorktree>; read access to <RcCredential>Credentials</RcCredential> and <RcAgentCredential>AgentCredentials</RcAgentCredential> | Bind a narrower ServiceAccount. |
+| <KubernetesPod>Pods</KubernetesPod> in the same namespace | Full access, including `pods/exec`, `pods/log`, and `pods/portforward` | Bind a narrower ServiceAccount, or isolate one tenant per namespace. |
+| <KubernetesSecret>Secrets</KubernetesSecret> in the same namespace | Create only (default Role cannot read Secrets) | Note that `pods/exec` into another Pod exposes Secrets mounted inside that Pod. |
+| Other namespaces | None under the default Role | Do not bind the ServiceAccount to cluster roles. |
+| Pod network | Whatever the CNI permits (rc creates no NetworkPolicy for Workspace Pods) | Enforce your own NetworkPolicies. |
+| Credentials | Only Credentials and AgentCredentials listed on the Workspace, via the paths in [Credentials](credentials.md) | Omit any Credential the Workspace does not require. |
 
-The default Role is defined in [`internal/models/workspaceaccess/workspaceaccess.go`](../../../../../../internal/models/workspaceaccess/workspaceaccess.go). The runtime Pod sets `enableServiceLinks: false`, so other <KubernetesService>Services</KubernetesService> in the namespace are not added to the process environment. When the token is not mounted, `rc-kube` also removes the `KUBERNETES_*` variables before it starts a process. Source: [Workspace runtime design, "Kubernetes access from a Workspace"](../../../../../design/workspace-runtime.md#kubernetes-access-from-a-workspace).
+Default Role source: [`internal/models/workspaceaccess/workspaceaccess.go`](../../../../../../internal/models/workspaceaccess/workspaceaccess.go). Runtime Pods set `enableServiceLinks: false` so sibling <KubernetesService>Services</KubernetesService> do not inject environment variables; when the ServiceAccount token is not mounted, `rc-kube` also strips `KUBERNETES_*` variables before launching processes ([Workspace runtime design, "Kubernetes access from a Workspace"](../../../../../design/workspace-runtime.md#kubernetes-access-from-a-workspace)).
 
 > [!WARNING]
-> Choosing a more privileged <KubernetesServiceAccount /> gives every process in the <RcWorkspace /> that account's permissions. rc adds no extra check on top of Kubernetes RBAC.
+> Assigning a higher-privilege <KubernetesServiceAccount /> grants every process inside the <RcWorkspace /> that account's permissions. rc adds no authorization layer on top of Kubernetes RBAC.
 
-## How is a Workspace isolated from the node?
+## How is a Workspace isolated from the node? {#how-is-a-workspace-isolated-from-the-node}
 
-On <TechLinux />, the runtime container runs as UID `1000`, with no privilege escalation, all capabilities dropped, and the `RuntimeDefault` seccomp profile ([`internal/k8s/podspec/security_context.go`](../../../../../../internal/k8s/podspec/security_context.go)). How strongly the <KubernetesPod /> is separated from the host kernel depends on its <KubernetesRuntimeClass />:
+On <TechLinux />, the runtime container runs as UID `1000`, with `allowPrivilegeEscalation: false`, all Linux capabilities dropped, and the `RuntimeDefault` seccomp profile ([`internal/k8s/podspec/security_context.go`](../../../../../../internal/k8s/podspec/security_context.go)). Kernel isolation from the <KubernetesNode>node</KubernetesNode> depends on the <KubernetesRuntimeClass />:
 
-- `runc` shares the host kernel.
-- gVisor puts a user-space kernel between the <RcWorkspace /> and the host.
-- Kata runs the Pod in a microVM with its own kernel.
+- **<TechRunc />:** Shares the host kernel.
+- **<TechGvisor />:** Interposes a user-space kernel (Sentry) between the <RcWorkspace /> and the host.
+- **<TechKata>Kata</TechKata>:** Runs each <KubernetesPod /> inside a hardware-virtualized microVM with its own guest kernel.
 
-Some features need privileged containers: <TechDocker>Docker-in-Docker</TechDocker> on some runtimes, and the helper Pods that hot-mount <RcWorktree>Worktrees</RcWorktree> on Linux. [Isolation](isolation.md) compares the runtimes and lists every privileged component.
+Certain features require privileged containers—specifically <TechDocker>Docker-in-Docker</TechDocker> on some runtimes and Linux <RcWorktree /> hot-mount helper Pods. See [Isolation](isolation.md) for the full runtime comparison and privileged-component inventory.
 
-## How do clients outside the cluster authenticate?
+## How do clients outside the cluster authenticate? {#how-do-clients-outside-the-cluster-authenticate}
 
-There are two entry points.
+External callers enter through two paths:
 
-**`rcctl` and other Kubernetes clients** use your kubeconfig. Every action is a normal Kubernetes API call (create a <RcWorkspace />, create a <RcWorkspaceExec />, <KubernetesPod /> exec to attach). Kubernetes RBAC decides what each user may do. rc adds no login of its own. Grant users Roles in their own <KubernetesNamespace>namespaces</KubernetesNamespace>.
+- **`rcctl` and Kubernetes clients:** Authenticate via kubeconfig. Every operation is a standard Kubernetes API call (creating a <RcWorkspace /> or <RcWorkspaceExec />, or attaching via <KubernetesPod /> exec) governed solely by Kubernetes RBAC; rc has no separate login system. Grant users Roles scoped to their own <KubernetesNamespace>namespaces</KubernetesNamespace>.
+- **<RcSandboxGateway />:** Serves callers that must not hold Kubernetes credentials (such as <TechE2B /> or <TechOpenSandbox /> SDKs in serverless functions). The caller authenticates to the gateway with a per-Workspace access token or <TechSSH>OpenSSH</TechSSH> key, and the gateway connects to the Workspace Pod over SPIFFE mutual TLS. The access token is never written to the Pod spec, so the runtime never sees it ([How a request is authenticated](sandbox-gateway.md#how-a-request-is-authenticated)).
 
-**The <RcSandboxGateway />** is for clients that should not hold a Kubernetes credential, such as an <TechE2B /> or <TechOpenSandbox /> SDK running in a serverless function. The caller presents the Workspace's access token or an <TechSSH>OpenSSH</TechSSH> key to the gateway, and the gateway reaches the Workspace Pod over SPIFFE mutual TLS. The token never appears in the Pod spec, so the runtime never sees it. [Sandbox Gateway & mTLS](sandbox-gateway.md#how-a-request-is-authenticated) explains both hops.
+## How do credentials reach a Workspace? {#how-do-credentials-reach-a-workspace}
 
-## How do credentials reach a Workspace?
+A <RcCredential /> or <RcAgentCredential /> points to a key inside a <KubernetesSecret /> in the same <KubernetesNamespace>namespace</KubernetesNamespace>. Each <RcWorkspace /> explicitly lists the references it may use:
 
-A <RcCredential /> or <RcAgentCredential /> is a reference to a key in a <KubernetesSecret /> in the same <KubernetesNamespace>namespace</KubernetesNamespace>. A <RcWorkspace /> lists the ones it may use. Then:
+- Certain types mount into the runtime <KubernetesPod /> as read-only files.
+- Per-process Credentials appear at a temporary memory-backed path only when a process selects them.
+- A <RcRepository /> consumes its Credential strictly inside its checkout <KubernetesJob />.
 
-- Some types are mounted into the runtime <KubernetesPod /> as read-only files.
-- A process gets a Credential at a temporary path only when it selects that Credential.
-- A <RcRepository /> uses its Credential only inside its checkout <KubernetesJob />.
+rc never copies credential material into the persistent home volume ([Credentials](credentials.md)).
 
-Credential material is never copied into the persistent home volume by rc. See [Credentials](credentials.md).
+## What are you responsible for? {#what-are-you-responsible-for}
 
-## What are you responsible for?
+Operator responsibilities outside rc's scope:
 
-rc does not do these things for you:
+- **Namespaces and RBAC:** Give every tenant a dedicated namespace, grant least-privilege Roles, and audit the default `rc-workspace` Role before running untrusted agents.
+- **Runtime selection:** Run untrusted code on <TechGvisor /> or <TechKata>Kata</TechKata>; never set `docker.allowUnsafeDefaultRuntime: true` on multi-tenant clusters.
+- **Pod Security admission:** <TechLinux /> <RcWorktree /> hot-mounts launch privileged helper <KubernetesPod>Pods</KubernetesPod> with `hostPath` volumes in the <RcWorkspace /> <KubernetesNamespace>namespace</KubernetesNamespace>. Decide whether your Pod Security policy permits this—anything authorized to create Pods in that namespace gains <KubernetesNode>node</KubernetesNode>-level access.
+- **Network policy:** rc imposes no ingress or egress restrictions on Workspace Pods; author NetworkPolicies and enforce them with your CNI.
+- **TLS in front of the gateway:** Terminate TLS at your Ingress, load balancer, or gateway (`--tls-cert-file`) so access tokens never traverse the network in plaintext.
+- **Gateway blast radius:** The chart's gateway ClusterRole reads Pods and Secrets across all namespaces. Lock down write access to the gateway <KubernetesDeployment /> and do not reuse its <KubernetesServiceAccount />.
+- **SPIRE operations:** Deploy and operate SPIRE (or another SPIFFE issuer) and maintain identity registrations for the gateway and Workspaces.
+- **Secrets at rest:** Credentials, datad access tokens, and archive credentials reside in <Kubernetes /> <KubernetesSecret>Secrets</KubernetesSecret>—enable etcd encryption at rest.
+- **Sensitive volumes:** Process transcripts are written to the Workspace volume and may contain secrets printed to stdout/stderr. Treat home volumes and their archives as sensitive data.
+- **needy traffic:** needy listeners do not speak TLS, so tokens traverse the Pod network in plaintext. Protect them with NetworkPolicies or a service mesh.
 
-- **Namespaces and RBAC.** Give each tenant its own namespace. Grant users only the Roles they need. Review the `rc-workspace` Role before you let untrusted agents run.
-- **Runtime choice.** Use <TechGvisor /> or <TechKata>Kata</TechKata> for untrusted code. Do not set `docker.allowUnsafeDefaultRuntime` in a multi-tenant cluster.
-- **Pod Security admission.** <TechLinux /> <RcWorktree /> hot-mounts create privileged helper <KubernetesPod>Pods</KubernetesPod> with `hostPath` volumes in the <RcWorkspace /> <KubernetesNamespace>namespace</KubernetesNamespace>. Decide whether your Pod Security policy allows that, and know that it gives <KubernetesNode>node</KubernetesNode>-level access to whatever creates those Pods.
-- **Network policy.** rc does not restrict Workspace egress or ingress. Write NetworkPolicies, and use a CNI that enforces them.
-- **TLS in front of the gateway.** Terminate TLS at your Ingress, load balancer, or the gateway itself (`--tls-cert-file`). Tokens must not travel in plaintext.
-- **The gateway's own access.** The chart's gateway ClusterRole reads Pods and Secrets in all namespaces. Protect the gateway <KubernetesDeployment /> and its <KubernetesServiceAccount />.
-- **SPIRE.** Install and operate SPIRE (or another SPIFFE issuer), and register entries for the gateway and Workspaces.
-- **Secrets at rest.** Credentials, datad access tokens, and archive credentials live in <Kubernetes /> <KubernetesSecret>Secrets</KubernetesSecret>. Enable encryption at rest for Secrets in your cluster.
-- **Sensitive volumes.** Process transcripts are stored on the Workspace volume and can contain secrets that a process printed. Treat home volumes, and archives of them, as sensitive data.
-- **needy traffic.** needy's listeners have no TLS, so its tokens cross the Pod network in clear text. Protect them with a NetworkPolicy or a service mesh.
-
-## Next steps
+## Next steps {#next-steps}
 
 <Cards>
 

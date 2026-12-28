@@ -1,83 +1,80 @@
 # Operate
 
-This page is the map of the Operate section: the guides for running an rc
-cluster day to day, after the [installation](../deploy/installation.md).
+Day-to-day operations for running an rc cluster after [installation](../deploy/installation.md): storage, warm pools, upgrades, telemetry, diagnostics, and custom runner images. Field-by-field settings live in [Configuration](../../configuration/README.md) and [Reference](../../reference/README.md).
 
-Each guide explains one capability: what it does, how to turn it on, how to
-check it works, and how to fix it. Field-by-field settings live in the
-[configuration](../../configuration/README.md) and
-[reference](../../reference/README.md) pages.
+## Capabilities {#capabilities}
 
-## Capabilities
-
-| Guide | Use it to |
+| Guide | Covers |
 | --- | --- |
-| [GPUs](../deploy/features/gpu.md) | Give <RcWorkspace>Workspaces</RcWorkspace> whole or shared GPUs with a device plugin, HAMi, or <KubernetesDRA />, and use them inside <TechDocker>Docker-in-Docker</TechDocker> |
-| [Storage volumes](storage-volumes.md) | Understand which <KubernetesPVC>PVCs</KubernetesPVC> rc creates, choose `Filesystem` or `Block`, and check <KubernetesStorageClass /> requirements |
-| [Storage archives](storage-archive.md) | Release idle home volumes to <TechS3 /> (`kopia`, `ext4-block`) or <KubernetesCSI /> <KubernetesVolumeSnapshot>VolumeSnapshots</KubernetesVolumeSnapshot>, and restore them on start |
-| [Runtimes](../deploy/runtimes/README.md) (under Deploy) | Run Workspaces on `runc`, <TechGvisor />, <TechKata>Kata</TechKata> CLH, or <TechSysbox />, and size Kata <KubernetesNode>nodes</KubernetesNode> |
-| [Warm pools](warm-pools.md) | Keep pre-started <KubernetesPod>Pods</KubernetesPod> and PVCs ready for fresh Workspaces in under a second |
-| [LXCFS](../deploy/features/lxcfs.md) | Show each `runc` container its own CPU and memory in `/proc` |
-| [Registries and upgrades](registries-and-upgrades.md) | Mirror images to a private registry, upgrade <KubernetesCRD>CRDs</KubernetesCRD> and the controller, and roll back |
+| [GPUs](../deploy/features/gpu.md) | Whole or shared GPUs via device plugin, HAMi, or <KubernetesDRA />, including inside <TechDocker>Docker-in-Docker</TechDocker> |
+| [Storage volumes](storage-volumes.md) | <KubernetesPVC>PVCs</KubernetesPVC> rc creates, `Filesystem` vs `Block` selection, and <KubernetesStorageClass /> requirements |
+| [Storage archives](storage-archive.md) | Offloading idle home volumes to <TechS3 /> (`kopia`, `ext4-block`) or <KubernetesCSI /> <KubernetesVolumeSnapshot>VolumeSnapshots</KubernetesVolumeSnapshot>, and restoring on start |
+| [Runtimes](../deploy/runtimes/README.md) (under Deploy) | Running <RcWorkspace>Workspaces</RcWorkspace> on <TechRunc />, <TechGvisor />, <TechKata>Kata</TechKata> CLH, or <TechSysbox />, and sizing Kata <KubernetesNode>nodes</KubernetesNode> |
+| [Warm pools](warm-pools.md) | Keeping pre-booted <KubernetesPod>Pods</KubernetesPod> and PVCs ready for sub-second fresh Workspace creates |
+| [LXCFS](../deploy/features/lxcfs.md) | Exposing per-container CPU and memory in `/proc` for `runc` containers |
+| [Registries and upgrades](registries-and-upgrades.md) | Mirroring images to a private registry, upgrading <KubernetesCRD>CRDs</KubernetesCRD> and the controller, and rolling back |
 
-## Day-to-day operations
+## Day-to-day operations {#day-to-day-operations}
 
-| Guide | Use it to |
+| Guide | Covers |
 | --- | --- |
-| [Observability](observability.md) | Scrape `:8443/metrics`, export <TechOpenTelemetry /> (`OTEL_EXPORTER_OTLP_*`), and alert on metrics |
-| [Performance](performance.md) | Check latency baselines and tuning levers |
-| [Doctor](doctor.md) | Diagnose <KubernetesPVC>PVCs</KubernetesPVC>, stale status, missing <KubernetesPod>Pods</KubernetesPod>, and deletion blockers with `rcctl doctor` |
-| [Upgrade runner images](#upgrade-runner-images) | Move <RcWorkspace>Workspaces</RcWorkspace> to a new <RcRunnerImage>runner image</RcRunnerImage> |
-| [Build a custom Linux image](#build-a-custom-linux-image) | Make your own runner image |
-| [Place runtime Pods](#place-runtime-pods) | Schedule Workspace Pods with <KubernetesNode>node</KubernetesNode> selectors, tolerations, priority classes, and Pod metadata |
+| [Observability](observability.md) | Scraping `:8443/metrics`, exporting <TechOpenTelemetry /> (`OTEL_EXPORTER_OTLP_*`), and alerting on key metrics |
+| [Performance](performance.md) | Lifecycle latency baselines and tuning levers |
+| [Doctor](doctor.md) | Read-only diagnostics for <KubernetesPVC>PVCs</KubernetesPVC>, stale status, missing <KubernetesPod>Pods</KubernetesPod>, and deletion blockers via `rcctl doctor` |
+| [Upgrade runner images](#upgrade-runner-images) | Moving <RcWorkspace>Workspaces</RcWorkspace> to a new <RcRunnerImage>runner image</RcRunnerImage> |
+| [Build a custom Linux image](#build-a-custom-linux-image) | Packaging a custom runner image for <TechLinux /> |
+| [Place runtime Pods](#place-runtime-pods) | Scheduling Workspace Pods with <KubernetesNode>node</KubernetesNode> selectors, tolerations, priority classes, and Pod metadata |
 
-## Related pages
+## Related pages {#related-pages}
 
 | Task | Page |
 | --- | --- |
-| Change `rc-manager-config` fields and hot-reload them | [`rc-manager-config`](../../configuration/manager-config.md) |
+| Edit and hot-reload `rc-manager-config` fields | [`rc-manager-config`](../../configuration/manager-config.md) |
 | Roll out runtime, storage, or image changes by cohort or percentage | [Progressive Rollouts](../../configuration/rollouts.md) |
 | Deploy `rc-data-plane-gateway` (`execd`, `envd`, <TechSSH />) with SPIFFE mTLS | [Sandbox Gateway and mTLS](security/sandbox-gateway.md) |
 | Plan a new cluster or check OS and runtime compatibility | [Deploy](../deploy/README.md), [Support Matrix](../deploy/support-matrix.md) |
 
-## Avoid common traps
+## Avoid common traps {#avoid-common-traps}
 
 > [!WARNING]
-> Check these before you upgrade or size nodes. The first two break a cluster.
+> Check these constraints before upgrading or sizing nodes. The first two break workload scheduling or node stability.
 
-1. **`ImageVolume` is required.** `rc` `v0.52.2` and later mount `rc-kube`, `tini`, and `env-tools` with `ImageVolume` and have no init container fallback. Upgrade worker <KubernetesNode>nodes</KubernetesNode> first. See the [Support Matrix](../deploy/support-matrix.md#kubernetes-and-cluster-requirements).
-2. **<TechKata>Kata</TechKata> memory follows `limits.memory`.** Cloud Hypervisor gives the guest memory up to the total <KubernetesPod /> memory `limits` (including the `dockerd` sidecar), not `requests.memory`. Size <TechKVM /> nodes for total `limits.memory`, and keep `reclaim_guest_freed_memory = true` and `runtime.podLevelResources: true`. See [Size Kata nodes](../deploy/runtimes/kata.md#size-kata-nodes-for-limits-memory).
-3. **Archive before you move TopoLVM Workspaces.** Node-local `topolvm-thin` <KubernetesPVC>PVCs</KubernetesPVC> stay on one node. Moving a suspended <RcWorkspace /> without archival blocks its Pod and the archive helper <KubernetesJob>Jobs</KubernetesJob>. Match TopoLVM `deviceTolerations` to tainted node pools. See [Run TopoLVM safely](storage-archive.md#run-topolvm-safely).
-4. **Restore <TechGvisor /> archives in a Job, with bounded caches.** Route `gvisor` to `archiveRestoreMode: job` (a native `runc` Job) to avoid Sentry syscall cost, set `restoreParallel: 16`, and bound `contentCacheMB`, `metadataCacheMB`, `tmpfsSize`, and `kopia.resources.limits.memory`. See [Why these settings](storage-archive.md#why-these-settings).
-5. **Do not set `runtime.lxcfsDir` on Kata or gVisor only clusters.** A missing `/var/lib/lxcfs` causes `FailedMount`. On mixed clusters, clear it for `kata-*` and `gvisor` with `rollouts.lxcfsDir`. See [LXCFS](../deploy/features/lxcfs.md).
-6. **Kata with SPIFFE mTLS needs `PodCertificateRequest`.** The host `spire-agent.sock` cannot cross `virtio-fs`. Set both `managerConfig.config.dataPlane.podCertificateSigner: spiffe.io/spire` and `dataPlaneGateway.spiffe.mode: podCertificate`. See [Sandbox Gateway](security/sandbox-gateway.md).
-7. **Warm pools speed up fresh creates only.** A `WorkspaceWarmPool` does not speed up wakes of `WarmSuspended` <RcWorkspace>Workspaces</RcWorkspace>, serves one namespace, makes `spec.dataPlane.enabled: true` Workspaces create cold, and needs an exact `spec.resources` match on Kata. See [Warm pools](warm-pools.md).
+1. **`ImageVolume` is required.** `rc` `v0.52.2` and later mount <RcKube />, `tini`, and `env-tools` via <KubernetesImageVolume /> with no init-container fallback. Upgrade worker <KubernetesNode>nodes</KubernetesNode> first ([Support Matrix](../deploy/support-matrix.md#kubernetes-and-cluster-requirements)).
+2. **<TechKata>Kata</TechKata> memory follows `limits.memory`.** Cloud Hypervisor allocates guest memory up to total <KubernetesPod /> memory `limits` (including the `dockerd` sidecar), not `requests.memory`. Size <TechKVM /> nodes for total `limits.memory`, and keep `reclaim_guest_freed_memory = true` and `runtime.podLevelResources: true` ([Size Kata nodes](../deploy/runtimes/kata.md#size-kata-nodes-for-limits-memory)).
+3. **Archive before moving TopoLVM Workspaces.** Node-local `topolvm-thin` <KubernetesPVC>PVCs</KubernetesPVC> stay pinned to one node. Moving a suspended <RcWorkspace /> before archival deadlocks its Pod and archive helper <KubernetesJob>Jobs</KubernetesJob>. Match TopoLVM `deviceTolerations` to tainted node pools ([Run TopoLVM safely](storage-archive.md#run-topolvm-safely)).
+4. **Restore <TechGvisor /> archives in a Job with bounded caches.** Route `gvisor` to `archiveRestoreMode: job` (native `runc` Job) to bypass Sentry syscall overhead, set `restoreParallel: 16`, and cap `contentCacheMB`, `metadataCacheMB`, `tmpfsSize`, and `kopia.resources.limits.memory` ([Why these settings](storage-archive.md#why-these-settings)).
+5. **Do not set `runtime.lxcfsDir` on Kata-only or gVisor-only clusters.** A missing `/var/lib/lxcfs` causes `FailedMount`. On mixed clusters, clear it for `kata-*` and `gvisor` via `rollouts.lxcfsDir` ([LXCFS](../deploy/features/lxcfs.md)).
+6. **Kata with SPIFFE mTLS requires `PodCertificateRequest`.** Host `spire-agent.sock` cannot cross `virtio-fs`. Set both `managerConfig.config.dataPlane.podCertificateSigner: spiffe.io/spire` and `dataPlaneGateway.spiffe.mode: podCertificate` ([Sandbox Gateway](security/sandbox-gateway.md)).
+7. **Warm pools accelerate fresh creates only.** A <RcWorkspaceWarmPool /> does not speed up wakes of `WarmSuspended` <RcWorkspace>Workspaces</RcWorkspace>, serves one <KubernetesNamespace>namespace</KubernetesNamespace>, falls back to cold create when `spec.dataPlane.enabled: true`, and requires an exact `spec.resources` match on Kata ([Warm pools](warm-pools.md)).
 
-## Upgrade runner images
+## Upgrade runner images {#upgrade-runner-images}
 
-A blank <RcWorkspace /> uses `spec.image`, or `runtime.runnerImage` when `spec.image` is empty. When the effective image changes while the Workspace runs, the <KubernetesPod /> keeps its current image and reports `Outdated=True` with reason `ImageChangePending`. The new image applies on the next start. `status.runtimeImage` shows the image in use. Workspaces created from a `WorkspaceEnvironment` keep the image of that <RcEnvironmentRevision>revision</RcEnvironmentRevision>.
+Blank <RcWorkspace>Workspaces</RcWorkspace> use `spec.image`, or `runtime.runnerImage` when `spec.image` is unset. Workspaces created from a <RcWorkspaceEnvironment /> retain the image pinned by that <RcEnvironmentRevision>revision</RcEnvironmentRevision>.
+
+- **Running Workspaces stay live:** Changing the effective image leaves the running <KubernetesPod /> untouched and sets `Outdated=True` (`ImageChangePending`).
+- **Apply on restart:** The new image takes effect on the next start; `status.runtimeImage` reports the active image.
 
 ```sh
 kubectl patch workspace dev --type merge -p '{"spec":{"image":"ghcr.io/nekomeowww/rc/runner:<version>"}}'
 rcctl workspace stop dev && rcctl workspace start dev
 ```
 
-## Build a custom Linux image
+## Build a custom Linux image {#build-a-custom-linux-image}
 
-On <TechLinux /> (`v0.52.2` and later), the controller mounts `rc-kube` and `tini` into every `Workspace` and `WorkspaceEnvironment` Pod at `/opt/rc/bin`, from a read-only `ImageVolume` (`runtime.rcKubeImage`). `WorkspaceEnvironment` build Pods also mount `runtime.envToolsImage` (`pixi`, `proto`, `mise`, CA bundle) at `/opt/rc/env-tools`.
+On <TechLinux /> (`v0.52.2` and later), the controller mounts <RcKube /> and `tini` at `/opt/rc/bin` from a read-only <KubernetesImageVolume /> (`runtime.rcKubeImage`) into every <RcWorkspace /> and <RcWorkspaceEnvironment /> Pod. Environment build Pods also mount `runtime.envToolsImage` (`pixi`, `proto`, `mise`, CA bundle) at `/opt/rc/env-tools`.
 
-Because `rc` injects `rc-kube` and `tini`, a custom Linux image needs only:
+Because rc injects `rc-kube` and `tini`, a custom Linux image only needs:
 
 1. Your tools and a POSIX shell for lifecycle scripts.
-2. Files that UID and GID `1000` can access.
-3. `rc-kube` on `PATH`, only if you need `rcctl logs` on suspended Workspaces.
-4. Startup files that source `/run/rc/env/profile.sh`, so interactive `bash` and `zsh` get their `PATH` back. The official runner does this in `/etc/profile.d/zz-rc-env.sh` and `/etc/bash.bashrc`. See [Shell startup files](../environments/use.md#shell-startup-files).
+2. Files accessible to UID and GID `1000`.
+3. `rc-kube` on `PATH` only if you need `rcctl logs` on suspended Workspaces.
+4. Shell startup files that source `/run/rc/env/profile.sh` so interactive `bash` and `zsh` sessions restore `PATH` (the official runner does this in `/etc/profile.d/zz-rc-env.sh` and `/etc/bash.bashrc`; see [Shell startup files](../environments/use.md#shell-startup-files)).
 
-**Init and process reaping.** When `rc-kube run --container=rc-kube` starts as Linux PID 1, it re-executes itself under the injected `tini`, or under `$RC_KUBE_INIT` if the image sets it (as `runner-wayland` does). <TechWindows /> and <TechMacOS /> images still include `rc-kube` themselves. Test a custom image with `bash hack/test-runner-reaping.sh <runner-image>`.
+- **Init and process reaping:** When `rc-kube run --container=rc-kube` starts as Linux PID 1, it re-execs under the injected `tini` (or `$RC_KUBE_INIT` if set, as in `runner-wayland`). <TechWindows /> and <TechMacOS /> images still ship `rc-kube` inside the image. Verify reaping on a custom image with `bash hack/test-runner-reaping.sh <runner-image>`.
 
-## Place runtime Pods
+## Place runtime Pods {#place-runtime-pods}
 
-`rcctl workspace create` and `rcctl run` accept `--node-selector`, `--toleration`, `--priority-class`, `--pod-label`, and `--pod-annotation`:
+Pass `--node-selector`, `--toleration`, `--priority-class`, `--pod-label`, and `--pod-annotation` to `rcctl workspace create` and `rcctl run`:
 
 ```sh
 rcctl -n development workspace create dev \
@@ -89,11 +86,11 @@ rcctl -n development workspace create dev \
 ```
 
 > [!IMPORTANT]
-> Label and annotation keys under `rc.ayaka.io` (or any subdomain of it) are reserved. A change to `spec.podMetadata` patches running <KubernetesPod>Pods</KubernetesPod> in place. A change to `spec.priorityClassName` replaces an idle Pod after active executions finish.
+> Label and annotation keys under `rc.ayaka.io` (or any subdomain) are reserved. Changes to `spec.podMetadata` patch running <KubernetesPod>Pods</KubernetesPod> in place; changes to `spec.priorityClassName` replace an idle Pod once active executions finish.
 
 <details>
 <summary>Migrate from AgentProcess to WorkspaceExec</summary>
 
-`WorkspaceExec` replaces the old `AgentProcess` resource (`rcctl agent`). `rc` does not migrate old records. Save their logs and delete the `AgentProcess` records, then upgrade the <KubernetesCRD>CRDs</KubernetesCRD>, the controller, and `rcctl` together.
+`WorkspaceExec` replaces the legacy `AgentProcess` resource (`rcctl agent`), with no automatic record migration. Save existing logs, delete old `AgentProcess` records, and upgrade the <KubernetesCRD>CRDs</KubernetesCRD>, controller, and `rcctl` together.
 
 </details>

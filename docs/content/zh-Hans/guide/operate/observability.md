@@ -1,19 +1,15 @@
 # 可观测性
 
-本页帮助你从 `rc` 收集指标和链路追踪，并针对 <RcWorkspace /> 启动、归档失败、配置重新加载和网关错误设置告警。
+`rc` 通过两条遥测管道暴露指标与分布式追踪，用于监控 <RcWorkspace /> 启动、归档任务、配置热加载与网关流量：
 
-`rc` 有两种遥测输出：
-
-| 输出 | 位置 | 内容 |
+| 输出管道 | 组件 | 采集内容 |
 | --- | --- | --- |
-| <TechPrometheus /> 端点（`:8443/metrics`） | `rc-controller-manager` | controller-runtime 指标：`controller_runtime_*`、`workqueue_*` 和进程指标 |
-| <TechOpenTelemetry /> SDK（`OTEL_*`） | `rc-controller-manager` 和 `rc-data-plane-gateway` | 领域指标（`rc.workspace.*`、`rc.manager.*`、`rc.datad.*`）、分布式追踪和 <TechGo /> 运行时指标 |
-
-把 `rc` 接入 Prometheus、OpenTelemetry Collector 或 OTLP 后端时，请参考本页。
+| <TechPrometheus /> 端点（`:8443/metrics`） | `rc-controller-manager` | controller-runtime 指标（`controller_runtime_*`、`workqueue_*`）与进程指标 |
+| <TechOpenTelemetry /> SDK（`OTEL_*`） | `rc-controller-manager`、`rc-data-plane-gateway` | 业务指标（`rc.workspace.*`、`rc.manager.*`、`rc.datad.*`）、分布式追踪与 <TechGo /> 运行时指标 |
 
 ## 前提条件 {#prerequisites}
 
-你需要一个能抓取集群指标的 <TechPrometheus />，或者一个 <TechOpenTelemetry /> Collector 或 OTLP 端点。这些命令假定 <TechHelm /> release 名为 `rc`、安装在<KubernetesNamespace>命名空间</KubernetesNamespace> `rc-system` 中。
+集群需具备可抓取指标的 <TechPrometheus />，或可用的 <TechOpenTelemetry /> Collector / OTLP 后端。以下命令默认 <TechHelm /> release 名为 `rc`、位于<KubernetesNamespace>命名空间</KubernetesNamespace> `rc-system`。
 
 <Prerequisites>
 <Prerequisite title="指标 Service 已存在" command="kubectl -n rc-system get svc rc-controller-manager-metrics-service">
@@ -31,9 +27,9 @@
 
 ## 抓取指标端点 {#scrape-the-metrics-endpoint}
 
-当 `--metrics-bind-address` 不为 `0` 时，`rc-controller-manager` 提供 <TechPrometheus /> 指标。二进制文件的默认值是 `0`。<TechHelm /> 和 Kustomize 会在 `:8443` 上启用 HTTPS，并使用 <Kubernetes /> <KubernetesServiceAccount /> 进行认证和授权。在 Helm chart 中，`metrics.enabled` 默认为 `true`，`metrics.serviceMonitor.enabled` 默认为 `false`。
+只要 `--metrics-bind-address` 非 `0`，`rc-controller-manager` 即开启 <TechPrometheus /> 指标服务（二进制默认为 `0`）。<TechHelm /> 与 Kustomize 均在 `:8443` 监听 HTTPS，并通过 <Kubernetes /> <KubernetesServiceAccount /> 完成认证与鉴权。Chart 默认 `metrics.enabled: true`、`metrics.serviceMonitor.enabled: false`。
 
-在 Helm values 中启用该端点和 Prometheus Operator 的 `ServiceMonitor`：
+在 Helm values 中同时启用指标端点与 Prometheus Operator `ServiceMonitor`：
 
 ```yaml
 metrics:
@@ -43,21 +39,21 @@ metrics:
 ```
 
 <details>
-<summary>用于指标和 <code>ServiceMonitor</code> 的 Kustomize patch</summary>
+<summary>用于指标与 <code>ServiceMonitor</code> 的 Kustomize patch</summary>
 
-如果使用 Kustomize 部署，请启用 `config/default/manager_metrics_patch.yaml`（`--metrics-bind-address=:8443`）和 `config/prometheus/monitor.yaml`。如果使用 cert-manager，还要包含 `config/prometheus/monitor_tls_patch.yaml`。
+使用 Kustomize 部署时，启用 `config/default/manager_metrics_patch.yaml`（`--metrics-bind-address=:8443`）与 `config/prometheus/monitor.yaml`；若使用 cert-manager，同时引入 `config/prometheus/monitor_tls_patch.yaml`。
 
 </details>
 
 ## 导出 OpenTelemetry {#export-opentelemetry}
 
-当 `OTEL_SDK_DISABLED` 不为 `true`，并且设置了以下任意一项时，`rc-controller-manager` 和 `rc-data-plane-gateway` 会通过 `autoexport` 启用 <TechOpenTelemetry />：
+当 `OTEL_SDK_DISABLED` 不为 `true` 且设置了以下任一环境变量时，`rc-controller-manager` 与 `rc-data-plane-gateway` 通过 `autoexport` 启用 <TechOpenTelemetry />：
 
 - `OTEL_EXPORTER_OTLP_ENDPOINT`
-- 某个信号专用的端点（`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` 或 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`）
-- 显式指定的导出器（`OTEL_METRICS_EXPORTER` 或 `OTEL_TRACES_EXPORTER`）
+- 单信号端点（`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` 或 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`）
+- 显式导出器（`OTEL_METRICS_EXPORTER` 或 `OTEL_TRACES_EXPORTER`）
 
-用 <TechHelm /> 的 `extraEnv`（密钥类请求头可用 `extraEnvFrom`）为 `rc-controller-manager` 设置 OTLP 导出：
+通过 <TechHelm /> 的 `extraEnv` 为 `rc-controller-manager` 配置 OTLP 导出（敏感认证头请使用 `extraEnvFrom`）：
 
 ```yaml
 extraEnv:
@@ -70,15 +66,15 @@ extraEnv:
 ```
 
 > [!NOTE]
-> 当 OpenTelemetry Collector 的 <TechPrometheus /> 导出器被抓取指标，或兼容 Prometheus 的后端接收 OTLP 时，以点分隔的指标名和属性名会变为下划线分隔。单调计数器会加上 `_total`，单位为 `s` 的直方图会加上 `_seconds_{bucket,sum,count}`（例如 `rc.workspace.start.duration` 变为 `rc_workspace_start_duration_seconds_bucket`）。
+> 经 OpenTelemetry Collector <TechPrometheus /> 导出器抓取或写入兼容 Prometheus 的 OTLP 后端时，指标与属性名中的点号会转为下划线，单调计数器追加 `_total`，单位为 `s` 的直方图展开为 `_seconds_{bucket,sum,count}`（例如 `rc.workspace.start.duration` → `rc_workspace_start_duration_seconds_bucket`）。
 
 ## 关键指标 {#key-metrics}
 
-`internal/metrics/` 和 `internal/managerconfig/` 发出以下指标和属性。每个属性的取值都很少，且从不包含 <RcWorkspace /> 名称或<KubernetesNamespace>命名空间</KubernetesNamespace>。
+以下指标由 `internal/metrics/` 与 `internal/managerconfig/` 发出。所有属性均为低基数枚举，绝不包含 <RcWorkspace /> 名称或<KubernetesNamespace>命名空间</KubernetesNamespace>。
 
-- **`rc.workspace.*`**（`rc-controller-manager`）：Workspace 数量、启动/挂起/状态时长、CPU/内存/存储容量、活动执行、挂载和密钥。
-- **`rc.manager.*`**（`rc-controller-manager`）：`rc-manager-config` 重新加载的结果、generation，以及 `rollouts.*` 求值。
-- **`rc.datad.*`**（`rc-data-plane-gateway`）：活动连接和 <TechSSH /> 通道、连接与请求时长、状态码，以及网络 I/O 字节数。
+- **`rc.workspace.*`**（`rc-controller-manager`）：Workspace 数量、启动/挂起/状态持续时间、CPU/内存/存储配额、活动执行、挂载与密钥统计。
+- **`rc.manager.*`**（`rc-controller-manager`）：`rc-manager-config` 热加载结果、生效 generation 及 `rollouts.*` 规则求值计数。
+- **`rc.datad.*`**（`rc-data-plane-gateway`）：活跃连接与 <TechSSH /> 通道、连接与请求耗时、状态码、错误分类及网络 I/O 字节数。
 
 <details>
 <summary>Workspace 生命周期与容量（<code>rc.workspace.*</code>）</summary>
@@ -130,7 +126,7 @@ extraEnv:
 
 ## 查询与告警 {#query-and-alert}
 
-以下查询使用[导出 OpenTelemetry](#export-opentelemetry) 中注释所说明的 <TechPrometheus /> 名称。
+以下 PromQL 使用[导出 OpenTelemetry](#export-opentelemetry) 注释所述的 <TechPrometheus /> 命名转换规则。
 
 <details>
 <summary>PromQL 查询（启动成功率、P50/P95 延迟、挂起时长、存储错误）</summary>
@@ -160,16 +156,16 @@ sum(rate(controller_runtime_reconcile_errors_total{controller="workspace"}[5m]))
 
 </details>
 
-| 告警 | 条件 | 处理 |
+| 告警 | 触发条件 | 处置动作 |
 | --- | --- | --- |
-| **<RcWorkspace /> 启动成功率低** | 启动成功率 `< 0.95` 持续 `10m` | 按 `error_type` 对 `rc_workspace_starts_total{rc_workspace_outcome="failure"}` 分组，并运行 `rcctl doctor`。 |
-| **冷启动或恢复延迟升高** | P95 `rc_workspace_start_duration_seconds_bucket` 超出集群基线持续 `15m` | 检查<KubernetesNode>节点</KubernetesNode>制备、镜像缓存命中情况，以及[性能](performance.md)。 |
-| **存储或归档失败激增** | `error_type="storage_error"` 的比率 `> 0.05`，或 `controller_runtime_reconcile_errors_total{controller="workspace"}` 持续 `10m` | 检查 `status.storageArchive.state=Failed` 的 Workspace、<TechS3 /> 凭据，以及 Kopia 或 `ext4-block` <KubernetesJob /> 的日志。 |
-| **管理器配置重新加载失败** | `rc_manager_config_last_reload_success == 0` 持续 `5m` | 检查 `rc-manager-config` 上的 `ConfigReloadFailed` 事件。生效的配置保持在上一个有效的 generation。 |
-| **网关 5xx 或上游错误** | `rate(rc_datad_requests_total{rc_datad_status="5xx"}[5m]) > 0` 或 `rc_datad_outcome="upstream_error"` | 检查 SPIFFE SVID 和 `rc-data-plane-gateway` 的可达性。见 [Sandbox Gateway](security/sandbox-gateway.md)。 |
+| **<RcWorkspace /> 启动成功率低** | 启动成功率 `< 0.95` 持续 `10m` | 按 `error_type` 对 `rc_workspace_starts_total{rc_workspace_outcome="failure"}` 分组定位原因，并运行 `rcctl doctor`。 |
+| **冷启动或恢复延迟升高** | P95 `rc_workspace_start_duration_seconds_bucket` 超出集群基线持续 `15m` | 排查<KubernetesNode>节点</KubernetesNode>扩容排队、镜像缓存命中率，并对照[性能](performance.md)基线。 |
+| **存储或归档失败激增** | `error_type="storage_error"` 比率 `> 0.05` 或 `controller_runtime_reconcile_errors_total{controller="workspace"}` 持续升高 `10m` | 检查 `status.storageArchive.state=Failed` 的 Workspace、<TechS3 /> 凭据及 Kopia / `ext4-block` <KubernetesJob /> 日志。 |
+| **管理器配置热加载失败** | `rc_manager_config_last_reload_success == 0` 持续 `5m` | 查看 `rc-manager-config` 的 `ConfigReloadFailed` 事件；线上配置仍停留在上一个有效 generation。 |
+| **网关 5xx 或上游错误** | `rate(rc_datad_requests_total{rc_datad_status="5xx"}[5m]) > 0` 或 `rc_datad_outcome="upstream_error"` | 核查 SPIFFE SVID 状态与 `rc-data-plane-gateway` 连通性（[Sandbox Gateway](security/sandbox-gateway.md)）。 |
 
 ## 后续步骤 {#next-steps}
 
-- [性能](performance.md)：用于对比指标的参考基线。
-- [渐进式发布](../../configuration/rollouts.md)：对比金丝雀组和基线组。
-- [Doctor](doctor.md)：诊断出问题的 <RcWorkspace />。
+- [性能](performance.md)：设定告警阈值所用的延迟参考基线。
+- [渐进式发布](../../configuration/rollouts.md)：对比灰度群组与基线群组指标。
+- [Doctor](doctor.md)：排查异常 <RcWorkspace />。

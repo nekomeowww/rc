@@ -1,50 +1,50 @@
 # Custom Resources
 
-Every rc object is a Kubernetes custom resource, so you can read and change it with `rcctl`, `kubectl`, or any Kubernetes client. rc defines 16 kinds. Each kind has its own reference page that lists every spec and status field, with its type, default, and validation. The pages are generated from the CRD schemas in `config/crd/bases/`, which are generated from the Go types.
+rc defines 16 <KubernetesCRD>custom resource</KubernetesCRD> kinds manageable via <Rcctl />, <KubernetesKubectl />, or any <Kubernetes /> client. Each kind's reference page lists all spec and status fields, types, defaults, and validation rules generated from `config/crd/bases/` (derived from the Go types).
 
-You can also read a schema from a cluster with `kubectl explain`, for example `kubectl explain workspaces.spec.dataPlane`.
+Inspect live schemas on a cluster with `kubectl explain`, for example `kubectl explain workspaces.spec.dataPlane`.
 
 ::: warning
-Every rc API is `v1alpha1`. Fields and behavior may change between releases without a deprecation period. Read the [Changelog](../../changelog.md) before you upgrade.
+Every rc API is `v1alpha1`. Fields and behavior may change between releases without a deprecation period. Read the [Changelog](../../changelog.md) before upgrading.
 :::
 
-## Workspaces
+## Workspaces {#workspaces}
 
-| Kind | What it is |
+| Kind | Role |
 | --- | --- |
-| [Workspace](workspaces/workspace.md) | A persistent development machine: a home volume, code mounts, credentials, and a runtime Pod that runs processes, services, and agents. |
-| [WorkspaceEnvironment](workspaces/workspace-environment.md) | A reusable environment, defined by an EnvSpec, that provides a Workspace's image and home or adds tools under a prefix. |
-| [WorkspaceExec](workspaces/workspace-exec.md) | One rc-managed, at-most-once command in a Workspace or an environment draft. `rcctl exec` and `rcctl run` create them. |
-| [WorkspaceWarmPool](workspaces/workspace-warm-pool.md) | Pre-booted Linux Workspace runtime Pods and home PVCs that a new Workspace can claim instead of starting cold. |
-| [Actor](workspaces/actor.md) | One needy run, whose actor runs in a Firecracker VM and sends commands to executor Workspaces. |
+| [Workspace](workspaces/workspace.md) | Persistent development environment: home volume, code mounts, credentials, and runtime <KubernetesPod /> running processes, services, and agents. |
+| [WorkspaceEnvironment](workspaces/workspace-environment.md) | Reusable environment defined by an <RcEnvSpec /> supplying a Workspace's image and home, or prefix-mounted toolchains. |
+| [WorkspaceExec](workspaces/workspace-exec.md) | rc-managed, at-most-once command executed in a <RcWorkspace /> or <RcEnvironmentDraft /> (created by `rcctl exec` and `rcctl run`). |
+| [WorkspaceWarmPool](workspaces/workspace-warm-pool.md) | Pre-booted <TechLinux /> <RcWorkspacePod>Workspace runtime Pods</RcWorkspacePod> and home <KubernetesPVC>PVCs</KubernetesPVC> ready for instant claim. |
+| [Actor](workspaces/actor.md) | Single needy run executing inside a <TechFirecracker /> VM and dispatching commands to executor Workspaces. |
 
-## Repositories
+## Repositories {#repositories}
 
-| Kind | What it is |
+| Kind | Role |
 | --- | --- |
-| [Repository](repositories/repository.md) | A Git remote mirrored into a persistent parent volume, which Worktrees clone from. |
-| [RepositorySync](repositories/repository-sync.md) | A one-time request to synchronize a Repository with its remote. |
-| [RepositoryExec](repositories/repository-exec.md) | A one-time command run in a Repository's parent volume, in a Job. |
-| [Worktree](repositories/worktree.md) | An isolated checkout in its own child volume, cloned from a Repository. Workspaces mount Worktrees. |
-| [WorktreeExec](repositories/worktree-exec.md) | A one-time command run in a Worktree's child volume, in a Job. |
+| [Repository](repositories/repository.md) | <TechGit /> remote mirrored into a persistent parent volume from which Worktrees clone. |
+| [RepositorySync](repositories/repository-sync.md) | One-shot request to synchronize a <RcRepository /> with its remote. |
+| [RepositoryExec](repositories/repository-exec.md) | One-shot command run against a Repository's parent volume in a <KubernetesJob />. |
+| [Worktree](repositories/worktree.md) | Isolated checkout in a child volume cloned from a Repository and mounted into Workspaces. |
+| [WorktreeExec](repositories/worktree-exec.md) | One-shot command run against a <RcWorktree /> child volume in a <KubernetesJob />. |
 
-## Devices
+## Devices {#devices}
 
-| Kind | What it is |
+| Kind | Role |
 | --- | --- |
-| [DeviceDefinition](devices/device-definition.md) | A cluster-scoped description of a supported virtual or physical device and its pre-packaged assets. |
-| [Device](devices/device.md) | A managed device instance created from a DeviceDefinition. |
-| [DeviceWarmPool](devices/device-warm-pool.md) | Pre-booted, paused Device Pods ready for fast claim and resume. |
+| [DeviceDefinition](devices/device-definition.md) | Cluster-scoped specification of a supported virtual or physical device and its packaged assets. |
+| [Device](devices/device.md) | Managed device instance provisioned from a <RcDeviceDefinition />. |
+| [DeviceWarmPool](devices/device-warm-pool.md) | Pre-booted, paused <RcDevice /> Pods ready for fast claim and resume. |
 
-## Configs
+## Configs {#configs}
 
-| Kind | What it is |
+| Kind | Role |
 | --- | --- |
-| [Credential](configs/credential.md) | References to Secret keys plus the way to present them: SSH key, HTTP Basic, Bearer token, HTTP headers, or process files and env. |
-| [AgentCredential](configs/agent-credential.md) | The credential file of one coding agent, such as a Codex `auth.json`. |
-| [RuntimeDefinition](configs/runtime-definition.md) | Cluster-wide capabilities and Pod requirements of a RuntimeClass. See [RuntimeDefinitions](../../configuration/runtime-definitions.md). |
+| [Credential](configs/credential.md) | References to <KubernetesSecret /> keys and delivery formats: SSH key, HTTP Basic, Bearer token, HTTP headers, or process files/env. |
+| [AgentCredential](configs/agent-credential.md) | Credential file for a coding agent (such as Codex `auth.json`). |
+| [RuntimeDefinition](configs/runtime-definition.md) | Cluster-wide <RcCapability>capabilities</RcCapability> and <KubernetesPod /> requirements per <KubernetesRuntimeClass /> ([RuntimeDefinitions](../../configuration/runtime-definitions.md)). |
 
-## API groups
+## API groups {#api-groups}
 
 | Group | Version | Kinds |
 | --- | --- | --- |
@@ -53,9 +53,13 @@ Every rc API is `v1alpha1`. Fields and behavior may change between releases with
 | `devices.rc.ayaka.io` | `v1alpha1` | [DeviceDefinition](devices/device-definition.md), [Device](devices/device.md), [DeviceWarmPool](devices/device-warm-pool.md) |
 | `configs.rc.ayaka.io` | `v1alpha1` | [Credential](configs/credential.md), [AgentCredential](configs/agent-credential.md), [RuntimeDefinition](configs/runtime-definition.md) |
 
-Every kind has a `status` subresource. Conditions are standard `metav1.Condition` entries in `status.conditions`. For each kind, `Ready` is derived from the other conditions its controller reports. RuntimeDefinition and DeviceDefinition are cluster-scoped; every other kind is namespaced. The words used here follow [Terms and Concepts](../../../../TERMS_AND_CONCEPTS.md).
+Common conventions:
 
-## See also
+- **Status and conditions:** Every kind exposes a `status` subresource with standard `metav1.Condition` entries in `status.conditions`; `Ready` is always derived from the controller's other conditions.
+- **Scope:** <RcRuntimeDefinition /> and <RcDeviceDefinition /> are cluster-scoped; all other kinds are namespaced.
+- **Terminology:** Follows [Terms and Concepts](../../../../TERMS_AND_CONCEPTS.md).
+
+## See also {#see-also}
 
 - [Labels & Annotations](../labels-and-annotations.md)
 - [rc-manager-config](../../configuration/manager-config.md): cluster defaults for these resources.

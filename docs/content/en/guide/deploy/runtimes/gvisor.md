@@ -20,25 +20,23 @@ const markLabels = { yes: 'Supported:', no: 'Not supported:', partial: 'With a c
 
 # gVisor
 
-This page helps you run <RcWorkspace>Workspaces</RcWorkspace> on gVisor, a runtime that puts a user-space kernel in front of the host kernel.
+The gVisor OCI runtime (`runsc`) runs a per-<KubernetesPod /> user-space kernel (the Sentry) that intercepts most system calls before they reach the host kernel, isolating untrusted <RcWorkspace>Workspaces</RcWorkspace> without requiring `/dev/kvm`.
 
 <RuntimeHero logo="gvisor" kind="User-space kernel" :badges="['GA (multi-tenant)']" runtime="gvisor" runtime-class-label="RuntimeClass" runtime-class="`gvisor*` or `runsc*`" :items="items" :labels="markLabels" />
 
-gVisor runs a user-space kernel, the Sentry, for each <KubernetesPod />. The Sentry handles most system calls itself, so a Workspace process reaches the host kernel only through gVisor. Its OCI runtime is called `runsc`.
+## When to choose it {#when-to-choose-it}
 
-## When to choose it
+- Untrusted agents that do not require <TechDocker />.
+- Cluster <KubernetesNode>nodes</KubernetesNode> without `/dev/kvm` (such as standard cloud VMs without nested virtualization) where [Kata](kata.md) cannot run.
+- Light sandboxes running alongside <TechKata>Kata</TechKata> Docker <RcWorkspace>Workspaces</RcWorkspace> in one cluster ([Run several runtimes](README.md#run-several-runtimes-in-one-cluster)).
 
-- Untrusted agents that do not need <TechDocker />.
-- Nodes without `/dev/kvm`, such as regular cloud VMs without nested virtualization, where [Kata](kata.md) cannot run.
-- Light sandboxes next to <TechKata>Kata</TechKata> Docker <RcWorkspace>Workspaces</RcWorkspace> in one cluster. See [Run several runtimes](README.md#run-several-runtimes-in-one-cluster).
+Use [Kata](kata.md) instead when Workspaces need Docker, `buildx`, or full <TechLinux /> kernel compatibility.
 
-Choose [Kata](kata.md) instead when Workspaces need Docker, `buildx`, or full <TechLinux /> kernel compatibility.
+## Prerequisites {#prerequisites}
 
-## Prerequisites
-
-- A cluster that meets the [Support Matrix](../support-matrix.md).
-- gVisor (`runsc`) installed on the <KubernetesNode>nodes</KubernetesNode> that run gVisor <RcWorkspace>Workspaces</RcWorkspace>, with the `containerd` shim configured. rc and its <TechHelm>Helm chart</TechHelm> do not install gVisor. Follow the gVisor [containerd quick start](https://github.com/google/gvisor/blob/release-20250407.0/g3doc/user_guide/containerd/quick_start.md).
-- A <KubernetesRuntimeClass /> whose name starts with `gvisor` or `runsc`, so rc picks the gVisor preset:
+- A cluster meeting the [Support Matrix](../support-matrix.md).
+- `runsc` and its <TechContainerd /> shim installed on target <KubernetesNode>nodes</KubernetesNode>. Neither `rc` nor its <TechHelm>Helm chart</TechHelm> installs gVisor; follow the gVisor [containerd quick start](https://github.com/google/gvisor/blob/release-20250407.0/g3doc/user_guide/containerd/quick_start.md).
+- A <KubernetesRuntimeClass /> prefixed with `gvisor` or `runsc` so `rc` selects the gVisor preset:
 
 ```yaml
 apiVersion: node.k8s.io/v1
@@ -48,28 +46,28 @@ metadata:
 handler: runsc
 ```
 
-Check it before you deploy:
+Verify before deploying:
 
 ```sh
 kubectl get runtimeclass gvisor
 ```
 
-## What rc applies
+## What rc applies {#what-rc-applies}
 
-| Capability | Preset value | What it means |
+| Capability | Preset value | Effect |
 | --- | --- | --- |
-| <TechDocker /> | `disabled` | A <RcWorkspace /> that enables Docker fails with reason `IncompatibleRuntimeCapabilities`. |
-| GPU | `nvproxy` | gVisor's `nvproxy` passes CUDA calls through. With <KubernetesDRA />, use `driverType: HostDevice`. |
-| datad identity | `CSI`, `PodCertificate` | Either SPIFFE delivery mode works. |
-| CPU and memory resize | `rebuild` | A resource change replaces the <KubernetesPod />. |
-| Home volume modes | `Filesystem` | A `Block` mode from the Workspace spec, a rollout rule, or an existing <KubernetesPVC /> fails. An inherited default falls back to `Filesystem`. |
-| <TechLXCFS /> | not supported | gVisor already shows a sandbox-scoped `/proc` and `/sys`. Do not set `runtime.lxcfsDir` for these <KubernetesNode>nodes</KubernetesNode>. |
+| <TechDocker /> | `disabled` | Enabling Docker on a <RcWorkspace /> fails with `IncompatibleRuntimeCapabilities` |
+| GPU | `nvproxy` | Forwards CUDA calls via gVisor `nvproxy`; with <KubernetesDRA />, set `driverType: HostDevice` |
+| <RcDatad /> identity | `CSI`, `PodCertificate` | Both SPIFFE delivery modes supported |
+| CPU and memory resize | `rebuild` | Resource changes replace the <KubernetesPod /> |
+| Home volume modes | `Filesystem` | Explicit `Block` mode (spec, rollout rule, or existing <KubernetesPVC />) fails; inherited defaults fall back to `Filesystem` |
+| <TechLXCFS /> | not supported | gVisor exposes a sandbox-scoped `/proc` and `/sys`; leave `runtime.lxcfsDir` unset for these <KubernetesNode>nodes</KubernetesNode> |
 
-Source: [`pkg/k8s/runtimedef/defaults.go`](../../../../../../pkg/k8s/runtimedef/defaults.go). Every field is explained in the [RuntimeDefinition reference](../../../configuration/runtime-definitions.md#capabilities).
+Source: [`pkg/k8s/runtimedef/defaults.go`](../../../../../../pkg/k8s/runtimedef/defaults.go); field descriptions: [RuntimeDefinition capabilities](../../../configuration/runtime-definitions.md#capabilities).
 
-## Storage and archives
+## Storage and archives {#storage-and-archives}
 
-Use `Filesystem` <KubernetesPVC>PVCs</KubernetesPVC>. If you archive idle homes to <TechS3 /> with `kopia`, restore them in a separate `runc` <KubernetesJob /> instead of inside the gVisor <KubernetesPod />. A Kopia restore inside the Pod runs through the Sentry and was more than 2x slower in the [reference baselines](../../operate/performance.md#reference-baselines):
+Use `Filesystem` <KubernetesPVC>PVCs</KubernetesPVC>. When archiving idle homes to <TechS3 /> with `kopia`, route restores to a standalone `runc` <KubernetesJob /> rather than restoring inside the gVisor <KubernetesPod />: in-Pod restores traverse the Sentry and were more than 2x slower in the [reference baselines](../../operate/performance.md#reference-baselines).
 
 ```yaml
 managerConfig:
@@ -87,11 +85,11 @@ managerConfig:
             value: job
 ```
 
-This fragment comes from `charts/rc/examples/values-eks-production.yaml`. See [Storage archives](../../operate/storage-archive.md) for the rest of the archive settings.
+Excerpt from `charts/rc/examples/values-eks-production.yaml`. Full archival configuration: [Storage archives](../../operate/storage-archive.md).
 
-## Select it for a Workspace
+## Select it for a Workspace {#select-it-for-a-workspace}
 
-Set the <KubernetesRuntimeClass /> on the <RcWorkspace />:
+Set `spec.runtimeClassName` on the <RcWorkspace />:
 
 ```yaml
 apiVersion: workspaces.rc.ayaka.io/v1alpha1
@@ -106,13 +104,13 @@ spec:
     size: 20Gi
 ```
 
-Or with `rcctl`:
+Or with <Rcctl />:
 
 ```sh
 rcctl -n agents workspace create agent-1 --runtime-class gvisor
 ```
 
-To make gVisor the default for every Workspace, set it in the manager config. Use `defaults.rules` to apply it only to some <KubernetesNamespace>namespaces</KubernetesNamespace>:
+To make gVisor the cluster default (or scope it to specific <KubernetesNamespace>namespaces</KubernetesNamespace> with `defaults.rules`):
 
 ```yaml
 managerConfig:
@@ -122,13 +120,13 @@ managerConfig:
         runtimeClassName: gvisor
 ```
 
-A <RcWorkspaceWarmPool /> takes `spec.runtimeClassName` the same way. Do not point `docker.runtimeClass` at gVisor: the preset refuses <TechDocker />.
+A <RcWorkspaceWarmPool /> uses `spec.runtimeClassName` the same way. Do not set `docker.runtimeClass` to `gvisor`: the preset refuses <TechDocker />.
 
-## Place it on gVisor nodes
+## Place it on gVisor nodes {#place-it-on-gvisor-nodes}
 
-If only some <KubernetesNode>nodes</KubernetesNode> have `runsc`, add a <RcRuntimeDefinition /> that sends gVisor <RcWorkspace>Workspaces</RcWorkspace> to them. The preset already disables <TechDocker /> and uses `nvproxy`, so the definition needs only placement. See the [gVisor example](../../../configuration/runtime-definitions.md#gvisor-route-to-gvisor-nodes) and [Place each runtime on its nodes](README.md#place-each-runtime-on-its-nodes).
+When only a subset of <KubernetesNode>nodes</KubernetesNode> run `runsc`, add a <RcRuntimeDefinition /> to schedule gVisor <RcWorkspace>Workspaces</RcWorkspace> onto them. Because the built-in preset already disables <TechDocker /> and selects `nvproxy`, the definition only needs `spec.pod` placement. See the [gVisor example](../../../configuration/runtime-definitions.md#gvisor-route-to-gvisor-nodes) and [Place each runtime on its nodes](README.md#place-each-runtime-on-its-nodes).
 
-## Verify
+## Verify {#verify}
 
 ```sh
 rcctl -n agents workspace create smoke-gvisor --runtime-class gvisor
@@ -142,14 +140,14 @@ rcctl -n agents workspace get smoke-gvisor
 rcctl -n agents workspace delete smoke-gvisor
 ```
 
-## Limitations
+## Limitations {#limitations}
 
-- No <TechDocker />. The kwok e2e test [`runtime_profiles_dra_test.go`](../../../../../../test/e2e/kwok/runtime_profiles_dra_test.go) checks that a gVisor <RcWorkspace /> with Docker fails with `IncompatibleRuntimeCapabilities` and gets no <KubernetesPod />.
-- No `Block` volumes, so no `ext4-block` archives.
-- System calls are slower than on `runc`. Restores of many small files are the clearest case (see above).
-- Evidence: the [Support Matrix](../support-matrix.md) marks gVisor GA (multi-tenant), and [Performance](../../operate/performance.md) has reference baselines for it. The repository has no automated test on a real gVisor <KubernetesNode>node</KubernetesNode>, and no test of `nvproxy` GPUs.
+- **No <TechDocker />:** The kwok e2e test [`runtime_profiles_dra_test.go`](../../../../../../test/e2e/kwok/runtime_profiles_dra_test.go) verifies that a gVisor <RcWorkspace /> requesting Docker fails with `IncompatibleRuntimeCapabilities` without creating a <KubernetesPod />.
+- **No `Block` volumes:** `ext4-block` archival is unavailable.
+- **Syscall overhead:** Syscall-heavy workloads (most visibly restoring large trees of small files) are slower than on `runc`.
+- **Verification scope:** Marked GA (multi-tenant) in the [Support Matrix](../support-matrix.md) with reference baselines in [Performance](../../operate/performance.md); the repository has no automated CI tests on live gVisor <KubernetesNode>nodes</KubernetesNode> or `nvproxy` GPUs.
 
-## See also
+## See also {#see-also}
 
 - [Choose a Runtime](README.md)
 - [Isolation](../../operate/security/isolation.md#gvisor)

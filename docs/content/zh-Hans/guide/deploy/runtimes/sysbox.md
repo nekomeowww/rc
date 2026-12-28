@@ -20,25 +20,23 @@ const markLabels = { yes: '支持：', no: '不支持：', partial: '有条件�
 
 # Sysbox
 
-本页帮助你在 Sysbox 上运行 <RcWorkspace />。Sysbox 是一种容器运行时，可以在不使用 `privileged: true` 的容器中运行 <TechDocker />。
+Sysbox（`sysbox-runc`）是 Nestybox 开发的 OCI 运行时，在 <TechLinux /> user namespace（`hostUsers: false`）中运行每个 <KubernetesPod />，使 <TechDocker />（`dockerd`）无需 `privileged: true` 即可在 <RcWorkspace /> 内运行，但进程仍共享宿主机内核。
 
 <RuntimeHero logo="sysbox" kind="容器运行时，user namespace" :badges="['GA']" runtime="sysbox" runtime-class-label="RuntimeClass" runtime-class="`sysbox*`，例如 `sysbox-runc`" :items="items" :labels="markLabels" />
 
-Sysbox 是 Nestybox 开发的 OCI 运行时（`sysbox-runc`）。它在 <TechLinux /> user namespace 中运行每个 <KubernetesPod />，所以容器内的 root 不是<KubernetesNode>节点</KubernetesNode>上的 root。因此 `dockerd` 可以在 Workspace 中运行，而不需要特权容器。进程仍然共享宿主机内核。
-
 ## 何时选择它 {#when-to-choose-it}
 
-- 需要 <TechDocker /> 的 <RcWorkspace />，<KubernetesNode>节点</KubernetesNode>没有 `/dev/kvm`，[Kata](kata.md) 无法运行。
-- 不允许在宿主机上使用特权容器的 Docker Workspace，而 [runc](runc.md) 需要特权容器。
-- Docker 加 GPU：使用 <KubernetesDRA /> `HostDevice` GPU 和 `docker.lazy: true` 时，rc 会在 Docker sidecar 中写入 CDI spec，`docker run --device nvidia.com/gpu=all` 可以正常工作。见 [GPU](../features/gpu.md)。
+- 在无 `/dev/kvm` 的<KubernetesNode>节点</KubernetesNode>上需要 <TechDocker />，无法运行 [Kata](kata.md)。
+- 安全策略禁止宿主机特权容器（[runc](runc.md) 所需）的 Docker <RcWorkspace />。
+- Docker 搭配 GPU：使用 <KubernetesDRA /> `HostDevice` GPU 并开启 `docker.lazy: true` 时，`rc` 会在 Docker sidecar 内生成 CDI spec，`docker run --device nvidia.com/gpu=all` 可直接工作（见 [GPU](../features/gpu.md)）。
 
-rc 没有评估 Sysbox 是否适合不可信代码。对于你不信任的 Agent，请使用 [Kata](kata.md) 或 [gVisor](gvisor.md)，并阅读 Sysbox 文档中它自己的威胁模型。
+`rc` 未将 Sysbox 评定为适用于不可信代码。不可信 Agent 请选用 [Kata](kata.md) 或 [gVisor](gvisor.md)，并参阅 Sysbox 文档了解其自身威胁模型。
 
 ## 前提条件 {#prerequisites}
 
-- 一个满足[支持矩阵](../support-matrix.md)的集群，并且可以运行 `hostUsers: false` 的 <KubernetesPod />（<Kubernetes /> user namespace）。
-- 在运行 Sysbox <RcWorkspace /> 的<KubernetesNode>节点</KubernetesNode>上安装 Sysbox。rc 和它的 <TechHelm>Helm chart</TechHelm> 都不安装它。见 Sysbox 的 [Kubernetes 指南](https://github.com/nestybox/sysbox/blob/v0.6.7/docs/user-guide/k8s.md)，预设引用的就是它。
-- 一个名称以 `sysbox` 开头的 <KubernetesRuntimeClass />，这样 rc 才会选择 Sysbox 预设：
+- 满足[支持矩阵](../support-matrix.md)并支持 <Kubernetes /> user namespace（<KubernetesPod /> 的 `hostUsers: false`）的集群。
+- 目标<KubernetesNode>节点</KubernetesNode>已安装 Sysbox。`rc` 及其 <TechHelm>Helm chart</TechHelm> 不安装 Sysbox，安装步骤见预设引用的 Sysbox [Kubernetes 指南](https://github.com/nestybox/sysbox/blob/v0.6.7/docs/user-guide/k8s.md)。
+- 名称以 `sysbox` 开头的 <KubernetesRuntimeClass />，确保 `rc` 命中 Sysbox 预设：
 
 ```yaml
 apiVersion: node.k8s.io/v1
@@ -50,21 +48,21 @@ handler: sysbox-runc
 
 ## rc 应用的设置 {#what-rc-applies}
 
-| 设置 | 预设值 | 含义 |
+| 设置 | 预设值 | 生效行为 |
 | --- | --- | --- |
-| <KubernetesPod /> `hostUsers` | `false` | 每个 Sysbox <RcWorkspacePod /> 都运行在 user namespace 中。 |
-| <TechDocker /> | `unprivileged` | `dockerd` sidecar 以 root 运行，但不带 `privileged: true`。Docker 存储不能使用 `Block`。 |
-| GPU | `hostDevice` | 宿主机 GPU 设备节点。使用 <KubernetesDRA /> 时设置 `driverType: HostDevice`。 |
-| datad 身份 | `CSI`、`PodCertificate` | 两种 SPIFFE 投递方式都可用。 |
-| CPU 和内存调整 | `rebuild` | 资源变更会替换 Pod。 |
-| home 卷模式 | `Filesystem` | 来自 <RcWorkspace /> spec、rollout 规则或已有 <KubernetesPVC /> 的 `Block` 模式会失败。 |
-| <TechLXCFS /> | 不支持 | 即使设置了 `runtime.lxcfsDir`，rc 也不会挂载 LXCFS。 |
+| <KubernetesPod /> `hostUsers` | `false` | 所有 Sysbox <RcWorkspacePod /> 均在 user namespace 中运行 |
+| <TechDocker /> | `unprivileged` | `dockerd` sidecar 以容器内 root 运行且不带 `privileged: true`；Docker 存储不支持 `Block` |
+| GPU | `hostDevice` | 挂载宿主机 GPU 设备节点；搭配 <KubernetesDRA /> 时设置 `driverType: HostDevice` |
+| <RcDatad /> 身份 | `CSI`、`PodCertificate` | 支持两种 SPIFFE 投递模式 |
+| CPU 和内存调整 | `rebuild` | 资源变更通过替换 Pod 生效 |
+| home 卷模式 | `Filesystem` | 来自 <RcWorkspace /> spec、rollout 规则或已有 <KubernetesPVC /> 的 `Block` 模式将失败 |
+| <TechLXCFS /> | 不支持 | 即使设置了 `runtime.lxcfsDir`，`rc` 也不会挂载 LXCFS |
 
-来源：[`pkg/k8s/runtimedef/defaults.go`](../../../../../../pkg/k8s/runtimedef/defaults.go)。每个字段的说明见 [RuntimeDefinition 参考](../../../configuration/runtime-definitions.md#capabilities)。
+源码：[`pkg/k8s/runtimedef/defaults.go`](../../../../../../pkg/k8s/runtimedef/defaults.go)；字段定义见 [RuntimeDefinition 能力参考](../../../configuration/runtime-definitions.md#capabilities)。
 
 ## 部署带 Docker 和 DRA GPU 的 Sysbox {#deploy-sysbox-with-docker-and-dra-gpus}
 
-`charts/rc/examples/values-sysbox-dra-gpu.yaml` 是一份完整的预设。它把 <TechDocker /> <RcWorkspace /> 发往 Sysbox，默认开启 Docker，并通过 <KubernetesDRA /> 申请 GPU：
+完整预设 `charts/rc/examples/values-sysbox-dra-gpu.yaml` 默认启用 Sysbox、<TechDocker /> 与 <KubernetesDRA /> GPU：
 
 ```yaml
 managerConfig:
@@ -93,7 +91,7 @@ managerConfig:
           volumeMode: Filesystem
 ```
 
-如果不使用 GPU，去掉 `gpu` 部分即可。这份预设还添加了一个 <RcRuntimeDefinition />，只把 GPU Workspace 调度到 GPU <KubernetesNode>节点</KubernetesNode>。见 [Sysbox 上的 GPU 工作负载](../../../configuration/runtime-definitions.md#gpu-workloads-on-sysbox)。
+不使用 GPU 时删除 `gpu` 段即可。该预设同时包含一个将 GPU Workspace 调度至 GPU <KubernetesNode>节点</KubernetesNode>的 <RcRuntimeDefinition />（见 [Sysbox 上的 GPU 工作负载](../../../configuration/runtime-definitions.md#gpu-workloads-on-sysbox)）。
 
 ## 为 Workspace 选择它 {#select-it-for-a-workspace}
 
@@ -112,13 +110,13 @@ spec:
     size: 20Gi
 ```
 
-或者使用 `rcctl`：
+或使用 <Rcctl />：
 
 ```sh
 rcctl -n team-a workspace create dev --runtime-class sysbox-runc --docker
 ```
 
-`docker.runtimeClass: sysbox-runc` 会把所有开启 <TechDocker /> 且未设置 <KubernetesRuntimeClass /> 的 <RcWorkspace /> 发往 Sysbox。<RcWorkspaceWarmPool /> 以同样的方式使用 `spec.runtimeClassName`。
+配置 `docker.runtimeClass: sysbox-runc` 后，所有启用 <TechDocker /> 且未显式指定 <KubernetesRuntimeClass /> 的 <RcWorkspace /> 都会自动路由至 Sysbox。对于 <RcWorkspaceWarmPool />，同样通过 `spec.runtimeClassName` 指定运行时。
 
 ## 验证 {#verify}
 
@@ -141,16 +139,16 @@ rcctl -n team-a exec dev -- docker info --format '{{.ServerVersion}}'
 
 ## 依据与限制 {#evidence-and-limitations}
 
-Sysbox 已 GA，并由维护者测试。在仓库中：
+Sysbox 已达 GA 并由维护者实测。仓库中的自动化覆盖包括：
 
-- [`defaults_test.go`](../../../../../../pkg/k8s/runtimedef/defaults_test.go) 中的单元测试检查预设：非特权 <TechDocker />、`hostUsers: false` 和宿主机设备 GPU。
-- kwok e2e 测试 [`runtime_profiles_dra_test.go`](../../../../../../test/e2e/kwok/runtime_profiles_dra_test.go) 在模拟<KubernetesNode>节点</KubernetesNode>上创建 Sysbox <RcWorkspace />。它检查渲染出的 <KubernetesPod />（`runtimeClassName`、`hostUsers: false`、非特权的 `docker` sidecar）、通过 CEL `when` 匹配的 <RcRuntimeDefinition />，以及同时挂到运行时容器和 Docker sidecar 上的 <KubernetesDRA /> claim。
+- **单元测试（[`defaults_test.go`](../../../../../../pkg/k8s/runtimedef/defaults_test.go)）：** 校验 Sysbox 预设（`unprivileged` <TechDocker />、`hostUsers: false` 与 `hostDevice` GPU）。
+- **kwok e2e 测试（[`runtime_profiles_dra_test.go`](../../../../../../test/e2e/kwok/runtime_profiles_dra_test.go)）：** 在模拟<KubernetesNode>节点</KubernetesNode>上渲染 Sysbox <RcWorkspace />，校验 `runtimeClassName`、`hostUsers: false`、非特权 `docker` sidecar、通过 CEL `when` 匹配的 <RcRuntimeDefinition />，以及同时挂载到运行时容器与 Docker sidecar 的 <KubernetesDRA /> claim。
 
 限制：
 
-- 进程共享宿主机内核。rc 没有评估 Sysbox 是否适合不可信代码。
-- 不支持 `Block` 卷，因此不支持 `ext4-block` 归档，也不支持 `Block` Docker 存储。
-- [支持矩阵](../support-matrix.md)中暂时还没有它的一列，[性能](../../operate/performance.md)页也没有它的参考基线。
+- **共享宿主机内核：** `rc` 未将其评定为适用于不可信代码。
+- **不支持 `Block` 卷：** 无法使用 `ext4-block` 归档与 `Block` 模式 Docker 存储。
+- **矩阵与基线：** [支持矩阵](../support-matrix.md)暂未单列，[性能](../../operate/performance.md)页暂无参考基线。
 
 ## 另请参阅 {#see-also}
 

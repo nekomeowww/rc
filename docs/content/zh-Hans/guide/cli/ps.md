@@ -1,10 +1,10 @@
 # `rcctl ps` {#rcctl-ps}
 
-`rcctl run` 或 `rcctl exec` 启动的每个命令都是一个受托管的进程。这些命令用于列出、查看、连接和停止这些进程，以及在本地与运行中的 <RcWorkspace /> 之间复制文件。
+查看、重连和停止由 `rcctl run` 或 `rcctl exec` 启动的托管进程，并在本地与运行中的 <RcWorkspace /> 之间收发文件。
 
 ## 进程命令 {#manage-processes}
 
-`run` 或 `exec` 启动的每个命令都会创建一个 <RcWorkspaceExec />，它在命令结束 10 分钟后过期。<RcWorkspace /> 的 `rc-kube` supervisor 会把进程历史保留得更久：默认 90 天、15,000 条，由 `spec.executionRetention` 设置。
+每次通过 `run` 或 `exec` 启动命令都会生成一个 <RcWorkspaceExec />，在命令结束 10 分钟后过期；而 Workspace 内的 <RcKube>rc-kube</RcKube> supervisor 会将进程历史和输出记录保留更长时间——默认 90 天、最多 15,000 条（由 `spec.executionRetention` 控制）。
 
 ```sh
 rcctl -n development ps                    # 本命名空间中运行的进程
@@ -21,14 +21,17 @@ rcctl -n development rm PROCESS_ID         # 删除已结束的执行及其输�
 
 ## 复制文件 {#copy-files}
 
-`rcctl cp` 在本地与运行中的 <RcWorkspace /> 之间复制文件和目录。Workspace 一侧写成 `WORKSPACE:PATH`。相对路径从 Workspace 目录开始。复制通过 `rc-kube` 以流的形式进行，所以不限制大小，也支持二进制内容（[参考](../../reference/cli/rcctl.md#rcctl-cp)）。
+使用 `rcctl cp` 在本地与运行中的 <RcWorkspace /> 之间传输文件或目录（[参考](../../reference/cli/rcctl.md#rcctl-cp)）：
 
 ```sh
 rcctl -n development cp ./local.txt dev:/workspace/rc/local.txt
 rcctl -n development cp dev:/workspace/rc/artifacts ./artifacts
 ```
 
+- 远端路径写成 `WORKSPACE:PATH`；相对路径基于 Workspace 目录解析。
+- 传输通过 `rc-kube` 流式完成，不受文件大小限制，也完整支持二进制文件。
+
 ## 下一步 {#next-steps}
 
 - [`rcctl ps`](../../reference/cli/rcctl.md#rcctl-ps)、[`rcctl logs`](../../reference/cli/rcctl.md#rcctl-logs)、[`rcctl attach`](../../reference/cli/rcctl.md#rcctl-attach)、[`rcctl stop`](../../reference/cli/rcctl.md#rcctl-stop)、[`rcctl inspect`](../../reference/cli/rcctl.md#rcctl-inspect)、[`rcctl rm`](../../reference/cli/rcctl.md#rcctl-rm) 和 [`rcctl cp`](../../reference/cli/rcctl.md#rcctl-cp) 参考：所有参数。
-- [核心概念：进程](../get-started/concepts.md#processes)：`rc-kube` 如何托管进程。
+- [核心概念：进程](../get-started/concepts.md#processes)：了解 `rc-kube` 如何托管进程。

@@ -58,33 +58,18 @@ const items = {
 
 # Devices & Runtimes
 
-This page shows where rc can run <RcWorkspace>Workspaces</RcWorkspace>, and introduces <RcDevice>Devices</RcDevice>:
-simulators, emulators, and other device instances that rc runs next to
-Workspaces.
-
-The `rc` manager always runs on <TechLinux />. A Workspace picks its platform with
-`spec.os` (`linux`, `windows`, or `darwin`) and, on Linux, its isolation
-runtime with `spec.runtimeClassName`. Each card links to its setup page.
+The `rc` <RcManager>manager</RcManager> always runs on <TechLinux />. Each <RcWorkspace /> selects a target platform via `spec.os` (`linux`, `windows`, or `darwin`) and, on Linux, an isolation runtime via `spec.runtimeClassName`. Alongside Workspaces, rc can schedule <RcDevice>Devices</RcDevice>—persistent simulators, emulators, and device instances running in their own <KubernetesPod>Pods</KubernetesPod>.
 
 ## Runtimes and platforms {#runtimes-and-platforms}
 
-The sections below group the runtimes and <RcDevice>Devices</RcDevice> by the operating system of
-the <KubernetesNode>node</KubernetesNode> they run on. The maturity labels are those of the
-[Support Matrix](../support-matrix.md), which also lists each platform's
-features. <TechSysbox /> and the Hyper-V provider are not in the Support Matrix yet.
-Per-OS <RcWorkspace /> features (terminal, GUI, <RcWorktree /> mounts) are in the
-[platform support table](../../../../../../README.md#platform-support) of
-the repository README.
+Runtimes and <RcDevice>Devices</RcDevice> are grouped below by <KubernetesNode>node</KubernetesNode> operating system; each card links to its setup guide.
+
+- **Maturity labels:** Taken from the [Support Matrix](../support-matrix.md), which details per-platform features (<TechSysbox /> and the Hyper-V provider are not yet listed there).
+- **Per-OS Workspace features:** Terminal, GUI, and <RcWorktree /> mount coverage are summarized in the repository README's [platform support table](../../../../../../README.md#platform-support).
 
 ### Linux {#linux}
 
-Linux runtimes come from the <KubernetesRuntimeClass /> name: rc matches it to a built-in
-capability preset by prefix (`kata`, `gvisor` or `runsc`, `sysbox`; anything
-else is treated like `runc`), and a
-[RuntimeDefinition](../../../configuration/runtime-definitions.md) can
-override the preset. See [Choose a Runtime](../runtimes/README.md) and
-[Isolation](../../operate/security/isolation.md). The iOS simulator Device
-also runs in a <TechLinux /> <KubernetesPod />.
+Linux runtimes are resolved from the <KubernetesRuntimeClass /> name prefix (`kata`, `gvisor` / `runsc`, `sysbox`; all other names map to <TechRunc />) and can be overridden with a [RuntimeDefinition](../../../configuration/runtime-definitions.md). See [Choose a Runtime](../runtimes/README.md) and [Isolation](../../operate/security/isolation.md). The iOS simulator Device also runs in a <TechLinux /> <KubernetesPod />.
 
 <FeatureGrid min="15rem">
 
@@ -122,10 +107,7 @@ Apple iOS simulators as managed Devices, each in its own Linux Pod.
 
 ### macOS {#macos}
 
-A Virtual Kubelet provider registers a Mac host as a <Kubernetes /> node and runs
-each Pod as a <TechMacOS /> virtual machine. rc treats such a Pod as a VM, not as a
-container: there is no home <KubernetesPVC />, and <RcRepository /> and Worktree mounts are not
-available.
+A Virtual Kubelet provider registers a Mac host as a <Kubernetes /> <KubernetesNode>node</KubernetesNode> and runs each <KubernetesPod /> as a <TechMacOS /> virtual machine. Because rc treats these Pods as VMs rather than containers, there is no home <KubernetesPVC />, and <RcRepository /> and <RcWorktree /> mounts are unavailable.
 
 <FeatureGrid min="15rem">
 
@@ -139,10 +121,7 @@ macOS VMs on a Mac host, run by the `macOS-vz-kubelet` provider.
 
 ### Windows {#windows}
 
-Windows Workspaces run either as Hyper-V virtual machines through a Virtual
-Kubelet provider, with a desktop, or as <TechWindows /> containers on Windows nodes,
-without one. To attach a Windows 11 machine as an experimental worker, see
-[Windows 11 Node Setup](for-windows-11-worker.md).
+Windows <RcWorkspace>Workspaces</RcWorkspace> run either as Hyper-V virtual machines with an interactive desktop (via Virtual Kubelet) or as headless <TechWindows /> containers on Windows <KubernetesNode>nodes</KubernetesNode>. To join a Windows 11 host as an experimental worker, see [Windows 11 Node Setup](for-windows-11-worker.md).
 
 <FeatureGrid min="15rem">
 
@@ -163,21 +142,12 @@ Building and testing Windows software in Windows containers.
 ## Devices {#devices}
 
 ::: warning Experimental
-Devices are an experimental `v1alpha1` API. iOS simulators with the `x86Sim`
-driver are released. The other drivers that the API accepts (`peachSim`,
-`android`, `qemu`, and `external`), and with them <TechAndroid /> emulators, QEMU
-Linux virtual machines, and <TechRaspberryPi /> targets, are still **proposed**: rc
-does not run them. See the [terms and concepts](../../../../../TERMS_AND_CONCEPTS.md#devices)
-and the [Device runtime design](../../../../../design/device-runtime.md).
-What is tested is listed under [Evidence](#device-evidence).
+Devices are an experimental `v1alpha1` API. Only iOS simulators using the `x86Sim` driver are released. Other drivers accepted by the schema (`peachSim`, `android`, `qemu`, and `external`—covering <TechAndroid /> emulators, QEMU Linux VMs, and <TechRaspberryPi /> targets) are **proposed** and not executed by rc. See [terms and concepts](../../../../../TERMS_AND_CONCEPTS.md#devices), [Device runtime design](../../../../../design/device-runtime.md), and [Evidence](#device-evidence).
 :::
 
-A <RcDevice /> is a persistent virtual or physical device, such as an iOS
-simulator, that runs in its own <KubernetesPod />. rc schedules it, keeps its state, and
-exposes its native endpoints. rc does not wrap UI automation (`tap`, `swipe`,
-WebDriver); that belongs in the device image or in an agent above rc.
+A <RcDevice /> is a persistent virtual or physical device (such as an iOS simulator) running in its own <KubernetesPod />. rc handles scheduling, state persistence, and native endpoint exposure without wrapping UI automation (`tap`, `swipe`, WebDriver), which stays in the device image or calling agent.
 
-Three resources in the group `devices.rc.ayaka.io/v1alpha1` describe Devices:
+Three resources under `devices.rc.ayaka.io/v1alpha1` model Devices:
 
 <Cards min="14rem">
   <Card icon="i-mingcute-book-2-line" title="DeviceDefinition" link="../../../reference/crds/devices/device-definition.md" :badges="['Cluster']">
@@ -213,20 +183,8 @@ flowchart LR
 
 ### How a Device runs {#how-a-device-runs}
 
-The Device controller
-([`internal/controllers/devices/device`](../../../../../../internal/controllers/devices/device/))
-reads the <RcDeviceDefinition />, plans the runtime through the same
-RuntimeDefinition resolver as <RcWorkspace>Workspaces</RcWorkspace>, writes access tokens, and claims a
-warm pool Pod or creates a state <KubernetesPVC />. It then starts the Device Pod and drives
-the guest through the lifecycle service of the `device` <RcModule /> in `rc-kube`.
-Pause pauses the guest in the running Pod. Suspend stops the guest and deletes
-the Pod, but keeps the state PVC.
-
-`rcctl devices attach NAME WORKSPACE` attaches a Device to a Workspace in the
-same namespace. The controller writes `/run/rc/devices/manifest.json` (the
-attached Devices, their <KubernetesService /> addresses, and endpoints) and a scoped token
-per Device into the Workspace, without restarting its Pod and without
-Kubernetes credentials.
+- **Reconcile & lifecycle:** The Device controller ([`internal/controllers/devices/device`](../../../../../../internal/controllers/devices/device/)) reads the <RcDeviceDefinition />, resolves runtime placement with the same <RcRuntimeDefinition /> resolver used for <RcWorkspace>Workspaces</RcWorkspace>, provisions access tokens, and either claims a <RcDeviceWarmPool /> Pod or creates a state <KubernetesPVC />. Inside the Pod, `rc-kube`'s `device` <RcModule /> drives the guest lifecycle: `Paused` pauses the guest in place, while `Suspended` stops the guest and deletes the Pod while keeping the state PVC.
+- **Workspace attachment:** Running `rcctl devices attach NAME WORKSPACE` in the same namespace writes `/run/rc/devices/manifest.json` (attached Devices, <KubernetesService /> addresses, and endpoints) plus a scoped per-Device token into the Workspace—without restarting the Workspace Pod or granting Kubernetes credentials.
 
 ```sh
 rcctl devices list-possible
@@ -234,14 +192,14 @@ rcctl -n development devices create ios-dev -d <definition> --workspace dev
 rcctl -n development devices port-forward ios-dev stream
 ```
 
-See [`rcctl devices`](../../cli/devices.md) for the other commands.
+Full CLI reference: [`rcctl devices`](../../cli/devices.md).
 
 ### Evidence {#device-evidence}
 
 | Piece | State in this repository |
 | --- | --- |
 | <KubernetesCRD>CRDs</KubernetesCRD> and controllers | `DeviceDefinition`, `Device`, and `DeviceWarmPool` controllers are registered in `rc-manager` ([`cmd/rc-manager/main.go`](../../../../../../cmd/rc-manager/main.go)). |
-| In-Pod driver | Only the `x86Sim` driver (rootless, KVM-free iOS simulation, [`pkg/x86sim`](../../../../../../pkg/x86sim/)) is implemented in `rc-kube` ([`internal/datad/deviceserver`](../../../../../../internal/datad/deviceserver/)). The schema also accepts `peachSim`, `android`, `qemu`, and `external`, but `rc-kube` has no driver for them. |
+| In-Pod driver | Only the `x86Sim` driver (rootless, KVM-free iOS simulation via <TechX86sim />, [`pkg/x86sim`](../../../../../../pkg/x86sim/)) is implemented in `rc-kube` ([`internal/datad/deviceserver`](../../../../../../internal/datad/deviceserver/)). The schema also accepts `peachSim`, `android`, `qemu`, and `external`, but `rc-kube` has no driver for them. |
 | Unit and integration tests | The controllers ([`internal/controllers/devices`](../../../../../../internal/controllers/devices/)), the `x86Sim` driver and lifecycle server ([`internal/datad/deviceserver`](../../../../../../internal/datad/deviceserver/)), the `x86sim` client ([`pkg/x86sim`](../../../../../../pkg/x86sim/)), and [`rcctl devices`](../../../../../../internal/rcctl/commands/devices/) have unit tests. An envtest suite checks the <RcDevice /> and <RcDeviceWarmPool /> watches ([`watches_integration_test.go`](../../../../../../internal/controllers/devices/watches_integration_test.go)). |
 | End-to-end test | The Kind e2e suite creates an `x86Sim` Device on the <RcRunnerImage>runner image</RcRunnerImage> and checks that its Pod runs and the `device` Module reports `Running` ([`test/e2e/device_test.go`](../../../../../../test/e2e/device_test.go)). Kind has no simulator image, so the guest boot itself is not tested. |
 | Samples | [`config/samples/devices_v1alpha1_*.yaml`](../../../../../../config/samples/) |
@@ -251,4 +209,4 @@ See [`rcctl devices`](../../cli/devices.md) for the other commands.
 - [Support Matrix](../support-matrix.md): features per platform and runtime.
 - [Choose a Runtime](../runtimes/README.md): compare and install `runc`, gVisor, Kata CLH, and Sysbox.
 - [Docker (DinD)](../features/docker.md) and [GPUs](../features/gpu.md): runtime-dependent features.
-- [Device runtime design](../../../../../design/device-runtime.md): the Device model, including the drivers that are still planned.
+- [Device runtime design](../../../../../design/device-runtime.md): the Device model, including planned drivers.

@@ -5,11 +5,7 @@ import Steps from '../../../../.vitepress/components/steps/Steps.vue'
 
 # metadatagen
 
-Every Kubernetes label and annotation that rc owns is declared once, in YAML
-under `apis/metadata/`. `pkg/metadatagen` validates that registry and
-generates Go constants and the
-[Labels and Annotations](../../reference/labels-and-annotations.md) reference
-page from it.
+Every <Kubernetes /> label and annotation owned by rc is declared once in YAML under `apis/metadata/`. `pkg/metadatagen` validates that registry and generates <TechGo /> constants plus the [Labels and Annotations](../../reference/labels-and-annotations.md) reference page.
 
 ```mermaid
 flowchart LR
@@ -23,18 +19,13 @@ flowchart LR
   class code workspace
 ```
 
-## The problem it solves
+## The problem it solves {#the-problem-it-solves}
 
-Label keys spread as string literals drift: a typo creates a second key, and
-nobody can list which keys rc writes. With one registry, every key has one Go
-constant, one description, a stage, and the resources it applies to. The docs
-page is generated from the same data, so it cannot fall behind.
+Raw string label keys drift across packages—a typo silently introduces a second key, and no single inventory lists what rc writes. A single registry binds each key to one <TechGo /> constant, description, maturity stage, and target resource list, and renders the reference page from the same source so docs cannot drift.
 
-## The registry
+## The registry {#the-registry}
 
-There is one YAML file per domain: `configs.yaml`, `devices.yaml`,
-`needy.yaml`, `repositories.yaml`, `storagearchive.yaml`, and
-`workspaces.yaml`. An entry from `apis/metadata/needy.yaml`:
+Each domain owns one YAML file: `configs.yaml`, `devices.yaml`, `needy.yaml`, `repositories.yaml`, `storagearchive.yaml`, and `workspaces.yaml`. Sample entry from `apis/metadata/needy.yaml`:
 
 ```yaml
 group: needy
@@ -53,34 +44,30 @@ labels:
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `name` | yes | The key. Its domain must be `rc.ayaka.io` or a subdomain, such as `workspaces.rc.ayaka.io` |
-| `const` | yes | The exported Go constant name |
-| `resources` | yes | Kubernetes kinds that carry the key |
-| `values` | no | The allowed values, when the set is closed |
-| `internalOnly` | no | The key is for rc only, not for users |
+| `name` | yes | Metadata key; domain must be `rc.ayaka.io` or a subdomain (e.g., `workspaces.rc.ayaka.io`) |
+| `const` | yes | Exported <TechGo /> constant name |
+| `resources` | yes | <Kubernetes /> kinds that carry the key |
+| `values` | no | Allowed values when the domain is closed |
+| `internalOnly` | no | Reserved for rc internals rather than end users |
 | `stage` | yes | `Alpha`, `Beta`, or `Stable` |
-| `deprecated` | no | The key is deprecated |
-| `prefix` | no | The key is a prefix that ends with `-` |
-| `description` | yes | One paragraph for the reference page |
+| `deprecated` | no | Marks the key as deprecated |
+| `prefix` | no | Indicates a key prefix ending in `-` |
+| `description` | yes | One-paragraph explanation rendered on the reference page |
 
-## What it checks
+## What it checks {#what-it-checks}
 
-`metadatagen.LoadDir` reads the files strictly (unknown fields fail) and
-rejects:
+`metadatagen.LoadDir` decodes files strictly (rejecting unknown fields) and fails on:
 
-- A file without a `group`, a duplicate group, or a file with no labels and
-  no annotations.
-- A key outside the domain, or a key that is not a valid Kubernetes qualified
-  name.
-- A duplicate key, or a duplicate `const`.
-- A `const` that is not an exported Go identifier.
-- Empty `resources`, an empty value, or an empty description.
-- A stage other than `Alpha`, `Beta`, or `Stable`.
+- Missing `group`, duplicate groups, or files declaring neither labels nor annotations.
+- Keys outside the configured domain or invalid <Kubernetes /> qualified names.
+- Duplicate keys or duplicate `const` names.
+- Unexported or invalid <TechGo /> identifiers in `const`.
+- Empty `resources`, empty `values` items, or empty descriptions.
+- Any `stage` outside `Alpha`, `Beta`, and `Stable`.
 
-## What it generates
+## What it generates {#what-it-generates}
 
-`apis/kubernetes/metadata/generate.go` calls `metadatagen.Write`, and
-`metadata.go` runs it with `//go:generate go run generate.go`:
+`apis/kubernetes/metadata/generate.go` invokes `metadatagen.Write`, wired via `//go:generate go run generate.go` in `metadata.go`:
 
 ```go
 err := metadatagen.Write(metadatagen.Config{
@@ -93,7 +80,7 @@ err := metadatagen.Write(metadatagen.Config{
 })
 ```
 
-The Go output has one constant per key and a catalog:
+The generated <TechGo /> file emits one constant per key alongside a runtime catalog:
 
 ```go
 const (
@@ -106,22 +93,19 @@ func AllLabels() []Instance
 func AllAnnotations() []Instance
 ```
 
-Code uses the constant instead of the string, as in
-`apis/kubernetes/workspaces/v1alpha1/needy_labels.go`:
+Callers reference the generated constant instead of string literals, as in `apis/kubernetes/workspaces/v1alpha1/needy_labels.go`:
 
 ```go
 NeedyActorLabel = metadata.LabelNeedyActor
 ```
 
-## Add a label or annotation
+## Add a label or annotation {#add-a-label-or-annotation}
 
 <Steps>
 
 <Step title="Add the entry" icon="i-lucide-file-plus-2">
 
-Add the entry to the domain file in `apis/metadata/`. Pick the stage
-honestly, list every resource that will carry the key, and write a
-description a user can act on.
+Add the entry to the matching domain file under `apis/metadata/`. Set an accurate `stage`, list every <Kubernetes /> resource that carries the key, and write an actionable description.
 
 </Step>
 
@@ -139,22 +123,19 @@ go generate ./apis/kubernetes/metadata
 
 :::
 
-Both files are generated. Do not edit `zz_generated.metadata.go` or
-`labels-and-annotations.md` by hand.
+Both outputs are generated—never edit `zz_generated.metadata.go` or `labels-and-annotations.md` by hand.
 
 </Step>
 
 <Step title="Use the constant and test" icon="i-lucide-flask-conical">
 
-Use the new `metadata.Label...` or `metadata.Annotation...` constant in code,
-then run:
+Reference the new `metadata.Label...` or `metadata.Annotation...` constant in code, then verify:
 
 ```sh
 go test ./apis/kubernetes/metadata/ ./pkg/metadatagen/
 ```
 
-`TestGeneratedFilesUpToDate` fails when either generated file differs from
-the registry.
+`TestGeneratedFilesUpToDate` fails if either generated file diverges from the YAML registry.
 
 </Step>
 

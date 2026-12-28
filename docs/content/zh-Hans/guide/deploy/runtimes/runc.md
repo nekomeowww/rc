@@ -20,43 +20,41 @@ const markLabels = { yes: '支持：', no: '不支持：', partial: '有条件�
 
 # runc
 
-本页帮助你在 <Kubernetes /> 的默认容器运行时 `runc` 上运行 <RcWorkspace />。
+作为 <Kubernetes /> 默认的 OCI 容器运行时，`runc` 通过 <TechLinux /> namespace、cgroup 与 seccomp 隔离 <RcWorkspace /> 进程，但与<KubernetesNode>节点</KubernetesNode>上的所有其他 <KubernetesPod /> 共享宿主机内核。
 
 <RuntimeHero logo="runc" kind="容器运行时，共享宿主机内核" :badges="['默认', 'GA（开发）']" runtime="runc" runtime-class-label="RuntimeClass" runtime-class="不设置，或名称不带已知前缀" :items="items" :labels="markLabels" />
 
-`runc` 是 Open Container Initiative 的参考运行时。Workspace 进程通过 <TechLinux /> namespace、cgroup 和 seccomp 与<KubernetesNode>节点</KubernetesNode>隔开，但与节点上的所有其他 <KubernetesPod /> 共享宿主机内核。
-
 ## 何时选择它 {#when-to-choose-it}
 
-- 本地开发，例如 Kind 集群。
-- 单租户集群上的单个可信团队。
-- 无法运行嵌套虚拟化的 GPU <KubernetesNode>节点</KubernetesNode>，并且代码可信。
+- 本地开发集群（如 Kind）。
+- 单个可信团队使用的单租户集群。
+- 无法开启嵌套虚拟化的 GPU <KubernetesNode>节点</KubernetesNode>（且运行代码可信）。
 
-不要用 `runc` 运行你不信任的代码。内核漏洞或同一节点上的特权容器都可能打破隔离。不可信代码请使用 [gVisor](gvisor.md) 或 [Kata Containers](kata.md)。
+不要在 `runc` 上运行不可信代码：内核漏洞或同节点上的特权容器均可突破容器隔离。不可信负载请选用 [gVisor](gvisor.md) 或 [Kata Containers](kata.md)。
 
 ## 前提条件 {#prerequisites}
 
-- 一个满足[支持矩阵](../support-matrix.md)的集群。`runc` 是 `containerd` 和 CRI-O 的默认运行时，无需另外安装。
-- 可选：在<KubernetesNode>节点</KubernetesNode>上安装 <TechLXCFS />，让 <RcWorkspace /> 内的工具显示它自己的资源限制。见 [LXCFS](../features/lxcfs.md)。
+- 满足[支持矩阵](../support-matrix.md)的集群。`runc` 是 <TechContainerd /> 与 CRI-O 的默认运行时，节点侧无需额外安装。
+- 可选：在<KubernetesNode>节点</KubernetesNode>部署 <TechLXCFS />，使 <RcWorkspace /> 内的工具显示自身资源配额（见 [LXCFS](../features/lxcfs.md)）。
 
 ## rc 应用的设置 {#what-rc-applies}
 
-没有 <KubernetesRuntimeClass /> 的 <RcWorkspace /> 使用 `runc` 预设。名称不以 `kata`、`gvisor`、`runsc` 或 `sysbox` 开头的 RuntimeClass 也使用它，即使那个运行时实际运行的是虚拟机。请为这种运行时编写 [RuntimeDefinition](../../../configuration/runtime-definitions.md)。
+未指定 <KubernetesRuntimeClass /> 的 <RcWorkspace />，或 RuntimeClass 小写前缀不属于 `kata`、`gvisor`、`runsc`、`sysbox` 的工作负载（即便底层是虚拟机），都会命中 `runc` 预设。自定义名称的运行时应通过 <RcRuntimeDefinition /> 显式声明能力。
 
-| 能力 | 预设值 | 含义 |
+| 能力 | 预设值 | 生效行为 |
 | --- | --- | --- |
-| <TechDocker /> | `unsafePrivileged` | 宿主机上的特权 `dockerd` sidecar。除非设置 `docker.allowUnsafeDefaultRuntime: true`，否则拒绝。 |
-| GPU | `hostDevice` | 宿主机 GPU 设备节点，来自 device plugin 或 <KubernetesDRA /> `HostDevice` 驱动。 |
-| datad 身份 | `CSI`、`PodCertificate` | 两种 SPIFFE 投递方式都可用。 |
-| CPU 和内存调整 | `inPlace` | rc 原地调整运行中的 <KubernetesPod />。其他所有预设都会替换 Pod。 |
-| home 卷模式 | `Filesystem`、`Block` | `Block` 会在宿主机上增加一个特权 `mount-block` sidecar，只在可信集群中使用。 |
-| <TechLXCFS /> | 支持 | 设置了 `runtime.lxcfsDir` 时，rc 挂载 LXCFS。 |
+| <TechDocker /> | `unsafePrivileged` | 宿主机特权 `dockerd` sidecar；未开启 `docker.allowUnsafeDefaultRuntime: true` 时拒绝 |
+| GPU | `hostDevice` | 通过 device plugin 或 <KubernetesDRA /> `HostDevice` 驱动挂载宿主机 GPU 设备节点 |
+| <RcDatad /> 身份 | `CSI`、`PodCertificate` | 支持两种 SPIFFE 投递模式 |
+| CPU 和内存调整 | `inPlace` | 原地调整运行中的 <KubernetesPod />；其余所有预设均通过替换 Pod 生效 |
+| home 卷模式 | `Filesystem`、`Block` | `Block` 会在宿主机增加特权 `mount-block` sidecar，仅限可信集群 |
+| <TechLXCFS /> | 支持 | 配置 `runtime.lxcfsDir` 后自动挂载 |
 
-来源：[`pkg/k8s/runtimedef/defaults.go`](../../../../../../pkg/k8s/runtimedef/defaults.go)。每个字段的说明见 [RuntimeDefinition 参考](../../../configuration/runtime-definitions.md#capabilities)。
+源码：[`pkg/k8s/runtimedef/defaults.go`](../../../../../../pkg/k8s/runtimedef/defaults.go)；字段定义见 [RuntimeDefinition 能力参考](../../../configuration/runtime-definitions.md#capabilities)。
 
 ## 为 Workspace 选择它 {#select-it-for-a-workspace}
 
-不设置 <KubernetesRuntimeClass /> 即可。在没有 manager 默认值时，未设置 `spec.runtimeClassName` 的 <RcWorkspace /> 运行在 `runc` 上：
+在未配置 manager 默认运行时覆盖的情况下，省略 `spec.runtimeClassName` 即可：
 
 ```yaml
 apiVersion: workspaces.rc.ayaka.io/v1alpha1
@@ -70,17 +68,22 @@ spec:
     size: 20Gi
 ```
 
-使用 `rcctl` 时，不要传 `--runtime-class`：
+使用 <Rcctl /> 时不传 `--runtime-class`：
 
 ```sh
 rcctl -n team-a workspace create dev
 ```
 
-有两个 manager 设置会让 Workspace 离开 `runc`。`defaults.workspace.runtimeClassName`（以及匹配的 `defaults.rules`）为所有 Workspace 指定另一个 RuntimeClass。`docker.runtimeClass` 为所有开启 <TechDocker /> 且未设置 `spec.runtimeClassName` 的 Workspace 指定 RuntimeClass。只用 `runc` 的集群请把两者都留空。<RcWorkspaceWarmPool /> 遵循相同规则，并有自己的 `spec.runtimeClassName`。
+以下两项 manager 配置会将 Workspace 切换至其他运行时：
+
+- **`defaults.workspace.runtimeClassName`（及匹配的 `defaults.rules`）：** 为匹配的 Workspace 指定非 `runc` 的 <KubernetesRuntimeClass />。
+- **`docker.runtimeClass`：** 为开启 <TechDocker /> 且未显式指定 `spec.runtimeClassName` 的 Workspace 指定运行时。
+
+纯 `runc` 集群应将两项留空。<RcWorkspaceWarmPool /> 遵循相同规则，依据自身 `spec.runtimeClassName` 解析。
 
 ## runc 上的 Docker {#docker-on-runc}
 
-`runc` 预设只在开关打开时才允许 <TechDocker />。没有开关时，开启 Docker 的 <RcWorkspace /> 会以 `FeatureGateRefused` 失败：
+`runc` 预设默认关闭 <TechDocker />，启用 Docker 的 <RcWorkspace /> 会以 `FeatureGateRefused` 失败，需显式开启不安全开关：
 
 ```yaml
 managerConfig:
@@ -91,11 +94,11 @@ managerConfig:
 ```
 
 > [!WARNING]
-> 如果集群中的 Workspace 会运行你不信任的代码，不要设置 `docker.allowUnsafeDefaultRuntime: true`。`runc` 上的特权容器可以接管<KubernetesNode>节点</KubernetesNode>及其上的所有 <KubernetesPod />。要安全地运行 Docker，请把 `docker.runtimeClass` 设为 [Kata](kata.md) 的 <KubernetesRuntimeClass />。
+> 切勿在运行不可信代码的集群中开启 `docker.allowUnsafeDefaultRuntime: true`。`runc` 上的特权容器可接管<KubernetesNode>节点</KubernetesNode>及同节点所有 <KubernetesPod />。如需安全运行 Docker，应将 `docker.runtimeClass` 指向 [Kata](kata.md)。
 
-Kind e2e 测试套件测试了这种模式：[`workspace_docker_test.go`](../../../../../../test/e2e/workspace_docker_test.go) 检查 `docker=UnsafePrivileged` Feature，通过 Docker socket 运行容器，并设置内存限制。sidecar 及其设置见 [Docker（DinD）](../features/docker.md)。
+Kind e2e 套件中的 [`workspace_docker_test.go`](../../../../../../test/e2e/workspace_docker_test.go) 覆盖了该模式（校验 `docker=UnsafePrivileged`、通过 Docker socket 运行容器及内存限制）。sidecar 参数见 [Docker（DinD）](../features/docker.md)。
 
-如果希望即使有人打开开关，`runc` 上也拒绝 Docker，可以编写一个对 `runtimeClasses: [""]` 设置 `docker: {disabled: {}}` 的 <RcRuntimeDefinition />。见[示例](../../../configuration/runtime-definitions.md#runc-keep-docker-off-the-host-kernel)。
+若希望即便开启开关也在 `runc` 上禁止 Docker，可创建匹配 `runtimeClasses: [""]` 且设置 `docker: {disabled: {}}` 的 <RcRuntimeDefinition />（见[示例](../../../configuration/runtime-definitions.md#runc-keep-docker-off-the-host-kernel)）。
 
 ## 验证 {#verify}
 
@@ -111,13 +114,13 @@ rcctl -n team-a workspace get dev
 rcctl -n team-a exec dev -- uname -r
 ```
 
-在 `rcctl workspace get` 的输出中，`Runtime resolved` 为 `True`，`Runtime features` 列出每个 Feature 及其模式，例如 `docker=UnsafePrivileged`。开启 <TechLXCFS /> 后，<RcWorkspace /> 内的 `nproc` 和 `free` 显示 Workspace 的限制，而不是<KubernetesNode>节点</KubernetesNode>的。
+在 `rcctl workspace get` 输出中确认 `Runtime resolved` 为 `True`，并核对 `Runtime features`（如 `docker=UnsafePrivileged`）。启用 <TechLXCFS /> 后，<RcWorkspace /> 内的 `nproc` 与 `free` 将反映 Workspace 配额而非<KubernetesNode>节点</KubernetesNode>总量。
 
 ## 限制 {#limitations}
 
-- 对不可信代码而言不是安全边界。见[隔离](../../operate/security/isolation.md#runc)。
-- Docker 和 `Block` 卷都会在宿主机上增加一个特权 sidecar。
-- 没有参考性能基线。[性能](../../operate/performance.md)页的基线只覆盖 <TechGvisor /> 和 <TechKata>Kata</TechKata>。
+- 对不可信代码不构成安全隔离边界（见[隔离](../../operate/security/isolation.md#runc)）。
+- 启用 <TechDocker /> 或 `Block` 卷都会在宿主机侧增加特权 sidecar。
+- 无参考性能基线（[性能](../../operate/performance.md)仅覆盖 <TechGvisor /> 与 <TechKata>Kata</TechKata>）。
 
 ## 另请参阅 {#see-also}
 

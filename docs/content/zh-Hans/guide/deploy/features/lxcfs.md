@@ -1,57 +1,53 @@
 # LXCFS
 
-本页帮助你启用 <TechLXCFS />，让 <TechLinux /> `runc` <RcWorkspace /> 中的工具显示该 Workspace 自己的内存、CPU、运行时长和负载，而不是<KubernetesNode>节点</KubernetesNode>的。
-
-没有 LXCFS 时，Linux Workspace 会从 `/proc` 和 `/sys` 读取节点的值。于是 `free`、`top`、`nproc` 和 `uptime` 显示的是整个节点的内存、CPU、运行时长和负载。[LXCFS](https://github.com/lxc/lxcfs) 是一个 FUSE 文件系统，它提供这些文件的容器感知副本。
-
-LXCFS 是一项节点功能。集群运维人员在 `runc` 节点上安装它，并一次性设置 `runtime.lxcfsDir`。之后这些节点上的每个 Linux Workspace 都会用上它，无需修改 Workspace。
+启用 <TechLXCFS /> 后，<TechLinux /> <TechRunc /> <RcWorkspace /> 会挂载容器感知的 `/proc` 与 `/sys` 视图，使 `free`、`top`、`nproc` 与 `uptime` 显示 Workspace 自身配额而非宿主机<KubernetesNode>节点</KubernetesNode>信息。[LXCFS](https://github.com/lxc/lxcfs) 是节点级 FUSE 文件系统；运维在 `runc` 节点安装并在 manager 中设置一次 `runtime.lxcfsDir`，该批节点上的 Linux Workspace 即自动生效，无需修改单个 Workspace。
 
 > [!NOTE]
-> LXCFS 是可选的，并且只用于 `runc`。<TechKata>Kata</TechKata> CLH microVM 和 <TechGvisor /> 沙箱本身已经隔离了 `/proc` 和 `/sys`。在只有 Kata 或 gVisor 的集群上，不要设置 `runtime.lxcfsDir`：宿主机上缺少 `/var/lib/lxcfs` 会导致 `FailedMount`。在混合集群上，见[混合 `runc`、Kata 和 gVisor 的集群](#mixed-runc-kata-and-gvisor-clusters)。
+> LXCFS 为可选特性，仅面向 `runc`。<TechKata>Kata</TechKata> CLH microVM 与 <TechGvisor /> 沙箱本身已隔离 `/proc` 和 `/sys`。纯 Kata 或纯 gVisor 集群切勿设置 `runtime.lxcfsDir`，宿主机缺失 `/var/lib/lxcfs` 会触发 `FailedMount`。混合集群见[混合 `runc`、Kata 和 gVisor 的集群](#mixed-runc-kata-and-gvisor-clusters)。
 
-启用 LXCFS 后，每个 Linux Workspace 看到的是：
+启用后各 Linux Workspace 挂载的视图：
 
-| 值 | 文件 |
+| 指标 | 文件 |
 | --- | --- |
-| 自己的内存上限 | `/proc/meminfo`、`/proc/swaps` |
-| 根据 CFS 配额计算出的 CPU 数 | `/proc/cpuinfo`、`/proc/stat`、`/sys/devices/system/cpu/online` |
-| 自己的运行时长 | `/proc/uptime` |
-| 自己的平均负载 | `/proc/loadavg` |
-| 自己的 I/O 计数 | `/proc/diskstats` |
+| 自身内存上限 | `/proc/meminfo`、`/proc/swaps` |
+| 按 CFS 配额计算的 CPU 数 | `/proc/cpuinfo`、`/proc/stat`、`/sys/devices/system/cpu/online` |
+| 自身运行时长 | `/proc/uptime` |
+| 自身平均负载 | `/proc/loadavg` |
+| 自身 I/O 计数 | `/proc/diskstats` |
 
 ## 前提条件 {#prerequisites}
 
-`rc` 不会安装或启动 LXCFS。你需要在每个运行 <TechLinux /> `runc` <RcWorkspacePod /> 的<KubernetesNode>节点</KubernetesNode>上自行运行它，然后在这些节点上逐一运行下面的检查。命令假定目录为 `/var/lib/lxcfs`，请换成你的目录。
+`rc` 不负责安装或拉起 LXCFS。请在每个运行 <TechLinux /> `runc` <RcWorkspacePod /> 的<KubernetesNode>节点</KubernetesNode>上自行部署，并逐节点验证（若目录非 `/var/lib/lxcfs` 请替换路径）：
 
 <Prerequisites check="findmnt /var/lib/lxcfs
 ps -o args= -C lxcfs
 ls /var/lib/lxcfs/proc /var/lib/lxcfs/sys/devices/system/cpu/online">
-<Prerequisite title="每个 runc 节点都在同一目录挂载了 LXCFS" command="findmnt /var/lib/lxcfs">
+<Prerequisite title="每个 runc 节点在同一目录挂载 LXCFS" command="findmnt /var/lib/lxcfs">
 
-在节点上运行。文件系统类型为 `fuse.lxcfs`。`rc` 读取 `<dir>/proc/<file>` 和 `<dir>/sys/devices/system/cpu/online`。
-
-</Prerequisite>
-<Prerequisite title="LXCFS 带 --enable-cfs 和 --enable-loadavg 运行" command="ps -o args= -C lxcfs">
-
-在节点上运行。没有 `--enable-cfs` 时，CPU 数就是节点的 CPU 数。没有 `--enable-loadavg` 时，`/proc/loadavg` 显示的是节点负载。
+在节点执行，确认文件系统类型为 `fuse.lxcfs`。`rc` 读取 `<dir>/proc/<file>` 与 `<dir>/sys/devices/system/cpu/online`。
 
 </Prerequisite>
-<Prerequisite title="LXCFS 提供了 rc 挂载的文件" command="ls /var/lib/lxcfs/proc /var/lib/lxcfs/sys/devices/system/cpu/online">
+<Prerequisite title="LXCFS 启用了 --enable-cfs 与 --enable-loadavg" command="ps -o args= -C lxcfs">
 
-在节点上运行。`proc` 目录中应有 `meminfo`、`cpuinfo`、`stat`、`uptime`、`loadavg`、`diskstats` 和 `swaps`。
+在节点执行。缺少 `--enable-cfs` 时 CPU 数仍反映宿主机；缺少 `--enable-loadavg` 时 `/proc/loadavg` 仍反映节点负载。
+
+</Prerequisite>
+<Prerequisite title="LXCFS 暴露了 rc 挂载所需的全部文件" command="ls /var/lib/lxcfs/proc /var/lib/lxcfs/sys/devices/system/cpu/online">
+
+在节点执行，确认 `proc` 目录包含 `meminfo`、`cpuinfo`、`stat`、`uptime`、`loadavg`、`diskstats` 与 `swaps`。
 
 </Prerequisite>
 </Prerequisites>
 
-Linux 运行时 <KubernetesPod /> 已经为 <RcWorktree /> 热挂载使用了 `hostPath` 卷，所以 LXCFS 不会带来新的 Pod Security 要求。
+Linux 运行时 <KubernetesPod /> 已为 <RcWorktree /> 热挂载使用 `hostPath` 卷，因此启用 LXCFS 不会引入新的 Pod Security 要求。
 
 > [!WARNING]
-> - **宿主机缺少文件会导致 `FailedMount`。** `rc` 以 `File` 类型的 `hostPath` 挂载每个文件。如果某个节点没有提供某个文件，kubelet 不会启动该 Pod，并报告一个 `FailedMount` 事件。Pod 不会带着空文件启动。
-> - **LXCFS 重启会破坏正在使用的挂载。** 当某个节点上的 LXCFS 重启时，该节点上运行中容器的挂载会失效。挂起并重新启动受影响的 Workspace，以获得新的挂载。
+> - **宿主机缺失文件会触发 `FailedMount`。** `rc` 以 `File` 类型 `hostPath` 逐个挂载文件；若节点未提供任一文件，kubelet 会拒绝启动 Pod 并上报 `FailedMount`，不会以空文件降级启动。
+> - **重启 LXCFS 会令运行中的挂载失效。** 节点上的 LXCFS 进程重启后，该节点运行中容器的挂载将断开；挂起并重启受影响的 Workspace 即可恢复。
 
 ## 启用 LXCFS {#turn-on-lxcfs}
 
-使用 <TechHelm /> 时，把 `managerConfig.config.runtime.lxcfsDir` 设置为 `runc` <KubernetesNode>节点</KubernetesNode>上的 LXCFS 目录。默认值为空，即关闭 LXCFS。
+在 <TechHelm /> 中设置 `managerConfig.config.runtime.lxcfsDir`（默认留空，即禁用）：
 
 ```yaml
 managerConfig:
@@ -62,7 +58,7 @@ managerConfig:
 
 ### 混合 `runc`、Kata 和 gVisor 的集群 {#mixed-runc-kata-and-gvisor-clusters}
 
-用 `rollouts.lxcfsDir` 为 microVM 和沙箱运行时清空 `lxcfsDir`：
+通过 `rollouts.lxcfsDir` 为 microVM 与沙箱运行时清空 `lxcfsDir`：
 
 ```diff
  managerConfig:
@@ -80,7 +76,7 @@ managerConfig:
 <details>
 <summary>Kustomize 或 manager 参数（<code>RC_LXCFS_DIR</code> / <code>--lxcfs-dir</code>）</summary>
 
-把 <RcManager>manager</RcManager> 参数 `--lxcfs-dir` 设置为 LXCFS 目录。使用 Kustomize 清单时，在 manager 容器上设置环境变量 `RC_LXCFS_DIR`：
+将 <RcManager>manager</RcManager> 参数 `--lxcfs-dir` 设为 LXCFS 目录。使用 Kustomize 清单时，在 manager 容器配置 `RC_LXCFS_DIR` 环境变量：
 
 ```yaml
 env:
@@ -88,30 +84,28 @@ env:
     value: /var/lib/lxcfs
 ```
 
-空值表示关闭 LXCFS。这是默认值。
+留空表示关闭 LXCFS（默认）。
 
 </details>
 
-### 会改变什么 {#what-changes}
+### 影响范围 {#what-changes}
 
-- 该设置只影响 <TechLinux /> <RcWorkspace /> 的运行时 <KubernetesPod />。<TechWindows /> 和 Darwin Workspace、`WorkspaceEnvironment` 编辑器 Pod 以及辅助 Pod 都不会获得这些挂载。
-- `lxcfs-` 前缀保留给卷名使用。如果 <RcWorkspaceMount>Workspace 的挂载</RcWorkspaceMount>名以 `lxcfs-` 开头，Ready 的原因为 `ReservedMountName`。
+- **生效对象：** 仅作用于 <TechLinux /> <RcWorkspace /> 运行时 <KubernetesPod />。<TechWindows /> 与 Darwin Workspace、`WorkspaceEnvironment` 编辑器 Pod 以及辅助 Pod 不受影响。
+- **保留卷名前缀：** `lxcfs-` 为保留前缀；若 <RcWorkspaceMount>Workspace 挂载</RcWorkspaceMount>名以 `lxcfs-` 开头，Ready 条件会报告 `ReservedMountName`。
 
-## 已有的 Workspace {#existing-workspaces}
+## 已有 Workspace 的变更行为 {#existing-workspaces}
 
-LXCFS 目录是 <TechLinux /> <RcWorkspace /> 运行时拓扑哈希的一部分。该设置为空时，哈希不变，所以已有 <KubernetesPod /> 保持原样。
-
-当你设置、修改或清空它时，每个运行中的 Linux Workspace 都遵循常规的拓扑规则：
+LXCFS 目录参与 <TechLinux /> <RcWorkspace /> 运行时拓扑哈希计算。配置为空时哈希不变，现有 <KubernetesPod /> 保持原状；设置、修改或清空该目录时，运行中的 Linux Workspace 按常规拓扑变更规则滚动：
 
 | Workspace 状态 | `rc` 的处理 |
 | --- | --- |
-| 没有活跃的执行 | 删除运行时 Pod，并用新的挂载创建一个新 Pod。Ready 的原因为 `Replacing`。 |
-| 有活跃的执行 | 保留 Pod，Workspace 保持 Ready。`Outdated` 为 `True`，原因为 `PlanChangePending`。执行结束后，`rc` 替换 Pod。 |
-| 已挂起 | 再次启动时获得这些挂载。 |
+| 无活跃执行 | 删除旧运行时 Pod 并以新挂载重建，Ready 原因为 `Replacing`。 |
+| 有活跃执行 | 保留当前 Pod 且保持 Ready，`Outdated` 置为 `True`（原因 `PlanChangePending`），待执行结束后自动替换。 |
+| 已挂起 | 下次启动时应用新挂载。 |
 
-替换过程中，home 卷和 Workspace 状态保持不变。
+替换过程中 home 卷与 Workspace 状态保持不变。
 
-## 后续步骤 {#next-steps}
+## 下一步 {#next-steps}
 
-- [选择运行时](../runtimes/README.md#set-lxcfs-for-each-runtime)：为每种运行时设置 LXCFS。
-- [存储与 S3 归档](../../operate/storage-archive.md)：选择 PVC 模式和归档方式。
+- [选择运行时](../runtimes/README.md#set-lxcfs-for-each-runtime)：按运行时配置 LXCFS。
+- [存储与 S3 归档](../../operate/storage-archive.md)：选择 PVC 模式与归档策略。

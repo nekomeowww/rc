@@ -1,106 +1,109 @@
 # 配置
 
-本节说明 rc 如何配置：你要部署哪些部分、每项设置位于哪里，以及多个层级设置同一个值时以哪个为准。完整的字段列表见[参考](../reference/README.md)。
+rc 将配置分为四个层级，从安装清单收敛到单对象 spec。完整字段见[参考](../reference/README.md)。
 
-## 从这里开始 {#start-here}
+## 四个层级 {#the-four-layers}
+
+1. **安装时取值** — <KubernetesDeployment />、<KubernetesService />、RBAC 与 <RcManager>manager</RcManager> 参数（<TechHelm /> / Kustomize）。
+2. **集群默认值** — <RcRunnerImage>runner 镜像</RcRunnerImage>、<TechDocker>Docker-in-Docker</TechDocker>、<RcStorageArchive>归档</RcStorageArchive>、GPU 模式与 <RcDatad /> 身份（`rc-manager-config` <KubernetesConfigMap />）。
+3. **集群策略** — <RcRuntimeDefinition />（<KubernetesRuntimeClass /> <RcCapability>能力</RcCapability>与调度规则）与 <RcDeviceDefinition />（设备型号）。
+4. **单对象 spec** — <RcWorkspace />、<RcWorkspaceEnvironment />、<RcWorkspaceWarmPool />、<RcDevice /> 与 <RcRepository /> 声明。
+
+| 层级 | 位置 | 维护者 | 生效时机 | 指南 | 参考 |
+| --- | --- | --- | --- | --- | --- |
+| <TechHelm /> values | `charts/rc/values.yaml` 及自定义文件 | 平台运维 | `helm upgrade` 时 | [Helm Chart](helm.md) | [Helm values](../reference/helm-values.md) |
+| <RcManager>Manager</RcManager> 参数 | manager <KubernetesDeployment /> 的 `args` | 平台运维 | manager 重启时 | [Manager 优先级](#which-value-wins-in-the-manager) | [rc-manager](../reference/cli/rc-manager.md) |
+| `rc-manager-config` | manager <KubernetesNamespace>命名空间</KubernetesNamespace> <KubernetesConfigMap />（`config.yaml`） | 平台运维 | 保存即热加载（`needy` 除外） | [rc-manager-config](manager-config.md) | [字段](../reference/manager-config.md) |
+| <RcRuntimeDefinition />、<RcDeviceDefinition /> | 集群作用域<KubernetesCRD>自定义资源</KubernetesCRD> | 平台运维 | 工作负载下次调谐时 | [RuntimeDefinition](runtime-definitions.md) | [RuntimeDefinition](../reference/crds/configs/runtime-definition.md)、[DeviceDefinition](../reference/crds/devices/device-definition.md) |
+| <RcWorkspace /> 及其他 spec | 命名空间作用域<KubernetesCRD>自定义资源</KubernetesCRD> | 用户、Agent、<Rcctl /> | 对象下次调谐时 | [概念](../guide/get-started/concepts.md) | [自定义资源](../reference/crds/README.md) |
+
+- **<TechHelm />：** `managerConfig.config` 渲染 `rc-manager-config`，`runtimeDefinitions` 渲染 <RcRuntimeDefinition />，将第 1–3 层收拢在一份 values 文件中。
+- **在线修改：** 运行时各 <Kubernetes /> 对象相互独立，直接编辑 <KubernetesConfigMap /> 或 <RcRuntimeDefinition /> 会立即生效，直到下次 `helm upgrade` 覆盖。
+
+## Manager 中的优先级 {#which-value-wins-in-the-manager}
+
+rc 的 <RcManager>manager</RcManager> 按从低到高合并四个来源，生成不可变、已校验的配置快照：
+
+1. 内置默认值
+2. `rc-manager-config`（`config.yaml`）
+3. 受支持的 `RC_ARCHIVE_*` 环境变量
+4. 显式设置的命令行参数
+
+- **默认参数不覆盖：** 未显式设置的 CLI 参数让位于 `rc-manager-config`。多数配置项有对应参数（如 `--runner-image` → `runtime.runnerImage`）或环境变量，见[字段参考](../reference/manager-config.md)。
+- **<TechHelm />：** 仅传少量参数（[Manager](helm.md#the-manager)），其余由 <KubernetesConfigMap /> 管理。
+- **Kustomize：** 会传入额外参数覆盖 <KubernetesConfigMap />；合并规则与覆盖清单见 [rc-manager-config](manager-config.md#which-value-wins)。
+
+## 单个 Workspace 的优先级 {#which-value-wins-for-one-workspace}
+
+调谐时，控制器合并 <RcManager>manager</RcManager> 快照、集群策略与对象 spec（优先级从低到高）：
+
+| 配置项 | 优先级（从低到高） |
+| --- | --- |
+| <TechLinux /> <RcWorkspace /> / <RcWorkspaceWarmPool /> <RcRunnerImage>runner 镜像</RcRunnerImage> | `runtime.runnerImage` → `defaults.workspace.image` → 按序匹配的 `defaults.rules` → `rollouts.runnerImage.default` → 首条匹配的 `rollouts.runnerImage` 规则 → `Workspace.spec.image` |
+| <RcRepository /> / <RcWorktree /> <RcRunnerImage>runner 镜像</RcRunnerImage> | manager 启动时的 `runtime.runnerImage`（修改需重启 manager） |
+| <KubernetesRuntimeClass /> | `defaults.workspace.runtimeClassName`（及匹配规则）→ 启用 <TechDocker /> 时的 `docker.runtimeClass` → `Workspace.spec.runtimeClassName` |
+| Home 卷模式 | `Filesystem` → `defaults.workspace.storage.volumeMode` 及匹配规则 → `rollouts.homeVolumeMode` → `Workspace.spec.storage.volumeMode` |
+| <RcWorkspace /> <KubernetesServiceAccount /> token 自动挂载 | 运行时默认值（<TechLinux /> / <TechWindows /> 为 `true`，Darwin / Hyper-V 虚拟机为 `false`）→ `defaults.workspace.automountServiceAccountToken` 及匹配规则（仅 <TechLinux /> 与原生 <TechWindows />）→ `Workspace.spec.automountServiceAccountToken` |
+| <RcWorkspaceEnvironment /> 存储 | `defaults.env` → 含 `env` 叠加的匹配规则 → WorkspaceEnvironment 显式存储字段 |
+| <RcCapability>运行时能力（Capabilities）</RcCapability> | <KubernetesRuntimeClass /> 内置预设 → 生效的单个 <RcRuntimeDefinition /> |
+| <KubernetesPod /> 调度放置（`nodeSelector`、`affinity`、`tolerations`、`hostUsers`） | 生效的 <RcRuntimeDefinition /> 与工作负载设置合并（冲突则解析失败） |
+| <RcDevice /> 存储 | 内置 `10Gi` → <RcDeviceDefinition /> `spec.defaults` → <RcDevice /> 或 <RcDeviceWarmPool /> 请求值 |
+
+解析边界条件：
+
+- **`defaults.rules` 先于默认值求值：** 规则看到应用默认值前的 <KubernetesRuntimeClass />；rollouts 与 <RcRuntimeDefinition /> 看到应用后的 RuntimeClass。
+- **WarmPool 按自身元数据匹配：** 仅匹配 <RcWorkspaceWarmPool /> 自身元数据，不受后续认领其 <KubernetesPod /> 的 <RcWorkspace /> 影响。
+- **<TechWindows /> / Darwin 跳过 <TechLinux /> 默认值：** 读取 `runtime.windowsRunnerImage` / `runtime.darwinRunnerImage`，并跳过 Linux 调度放置默认值。
+- **已有存储限制卷模式：** 既有 <KubernetesPVC /> 或克隆源会限定 Home 卷模式，冲突请求会导致规划失败。
+- **<RcRuntimeDefinition /> 不叠加：** 每个工作负载仅生效一个（[RuntimeDefinition](runtime-definitions.md)）。
+
+源码：[`resolved_test.go`](../../../../internal/managerconfig/resolved_test.go)、[`defaults_test.go`](../../../../internal/managerconfig/defaults_test.go)、[`device.go`](../../../../internal/managerconfig/device.go)、[`runtime_definition_test.go`](../../../../internal/controllers/workspaces/workspace/runtime_definition_test.go)、[`cmd/rc-manager/main.go`](../../../../cmd/rc-manager/main.go)。
+
+## 热加载与变更生效范围 {#what-happens-when-you-change-a-value}
+
+- **`rc-manager-config`：** 保存即在 <RcManager>manager</RcManager> 内热加载，无需重启，`needy` 除外（[各字段生效时机](manager-config.md#when-a-change-takes-effect)）。
+- **<RcRuntimeDefinition />：** 运行时计划变更的 <RcWorkspace /> 转为 `Outdated`（原因 `RuntimeDefinitionAdvanced`），由 `spec.updatePolicy` 决定空闲替换 <KubernetesPod />（`ReplaceWhenIdle`）或保持原状（`Pin`）。
+- **<RcWorkspace /> spec：** 由 Workspace 控制器调谐——部分字段原地调整大小，其余在无活动进程时替换 <KubernetesPod />。
+
+设计参考：[Workspace 运行时设计](../../../design/workspace-runtime.md)。
+
+## 本节内容 {#start-here}
 
 <Cards>
 
 <Card icon="i-lucide-boxes" title="组件" link="components.md">
 
-了解什么运行在哪里、谁与谁通信，以及每个部分由哪些设置配置。
+各组件运行位置、通信路径及对应配置。
 
 </Card>
 
 <Card icon="i-lucide-ship-wheel" title="Helm Chart" link="helm.md">
 
-使用 Helm chart 安装、配置和升级 rc。
+用官方 Helm chart 安装、配置与升级 rc。
 
 </Card>
 
 <Card icon="i-lucide-sliders-horizontal" title="rc-manager-config" link="manager-config.md">
 
-设置 manager 的集群级默认值，并在不重启的情况下修改它们。
+集群级默认值与免重启热更新。
 
 </Card>
 
 <Card icon="i-lucide-cpu" title="RuntimeDefinition" link="runtime-definitions.md">
 
-描述每个 RuntimeClass 能做什么，以及它的 Pod 运行在哪里。
+为 RuntimeClass 声明能力与 Pod 调度规则。
 
 </Card>
 
 <Card icon="i-lucide-split" title="渐进式发布" link="rollouts.md">
 
-先把一个新值交给一组 Workspace，再扩大范围或撤销。
+先向部分 Workspace 灰度新默认值，再扩量或回滚。
 
 </Card>
 
 </Cards>
 
-## 四个层级 {#the-four-layers}
-
-rc 的配置分为四层。每一层是一种不同的对象，通常由不同的人负责，变化的频率也不同：
-
-1. **安装时取值。** <TechHelm>Helm chart</TechHelm> 的 values（或 Kustomize 清单）决定存在哪些 <KubernetesDeployment />、<KubernetesService />、RBAC 对象和 manager 命令行标志。
-2. **集群默认值。** `rc-manager-config` <KubernetesConfigMap /> 保存 <RcManager>manager</RcManager> 的集群级默认值，例如 <RcRunnerImage>runner 镜像</RcRunnerImage>、<TechDocker>Docker-in-Docker</TechDocker>、归档、GPU 模式和 <RcDatad /> 身份。
-3. **集群策略对象。** 集群作用域的<KubernetesCRD>自定义资源</KubernetesCRD>描述某种运行时或设备型号能做什么，以及它的 <KubernetesPod /> 如何放置。<RcRuntimeDefinition /> 为 <KubernetesRuntimeClass /> 做这件事，<RcDeviceDefinition /> 为设备型号做这件事。
-4. **单个对象的 spec。** <RcWorkspace />、<RcWorkspaceEnvironment />、<RcWorkspaceWarmPool />、<RcDevice /> 或 <RcRepository /> 的 spec 说明这一个对象需要什么。
-
-| 层级 | 位置 | 通常由谁修改 | 修改何时生效 | 操作指南 | 参考 |
-| --- | --- | --- | --- | --- | --- |
-| Helm values | `charts/rc/values.yaml` 和你的 values 文件 | 平台运维人员 | `helm upgrade` 时 | [Helm Chart](helm.md) | [Helm values](../reference/helm-values.md) |
-| Manager 标志 | manager Deployment 的 `args` | 平台运维人员 | manager 重启时 | [以哪个值为准](#which-value-wins-in-the-manager) | [rc-manager](../reference/cli/rc-manager.md) |
-| `rc-manager-config` | manager 命名空间中的 ConfigMap，键为 `config.yaml` | 平台运维人员 | 保存时（热加载），`needy` 除外 | [rc-manager-config](manager-config.md) | [字段](../reference/manager-config.md) |
-| RuntimeDefinition、DeviceDefinition | 集群作用域的自定义资源 | 平台运维人员 | 每个工作负载下一次调谐时 | [RuntimeDefinition](runtime-definitions.md) | [RuntimeDefinition](../reference/crds/configs/runtime-definition.md)、[DeviceDefinition](../reference/crds/devices/device-definition.md) |
-| Workspace 及其他 spec | 命名空间作用域的自定义资源 | 用户、Agent、`rcctl` | 该对象下一次调谐时 | [概念](../guide/get-started/concepts.md) | [自定义资源](../reference/crds/README.md) |
-
-Helm chart 根据 `managerConfig.config` 渲染 ConfigMap，根据 `runtimeDefinitions` 渲染 RuntimeDefinition。所以使用 Helm 时，第 1 到第 3 层可以来自同一个 values 文件。但在运行时它们仍是独立的：你可以直接编辑 ConfigMap 或某个 RuntimeDefinition，manager 读取的是线上的对象。下一次 `helm upgrade` 会把 values 文件中的内容写回去。
-
-## Manager 中以哪个值为准 {#which-value-wins-in-the-manager}
-
-manager 按从低到高的优先级，把内置默认值、`rc-manager-config` 文档、受支持的 `RC_ARCHIVE_*` 环境变量和已设置的命令行标志合并为一份经过校验、不可变的快照。保持默认值的标志不会覆盖 <KubernetesConfigMap />。[rc-manager-config](manager-config.md#which-value-wins) 说明了这个顺序，并列出 Kustomize 清单中优先于文档的标志。
-
-Helm chart 只传入少数几个标志，[Manager](helm.md#the-manager) 列出了它们。大多数 `rc-manager-config` 字段都有对应的标志，例如 `runtime.runnerImage` 对应 `--runner-image`。[字段参考](../reference/manager-config.md)列出了每个字段对应的标志或环境变量。
-
-## 单个 Workspace 以哪个值为准 {#which-value-wins-for-one-workspace}
-
-manager 快照还不是最终结果。对每个 <RcWorkspace />，控制器会把快照与集群策略和 Workspace spec 组合起来。每一行都按从低到高的优先级阅读：
-
-| 值 | 顺序（从低到高） |
-| --- | --- |
-| <TechLinux /> Workspace 和 <RcWorkspaceWarmPool /> 的 <RcRunnerImage>runner 镜像</RcRunnerImage> | `runtime.runnerImage` → `defaults.workspace.image` → 按顺序匹配的 `defaults.rules` → `rollouts.runnerImage.default` → 第一条匹配的 `rollouts.runnerImage` 规则 → `Workspace.spec.image` |
-| <RcRepository /> 和 <RcWorktree /> 的 runner 镜像 | manager 启动时的 `runtime.runnerImage`。要使修改生效，请重启 manager。 |
-| <KubernetesRuntimeClass /> | `defaults.workspace.runtimeClassName`（及匹配的规则）→ 启用 <TechDocker /> 时的 `docker.runtimeClass` → `Workspace.spec.runtimeClassName` |
-| home 卷模式 | `Filesystem` → `defaults.workspace.storage.volumeMode` 及匹配的规则 → `rollouts.homeVolumeMode` → `Workspace.spec.storage.volumeMode` |
-| Workspace <KubernetesServiceAccount /> token 自动挂载 | 运行时默认值（Linux 和 Windows 为 `true`，Darwin 和 Hyper-V 虚拟机为 `false`）→ `defaults.workspace.automountServiceAccountToken` 及匹配的规则（仅 Linux 和原生 Windows）→ `Workspace.spec.automountServiceAccountToken` |
-| <RcWorkspaceEnvironment /> 存储 | `defaults.env` → 带 `env` 叠加的匹配规则 → WorkspaceEnvironment 上显式的存储字段 |
-| <RcCapability>能力</RcCapability> | RuntimeClass 的内置预设 → 生效的那一个 <RcRuntimeDefinition /> |
-| <KubernetesPod /> 放置（`nodeSelector`、`affinity`、`tolerations`、`hostUsers`） | 生效的 RuntimeDefinition 与工作负载自身的设置合并。冲突会导致解析失败。 |
-| <RcDevice /> 存储 | 内置 `10Gi` → <RcDeviceDefinition /> `spec.defaults` → Device 或 <RcDeviceWarmPool /> 的请求 |
-
-说明：
-
-- `defaults.rules` 看到的是应用默认值之前 Workspace 已有的 RuntimeClass。渐进式发布和 RuntimeDefinition 看到的是应用默认值之后的 RuntimeClass。
-- 每个 WorkspaceWarmPool 用它自己的元数据进行匹配，而不是用之后认领其 Pod 的 Workspace 的元数据。
-- Windows 和 Darwin Workspace 使用各自平台的镜像设置（`runtime.windowsRunnerImage`、`runtime.darwinRunnerImage`），并跳过 Linux 的放置默认值。
-- 已有的 <KubernetesPVC /> 或克隆源可能会限制 home 卷模式。与之冲突的显式请求会导致规划失败。
-- RuntimeDefinition 不会叠加。恰好有一个生效。见 [RuntimeDefinition](runtime-definitions.md)。
-
-来源：[`resolved_test.go`](../../../../internal/managerconfig/resolved_test.go)、[`defaults_test.go`](../../../../internal/managerconfig/defaults_test.go)、[`device.go`](../../../../internal/managerconfig/device.go)、[`runtime_definition_test.go`](../../../../internal/controllers/workspaces/workspace/runtime_definition_test.go) 和 [`cmd/rc-manager/main.go`](../../../../cmd/rc-manager/main.go)。
-
-## 修改一个值会发生什么 {#what-happens-when-you-change-a-value}
-
-编辑 <KubernetesConfigMap /> 无需重启即可重新加载，`needy` 除外。[修改何时生效](manager-config.md#when-a-change-takes-effect)列出了每种编辑对运行中 <RcWorkspace /> 的影响。其他层级：
-
-| 修改 | 对运行中 Workspace 的影响 |
-| --- | --- |
-| 编辑 <RcRuntimeDefinition /> | 运行时计划发生变化的 Workspace 变为 `Outdated`，原因为 `RuntimeDefinitionAdvanced`。`spec.updatePolicy` 决定 <KubernetesPod /> 是在空闲时被替换（`ReplaceWhenIdle`）还是保持不变（`Pin`）。 |
-| 编辑 Workspace spec | Workspace 控制器调谐它。有些修改会原地调整大小，另一些会在没有活动进程时替换运行时 Pod。 |
-
-来源：[Workspace 运行时设计](../../../design/workspace-runtime.md)。
-
 ## 下一步 {#next-steps}
 
-- [安装](../guide/deploy/installation.md)：逐步安装 rc。
-- [Doctor](../guide/operate/doctor.md)：在升级前检查配置。
+- [安装](../guide/deploy/installation.md)：按步骤部署 rc。
+- [Doctor](../guide/operate/doctor.md)：升级前校验集群配置。

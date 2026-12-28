@@ -1,7 +1,7 @@
 # The section tabs of the docs, in order. Pages at the locale root are not in the sidebar.
 order:
   - guide
-  - use-cases
   - configuration
   - reference
   - developer
+  - use-cases

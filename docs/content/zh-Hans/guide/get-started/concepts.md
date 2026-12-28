@@ -4,13 +4,13 @@ import type { ConceptGroup, ConceptMapLabels } from '../../../../.vitepress/comp
 import ConceptMap from '../../../../.vitepress/components/concepts/ConceptMap.vue'
 
 const labels: ConceptMapLabels = {
-  total: '个术语，分为 {groups} 组',
+  total: '个概念，分为 {groups} 层',
   count: '{count} 个术语',
   onPage: '本页说明',
   reference: '参考',
   proposed: '提议中',
   close: '关闭',
-  hint: '把指针悬停在术语上、用键盘聚焦或轻点它，即可查看它如何工作。',
+  hint: '悬停、聚焦或点击任意术语即可查看说明。',
 }
 
 const groups: ConceptGroup[] = [
@@ -23,15 +23,15 @@ const groups: ConceptGroup[] = [
       {
         name: 'Repository',
         icon: 'i-lucide-database',
-        summary: 'Git 远端的一个有名称的镜像，存放在父 PVC 上，跟踪一个 Git ref。你不直接在其中工作，而是从它创建 Worktree。',
+        summary: '父 PVC 上跟踪单个 ref 的持久化 Git 镜像；用于派生 Worktree，不直接编辑。',
         anchor: '#repository',
         reference: '../../reference/crds/repositories/repository.md',
         guides: [{ text: '镜像并同步', link: '../cli/repo.md' }],
       },
       {
-        name: 'Repository 同步',
+        name: 'RepositorySync',
         icon: 'i-lucide-refresh-cw',
-        summary: '一次性请求，让父 PVC 重新与远端及所跟踪的 ref 保持一致。它会覆盖父 PVC 中的本地修改，但从不触碰已有的 Worktree。',
+        summary: '一次性同步请求，让父 PVC 与远端对齐，不影响已有 Worktree。',
         anchor: '#repository',
         reference: '../../reference/crds/repositories/repository-sync.md',
         guides: [{ text: '镜像并同步', link: '../cli/repo.md' }],
@@ -39,7 +39,7 @@ const groups: ConceptGroup[] = [
       {
         name: 'Worktree',
         icon: 'i-lucide-git-branch',
-        summary: '通过 CSI 卷克隆从父 PVC 克隆出的独立子 PVC，拥有自己完整的 Git 仓库。所有权决定它是否随 Workspace 一起删除。',
+        summary: '经 CSI 从 Repository 克隆的独立子 PVC，含完整 Git 状态；所有权决定是否级联删除。',
         anchor: '#worktree',
         reference: '../../reference/crds/repositories/worktree.md',
         guides: [{ text: '创建 Worktree', link: '../cli/worktree.md' }],
@@ -47,33 +47,9 @@ const groups: ConceptGroup[] = [
       {
         name: 'Workspace 挂载',
         icon: 'i-lucide-folder-input',
-        summary: '把 Workspace 中 /workspace 下的某个路径连接到一个可写的 Worktree，或一个只读的 Repository。',
+        summary: '将 /workspace 下的路径映射到可写 Worktree 或只读 Repository。',
         anchor: '#workspace-mount',
         guides: [{ text: '挂载 Worktree', link: '../cli/workspace.md#mount-worktrees' }],
-      },
-    ],
-  },
-  {
-    id: 'credentials',
-    title: '凭据',
-    icon: 'i-lucide-key-round',
-    anchor: '#credentials',
-    terms: [
-      {
-        name: 'Credential',
-        icon: 'i-lucide-key',
-        summary: '引用同一命名空间中某个 Secret 的 Git 或进程凭据。只有你选择它时（例如使用 --credential），进程才会获得它。',
-        anchor: '#credentials',
-        reference: '../../reference/crds/configs/credential.md',
-        guides: [{ text: '凭据', link: '../operate/security/credentials.md' }],
-      },
-      {
-        name: 'AgentCredential',
-        icon: 'i-lucide-bot',
-        summary: '一个编码 Agent 的凭据文件，例如 Codex 的 auth.json。用 --agent-credential 选择它。',
-        anchor: '#credentials',
-        reference: '../../reference/crds/configs/agent-credential.md',
-        guides: [{ text: '凭据', link: '../operate/security/credentials.md' }],
       },
     ],
   },
@@ -86,7 +62,7 @@ const groups: ConceptGroup[] = [
       {
         name: 'Workspace',
         icon: 'i-lucide-laptop',
-        summary: '一台有名称、持久化的开发机：home 卷、环境、挂载、凭据和计算资源。暂停它会删除 Pod，但保留存储。',
+        summary: '持久化开发机，组合 home 卷、环境、挂载、凭据与算力；暂停只删 Pod、保留存储。',
         anchor: '#workspace',
         reference: '../../reference/crds/workspaces/workspace.md',
         guides: [{ text: '创建 Workspace', link: '../cli/workspace.md' }],
@@ -94,27 +70,27 @@ const groups: ConceptGroup[] = [
       {
         name: 'Workspace Pod',
         icon: 'i-lucide-box',
-        summary: '运行 Workspace 的 Kubernetes Pod。它可以被替换：拥有 home、进程记录和 Worktree 认领的是 Workspace，而不是 Pod。',
+        summary: '运行 Workspace 的可替换 Pod；home 卷、进程记录和 Worktree 认领归 Workspace 所有。',
         anchor: '#workspace-pod',
       },
       {
         name: 'Runner 镜像',
         icon: 'i-lucide-layers',
-        summary: 'Workspace Pod 的容器镜像，包含 shell、Git 和常用工具。在 Linux 上控制器会注入 rc-kube，所以大多数镜像都可以用作 runner 镜像。',
+        summary: '提供 shell、Git 和基础工具的容器镜像；Linux 下自动注入 rc-kube。',
         anchor: '#runner-image',
         guides: [{ text: '运维', link: '../operate/README.md' }],
       },
       {
         name: '临时 Workspace',
         icon: 'i-lucide-timer',
-        summary: '不带 --name 的 rcctl run 会创建它。在它的所有进程退出后不久，rc 会删除它以及它创建的 Worktree。',
+        summary: '无 --name 执行 rcctl run 创建；进程退出后连同其创建的 Worktree 自动删除。',
         anchor: '#temporary-workspace',
         guides: [{ text: '生命周期', link: '../cli/workspace.md#lifetimes-and-auto-suspension' }],
       },
       {
         name: 'WorkspaceWarmPool',
         icon: 'i-lucide-flame',
-        summary: '预先启动 Linux Workspace Pod 和 home PVC。指定该池的新 Workspace 会认领其中一个；池为空时退回冷启动。',
+        summary: '预启动的 Linux Workspace Pod 与 home PVC 池，供新 Workspace 认领跳过冷启动。',
         anchor: '#workspacewarmpool',
         reference: '../../reference/crds/workspaces/workspace-warm-pool.md',
         guides: [{ text: '预热池', link: '../operate/warm-pools.md' }],
@@ -122,7 +98,7 @@ const groups: ConceptGroup[] = [
     ],
   },
   {
-    id: '../environments',
+    id: 'environments',
     title: '环境',
     icon: 'i-lucide-package',
     anchor: '#environments',
@@ -130,66 +106,90 @@ const groups: ConceptGroup[] = [
       {
         name: 'WorkspaceEnvironment',
         icon: 'i-lucide-package-open',
-        summary: 'Workspace 启动时所基于的可复用、带版本的配置：工具、dotfiles 和语言运行时。它由一份 EnvSpec 定义。',
+        summary: '由 EnvSpec 定义的可复用版本化环境，封装工具、dotfiles 与语言运行时。',
         anchor: '#workspaceenvironment',
         reference: '../../reference/crds/workspaces/workspace-environment.md',
-        guides: [{ text: 'Workspace 环境', link: '../environments/README.md' }],
+        guides: [{ text: '环境', link: '../environments/README.md' }],
       },
       {
         name: 'EnvSpec',
         icon: 'i-lucide-file-code',
-        summary: '描述环境的 YAML 文件：软件包、工具链、文件、配置步骤和 shell 变量。它是唯一的事实来源，其他一切都可以从它重新构建。',
+        summary: '声明环境的 YAML 唯一事实来源：软件包、工具链、文件、安装步骤与环境变量。',
         anchor: '#envspec',
-        guides: [{ text: 'Workspace 环境', link: '../environments/README.md' }],
+        guides: [{ text: '环境', link: '../environments/README.md' }],
       },
       {
         name: 'Home 环境',
         icon: 'i-lucide-house',
-        summary: '作用域为 Home 的环境，提供 runner 镜像和 home 的初始内容。一个 Workspace 至多有一个，并且它始终处于激活状态。',
+        summary: '决定 runner 镜像与初始 home 内容；每 Workspace 至多一个且始终激活。',
         anchor: '#home-and-prefix-environments',
-        guides: [{ text: 'Workspace 环境', link: '../environments/README.md' }],
+        guides: [{ text: '环境', link: '../environments/README.md' }],
       },
       {
         name: 'Prefix 环境',
         icon: 'i-lucide-folder-tree',
-        summary: '作用域为 Prefix 的环境，放在 /opt/rc/envs/<name> 下并以只读方式挂载。一个 Workspace 可以挂载多个，并在每个 shell 中激活其中一个。',
+        summary: '只读挂载于 /opt/rc/envs/<name>；可挂载多个并按 shell 切换激活。',
         anchor: '#home-and-prefix-environments',
-        guides: [{ text: 'Workspace 环境', link: '../environments/README.md' }],
+        guides: [{ text: '环境', link: '../environments/README.md' }],
       },
       {
-        name: 'Revision（修订版本）',
+        name: 'Revision',
         icon: 'i-lucide-git-commit-horizontal',
-        summary: '环境的一个已提交状态：EnvSpec、Activation 和一个缓存卷。每个 Workspace 都固定在它启动时所用的 Revision 上。',
+        summary: '不可变环境快照（EnvSpec、Activation、缓存卷），由 Workspace 启动时锁定。',
         anchor: '#revision',
-        guides: [{ text: 'Workspace 环境', link: '../environments/README.md' }],
+        guides: [{ text: '环境', link: '../environments/README.md' }],
       },
       {
-        name: 'Draft（草稿）',
+        name: 'Draft',
         icon: 'i-lucide-pencil',
-        summary: '环境的可编辑副本，用 rcctl env edit 打开。在你提交之前，修改不会影响新的 Workspace。',
+        summary: 'rcctl env edit 打开的隔离可编辑副本，提交前不影响任何 Workspace。',
         anchor: '#draft',
-        guides: [{ text: 'Workspace 环境', link: '../environments/README.md' }],
+        guides: [{ text: '环境', link: '../environments/README.md' }],
       },
       {
-        name: 'Build（构建）',
+        name: 'Build',
         icon: 'i-lucide-hammer',
-        summary: '在空白存储上运行 EnvSpec，生成一个新 Revision（rcctl env build）。',
+        summary: '在构建 Pod 空白存储上执行 EnvSpec，产出下一个 Revision（rcctl env build）。',
         anchor: '#build',
-        guides: [{ text: 'Workspace 环境', link: '../environments/README.md' }],
+        guides: [{ text: '环境', link: '../environments/README.md' }],
       },
       {
-        name: 'Commit（提交）',
+        name: 'Commit',
         icon: 'i-lucide-git-commit-vertical',
-        summary: '把 Draft 提升为下一个 Revision（rcctl env commit），并根据你修改的文件提议一份 EnvSpec。',
+        summary: '将 Draft 发布为新 Revision（rcctl env commit），并据改动生成建议 EnvSpec。',
         anchor: '#commit',
-        guides: [{ text: 'Workspace 环境', link: '../environments/README.md' }],
+        guides: [{ text: '环境', link: '../environments/README.md' }],
       },
       {
-        name: 'Activation（激活）',
+        name: 'Activation',
         icon: 'i-lucide-zap',
-        summary: 'shell 从一个激活的环境中获得的内容：变量、PATH 条目和 shell 钩子。',
+        summary: '环境激活时注入 shell 的 PATH、环境变量与钩子。',
         anchor: '#activation',
-        guides: [{ text: 'Workspace 环境', link: '../environments/README.md' }],
+        guides: [{ text: '环境', link: '../environments/README.md' }],
+      },
+    ],
+  },
+  {
+    id: 'credentials',
+    title: '凭据',
+    icon: 'i-lucide-key-round',
+    anchor: '#credentials',
+    terms: [
+      {
+        name: 'Credential',
+        icon: 'i-lucide-key',
+        summary: '关联同命名空间 Secret 的按需 Git 或进程凭据，经 --credential 显式选择。',
+        anchor: '#credentials',
+        reference: '../../reference/crds/configs/credential.md',
+        guides: [{ text: '凭据', link: '../operate/security/credentials.md' }],
+      },
+      {
+        name: 'AgentCredential',
+        icon: 'i-lucide-bot',
+        summary: '编码 Agent 的按需凭据文件（如 Codex auth.json），经 --agent-credential 选择。',
+        anchor: '#credentials',
+        reference: '../../reference/crds/configs/agent-credential.md',
+        guides: [{ text: '凭据', link: '../operate/security/credentials.md' }],
       },
     ],
   },
@@ -202,14 +202,14 @@ const groups: ConceptGroup[] = [
       {
         name: '托管程序（rc-kube）',
         icon: 'i-lucide-cpu',
-        summary: '运行在每个 Workspace Pod 中。它启动并托管进程、保存输出记录，并提供 datad 在 Pod 内的服务。断开连接后，进程会继续运行。',
+        summary: 'Pod 内守护进程，负责托管进程、记录输出、常驻服务与 Pod 侧 datad，断连不中断。',
         anchor: '#supervisor-rc-kube',
         guides: [{ text: '管理进程', link: '../cli/ps.md#manage-processes' }],
       },
       {
         name: 'WorkspaceExec',
         icon: 'i-lucide-square-terminal',
-        summary: 'rc 在 Workspace 或环境 Draft 中至多运行一次的一条命令。rcctl exec 和 rcctl run 为每条命令创建一个；进程结束 10 分钟后它会被删除。',
+        summary: 'rcctl exec 或 rcctl run 创建的至多执行一次命令，结束 10 分钟后自动清理。',
         anchor: '#workspaceexec',
         reference: '../../reference/crds/workspaces/workspace-exec.md',
         guides: [{ text: '管理进程', link: '../cli/ps.md#manage-processes' }],
@@ -225,14 +225,14 @@ const groups: ConceptGroup[] = [
       {
         name: 'datad',
         icon: 'i-lucide-plug',
-        summary: 'rc 专用的沙箱数据平面：Sandbox Gateway，加上 rc-kube 在 Workspace Pod 中运行的 envd、execd 和 SSH 服务器，供不使用 Kubernetes API 的客户端访问。用 spec.dataPlane.enabled 开启。',
+        summary: '面向非 K8s 客户端的沙箱数据平面（Gateway + Pod 内 envd/execd/SSH），经 spec.dataPlane.enabled 开启。',
         anchor: '#datad',
         guides: [{ text: '连接到 Workspace', link: '../connect/README.md' }],
       },
       {
         name: 'Sandbox Gateway',
         icon: 'i-lucide-shield-check',
-        summary: 'datad 的公共入口（rc-data-plane-gateway）。它校验每个 Workspace 的访问令牌或 SSH 密钥，再通过 mTLS 把请求转发到 Pod。',
+        summary: 'datad 入口（rc-data-plane-gateway），校验令牌或 SSH 密钥后经 mTLS 转发至 Pod。',
         anchor: '#datad',
         guides: [{ text: '网关与 mTLS', link: '../operate/security/sandbox-gateway.md' }],
       },
@@ -247,21 +247,21 @@ const groups: ConceptGroup[] = [
       {
         name: 'DeviceDefinition',
         icon: 'i-lucide-clipboard-list',
-        summary: '集群级的目录条目，描述一种受支持的虚拟或物理设备：平台、驱动、资产和端点。',
+        summary: '集群级设备目录条目，定义平台、驱动、只读资产与端点。',
         anchor: '#devices',
         reference: '../../reference/crds/devices/device-definition.md',
       },
       {
         name: 'Device',
         icon: 'i-lucide-tablet-smartphone',
-        summary: '从 DeviceDefinition 创建、在自己的 Pod 中运行的设备实例。同一命名空间中的 Workspace 可以连接到它。',
+        summary: '独立 Pod 中的实验性设备实例，供同命名空间 Workspace 挂载。',
         anchor: '#devices',
         reference: '../../reference/crds/devices/device.md',
       },
       {
         name: 'DeviceWarmPool',
         icon: 'i-lucide-thermometer',
-        summary: '为某个 DeviceDefinition 预先启动、可选暂停的 Device Pod。新的 Device 可以认领其中一个，跳过冷启动。',
+        summary: '预启动（可选暂停）的 Device Pod 池，供新 Device 认领跳过冷启动。',
         anchor: '#devices',
         reference: '../../reference/crds/devices/device-warm-pool.md',
       },
@@ -272,31 +272,36 @@ const groups: ConceptGroup[] = [
 
 # 概念
 
-本页定义使用 rc 时会遇到的资源和术语。
+rc 中的一切都是 <Kubernetes /> <KubernetesCRD>自定义资源</KubernetesCRD>，可用 <Rcctl />、<KubernetesKubectl /> 或任意 Kubernetes 客户端操作。日常使用只需掌握前四层核心概念：
 
-每个 rc 对象都是 <Kubernetes /> <KubernetesCRD>自定义资源</KubernetesCRD>，所以你可以用 `rcctl`、`kubectl` 或任何 Kubernetes 客户端读取和修改它。这里的术语与 `rcctl` 输出、CRD 字段以及本文档其他部分使用的术语一致。每个资源的完整字段列表见[自定义资源](../../reference/crds/README.md)。
+- **代码**：持久化 <TechGit /> 镜像（<RcRepository />）与快速、隔离的工作副本（<RcWorktree />）
+- **Workspace**：持久化 <RcWorkspace />，底层 <KubernetesPod /> 可替换
+- **环境**：可复用、版本化的工具链与 dotfiles（<RcWorkspaceEnvironment />）
+- **凭据**：按需投射的 <KubernetesSecret />（<RcCredential />、<RcAgentCredential />），默认不注入
+
+进程托管（<RcKube />）、预热池（<RcWorkspaceWarmPool />）、沙箱数据平面（<RcDatad />）与实验性 <RcDevice>Device</RcDevice> 等平台及底层主题集中在页面后半部分，需要时再查阅即可。
 
 <ConceptMap :groups="groups" :labels="labels" />
 
 ## 资源一览 {#resources-at-a-glance}
 
-每个资源名称都链接到它自动生成的参考页。每种资源是什么、由哪篇指南讲解，见上方的概念图和下面各节。
+| 资源 | API 组 | 常见创建方式 | 层级 |
+| --- | --- | --- | --- |
+| [Repository](../../reference/crds/repositories/repository.md) | `repositories` | `rcctl repo clone` | 日常使用 |
+| [RepositorySync](../../reference/crds/repositories/repository-sync.md) | `repositories` | `rcctl repo sync` | 日常使用 |
+| [Worktree](../../reference/crds/repositories/worktree.md) | `repositories` | `rcctl worktree add` | 日常使用 |
+| [Workspace](../../reference/crds/workspaces/workspace.md) | `workspaces` | `rcctl workspace create`、`rcctl run` | 日常使用 |
+| [WorkspaceEnvironment](../../reference/crds/workspaces/workspace-environment.md) | `workspaces` | `rcctl env create` | 日常使用 |
+| [Credential](../../reference/crds/configs/credential.md) | `configs` | `rcctl credentials import` | 日常使用 |
+| [AgentCredential](../../reference/crds/configs/agent-credential.md) | `configs` | `rcctl credentials import --type agent` | 日常使用 |
+| [WorkspaceExec](../../reference/crds/workspaces/workspace-exec.md) | `workspaces` | `rcctl exec`、`rcctl run` | 底层 |
+| [WorkspaceWarmPool](../../reference/crds/workspaces/workspace-warm-pool.md) | `workspaces` | `kubectl apply` | 平台 |
 
-| 资源 | API 组 | 通常的创建方式 |
-| --- | --- | --- |
-| [Repository](../../reference/crds/repositories/repository.md) | `repositories` | `rcctl repo clone` |
-| [RepositorySync](../../reference/crds/repositories/repository-sync.md) | `repositories` | `rcctl repo sync` |
-| [Worktree](../../reference/crds/repositories/worktree.md) | `repositories` | `rcctl worktree add` |
-| [Credential](../../reference/crds/configs/credential.md) | `configs` | `rcctl credentials import` |
-| [AgentCredential](../../reference/crds/configs/agent-credential.md) | `configs` | `rcctl credentials import --type agent` |
-| [WorkspaceEnvironment](../../reference/crds/workspaces/workspace-environment.md) | `workspaces` | `rcctl env create` |
-| [Workspace](../../reference/crds/workspaces/workspace.md) | `workspaces` | `rcctl workspace create`、`rcctl run` |
-| [WorkspaceExec](../../reference/crds/workspaces/workspace-exec.md) | `workspaces` | `rcctl exec`、`rcctl run` |
-| [WorkspaceWarmPool](../../reference/crds/workspaces/workspace-warm-pool.md) | `workspaces` | `kubectl apply` |
-
-每个 API 组都以 `.rc.ayaka.io` 结尾（例如 `workspaces.rc.ayaka.io`）。rc 共定义 16 种资源。其余的资源，例如 [RepositoryExec](../../reference/crds/repositories/repository-exec.md)、[WorktreeExec](../../reference/crds/repositories/worktree-exec.md)、[Actor](../../reference/crds/workspaces/actor.md)、[RuntimeDefinition](../../reference/crds/configs/runtime-definition.md)，以及[设备](#devices)类资源，都列在[自定义资源](../../reference/crds/README.md)中。
+所有 API 组以 `.rc.ayaka.io` 结尾（如 `workspaces.rc.ayaka.io`）。16 种 <KubernetesCRD>CRD</KubernetesCRD> 中的其余 7 种——[RepositoryExec](../../reference/crds/repositories/repository-exec.md)、[WorktreeExec](../../reference/crds/repositories/worktree-exec.md)、[Actor](../../reference/crds/workspaces/actor.md)、[RuntimeDefinition](../../reference/crds/configs/runtime-definition.md) 及[设备](#devices)——见[自定义资源](../../reference/crds/README.md)。
 
 ## 代码：Repository 与 Worktree {#code-repositories-and-worktrees}
+
+rc 在父 <KubernetesPVC /> 上维护一份 <TechGit /> 远端镜像，再经 <KubernetesCSIVolumeClone /> 派生出可写副本：新分支秒级就绪、无需反复从远端拉取，且并发分支与 Agent 互不干扰。
 
 ```mermaid
 flowchart TB
@@ -313,67 +318,64 @@ flowchart TB
 
 ### Repository {#repository}
 
-Repository（仓库）是一个有名称、持久化的 <TechGit /> 远端镜像。rc 把它存放在一个称为父 PVC 的 <KubernetesPVC /> 上。你不会直接在 <RcRepository /> 中工作，而是从它创建 <RcWorktree />。
+每个 <RcRepository /> 都是存放在父 PersistentVolumeClaim（<KubernetesPVC />）上的 <TechGit /> 远端镜像。不直接编辑，用于派生 <RcWorktree /> 或只读挂载。
 
-Repository 跟踪一个 <RcGitRef />：一个完整的 ref 或提交；不设置时，跟踪远端的默认分支。**<RcRepositorySync>Repository 同步</RcRepositorySync>**（`rcctl repo sync`）会让父 PVC 重新与远端及该 ref 保持一致。它会覆盖父 PVC 中的本地修改，但从不触碰已有的 Worktree。
+- **跟踪 ref**：单个完整 <RcGitRef />、提交 SHA，留空则跟踪远端默认分支。
+- **同步（<RcRepositorySync />）**：`rcctl repo sync` 发起一次性同步，与远端及目标 ref 对齐。
+- **隔离性**：同步覆盖父 PVC 的本地改动，不触碰已有 Worktree。
 
 ### Worktree {#worktree}
 
-Worktree（工作树）是一个独立的子 PVC，通过 <KubernetesCSIVolumeClone>CSI 卷克隆</KubernetesCSIVolumeClone>从 Repository 的父 PVC 克隆而来。rc 在克隆中检出所请求的分支或 ref。Worktree 拥有自己完整的 Git 仓库：它的分支、reflog、stash 和文件都不依赖于父 PVC 或其他 Worktree。
+每个 <RcWorktree /> 都是经 <KubernetesCSIVolumeClone /> 自 <RcRepository /> 生成的独立子 <KubernetesPVC />，克隆后检出目标分支或 ref。
 
-所有权决定 Worktree 何时被删除：
-
-- 用 `rcctl worktree add` 添加的 Worktree 是独立的。删除挂载它的 <RcWorkspace /> 不会删除它。
-- Workspace 为自己创建的 Worktree（例如通过 `rcctl run --repo`）归该 Workspace 所有，会随它一起删除。`rcctl worktree detach` 让它变为独立的；`rcctl worktree adopt` 则让一个独立的 Worktree 随某个 Workspace 级联删除。
+- **完整 Git 隔离**：独立分支、reflog、stash 和工作文件，与父 PVC 及其他 Worktree 隔离。
+- **独立**（`rcctl worktree add`）：删除挂载它的 <RcWorkspace /> 不会影响它。
+- **归属 Workspace**（如 `rcctl run --repo`）：随所属 Workspace 级联删除。
+- **变更所有权**：`rcctl worktree detach` 转为独立；`rcctl worktree adopt` 绑定到 Workspace。
 
 ### Workspace 挂载 {#workspace-mount}
 
-Workspace 挂载（<RcWorkspaceMount>Workspace mount</RcWorkspaceMount>）把 Workspace 中 `/workspace` 下的某个路径连接到一个可写的 Worktree，或一个只读的 Repository。
+通过 <RcWorkspaceMount /> 将可写 <RcWorktree /> 或只读 <RcRepository /> 映射到 `/workspace` 下，单个 <RcWorkspace /> 支持同时挂载多个。
 
-## 凭据 {#credentials}
-
-凭据让 <RcRepository /> 和进程能够访问私有系统。每个凭据都引用同一<KubernetesNamespace>命名空间</KubernetesNamespace>中的一个 <KubernetesSecret />。
-
-| 类别 | 用途 | 类型 |
-| --- | --- | --- |
-| <RcCredential /> | <TechGit /> 远端和进程 | `SSHPrivateKey`、`HTTPBasicAuth`、`HTTPBearerToken`、`HTTPHeaders` 和 `Process`（一个文件和一组变量，投射到选定的进程中） |
-| <RcAgentCredential /> | 编码 Agent | 每种 Agent 类型一个凭据文件。目前支持的 Agent 类型是 `codex`。 |
-
-只有在你选择某个凭据时，进程才会获得它，例如在 `rcctl workspace create`、`run` 或 `exec` 上使用 `--credential` 或 `--agent-credential`。见[导入凭据](../cli/credentials.md)和[凭据](../operate/security/credentials.md)。
+见 [Repository](../cli/repo.md) 和 [Worktree](../cli/worktree.md)。
 
 ## Workspace {#workspaces}
 
 ### Workspace {#workspace}
 
-Workspace（工作区）是一台有名称、持久化的开发机。它包含：
+每个 <RcWorkspace /> 将开发会话要素组合在单个资源中：
 
-- 一个可写的 home 卷（在 rc <RcRunnerImage>runner 镜像</RcRunnerImage>中为 `/home/agent`）；
-- 至多一个 <RcHomeEnvironment />，以及任意数量的 <RcPrefixEnvironment />；
-- Worktree 和 <RcRepository /> 的 Workspace 挂载；
-- 凭据；以及
-- 供任意数量并发进程使用的计算资源（CPU、内存，以及可选的 GPU）。
+- **home 卷**：可写 <KubernetesPVC />（默认 <RcRunnerImage /> 中位于 `/home/agent`）
+- **环境**：至多一个 <RcHomeEnvironment />，任意数量 <RcPrefixEnvironment />
+- **挂载**：`/workspace` 下的 <RcWorktree /> 与 <RcRepository />
+- **凭据**：显式选择的 <KubernetesSecret />
+- **算力**：并发进程共享的 CPU、内存及可选 GPU
 
-Workspace 要么处于运行状态，要么处于暂停状态。暂停 Workspace（`rcctl workspace stop`，或在达到 `idleTimeout` 或 `maxRunDuration` 后自动暂停）会删除它的 <KubernetesPod />，但保留存储。再次启动时，会创建一个新的 Pod，带有相同的 home 和挂载。
+状态：
+
+- **运行**：由活跃 <RcWorkspacePod /> 承载。
+- **暂停**：删除 <KubernetesPod />、保留存储（`rcctl workspace stop`、`idleTimeout` 或 `maxRunDuration` 触发）；重启时用新 Pod 挂回原存储与挂载。
 
 ### Workspace Pod {#workspace-pod}
 
-Workspace Pod 是运行 <RcWorkspace /> 的 <Kubernetes /> Pod。它可以被替换：拥有 home、进程记录和 Worktree 认领的是 Workspace，而不是它的 Pod。
+承载运行中 <RcWorkspace /> 的临时、可替换 <KubernetesPod />（即 <RcWorkspacePod />）。home <KubernetesPVC />、进程记录和 <RcWorktree /> 认领归 Workspace 所有。
 
 ### Runner 镜像 {#runner-image}
 
-Runner 镜像是 <RcWorkspacePod /> 的容器镜像。它包含 shell、<TechGit />、证书、系统库和常用工具。rc 在 `ghcr.io/nekomeowww/rc/runner` 发布了一个默认 runner。在 <TechLinux /> 上，<RcManager>控制器</RcManager>会把 `rc-kube` 注入 Pod，所以大多数镜像都可以用作 runner 镜像。自定义镜像的要求见[运维](../operate/README.md)。
+提供 shell、<TechGit />、根证书、系统库和基础工具的 <RcRunnerImage />：
+
+- **默认镜像**：`ghcr.io/nekomeowww/rc/runner`
+- **<TechLinux /> 自动注入**：启动时自动注入 <RcKube />，常见镜像无需改造
 
 ### 临时 Workspace {#temporary-workspace}
 
-不带 `--name` 的 `rcctl run` 会创建一个<RcTemporaryWorkspace>临时 Workspace</RcTemporaryWorkspace>。在它的所有进程退出后不久，rc 会删除它，以及它创建的 Worktree。有名称的 Workspace 会被保留。见[生命周期与自动暂停](../cli/workspace.md#lifetimes-and-auto-suspension)。
+不带 `--name` 执行 `rcctl run` 会创建 <RcTemporaryWorkspace />。所有进程退出后不久连同其创建的 <RcWorktree /> 自动删除；具名 <RcWorkspace /> 保留至手动删除。
 
-### WorkspaceWarmPool {#workspacewarmpool}
-
-WorkspaceWarmPool（预热池）预先启动一定数量的 Linux Workspace Pod 和 home <KubernetesPVC />。指定了该池的新 Workspace 会认领其中一个，而不是冷启动；池为空时则退回冷启动。见[预热池](../operate/warm-pools.md)。
+见 [Workspace](../cli/workspace.md) 和[运维](../operate/README.md)。
 
 ## 环境 {#environments}
 
-WorkspaceEnvironment（Workspace 环境）是 <RcWorkspace /> 启动时所基于的可复用配置：你希望每个新 Workspace 都具备的工具、dotfiles 和语言运行时。[Workspace 环境](../environments/README.md)介绍如何构建和使用它们。
+将工具链、dotfiles 和运行时打包一次，通过不可变 <RcEnvironmentRevision /> 跨 <RcWorkspace /> 共享，无需每次重打镜像。
 
 ```mermaid
 flowchart LR
@@ -387,67 +389,108 @@ flowchart LR
 
 ### WorkspaceEnvironment {#workspaceenvironment}
 
-WorkspaceEnvironment 是保存一个环境的资源。它指定一份 <RcEnvSpec />、一个作用域（Home 或 Prefix），以及它的卷所用的存储。Workspace 列出它需要的环境，rc 在 Workspace 启动时为它准备每个环境的一份副本。多个 Workspace 可以共用同一个环境。
+每个 <RcWorkspaceEnvironment /> 管理单个可复用环境，绑定 <RcEnvSpec />、作用域（`Home` 或 `Prefix`）及缓存卷配置。多 <RcWorkspace /> 可共享，启动时各自获得副本。
 
 ### EnvSpec {#envspec}
 
-EnvSpec 是描述一个环境的 YAML 文件，就像 Dockerfile 描述一个镜像。它列出系统软件包、工具链、要写入 home 的文件、配置步骤，以及 shell 获得的变量和 `PATH` 条目。EnvSpec 是唯一的事实来源，rc 为环境保存的其他一切都是缓存，都可以从它重新构建。参见 [EnvSpec 就是环境](../environments/README.md#the-envspec-is-the-environment)。
+声明环境的 YAML 文件 <RcEnvSpec />（类似 Dockerfile）：
+
+- **声明内容**：系统软件包、工具链、home 文件、初始化步骤、环境变量与 `PATH`
+- **唯一事实来源**：所有缓存卷和产物均可据此重建
 
 ### Home 与 Prefix 环境 {#home-and-prefix-environments}
 
-环境有两种作用域，在创建时设定：
+创建时二选一指定作用域：
 
-- 一个 <RcHomeEnvironment /> 提供 Workspace 的 runner 镜像和 home 的初始内容。一个 Workspace 至多有一个，并且它始终处于激活状态。home 是 Workspace 自己的可写副本。
-- 一个 <RcPrefixEnvironment /> 把所有内容放在 `/opt/rc/envs/<name>` 下，并以只读方式挂载。一个 Workspace 可以挂载任意数量的 Prefix 环境，每个 shell 可以激活不同的一个。
+- **<RcHomeEnvironment />**：决定 <RcRunnerImage /> 与初始 home 内容；每 <RcWorkspace /> 至多一个、始终激活，复制为独立可写 home 卷。
+- **<RcPrefixEnvironment />**：安装于 `/opt/rc/envs/<name>` 并只读挂载；可挂载多个，按 shell 激活。
 
-常见的做法是用一个 Home 环境放 dotfiles，每个工具链各用一个 Prefix 环境。参见 [Home 与 Prefix 环境](../environments/README.md#home-and-prefix-environments)。
+常见组合：一个 Home 环境放个人 dotfiles，每种语言工具链各建一个 Prefix 环境。
 
 ### Revision {#revision}
 
-一个 <RcEnvironmentRevision>Revision</RcEnvironmentRevision>（修订版本）是环境的一个已保存状态。它保存 EnvSpec、Activation 和一个卷（以及可选的镜像）。每次 Build 或 Commit 都会生成一个编号更大的新 Revision。Workspace 固定在它第一次使用的 Revision 上，所以新的 Revision 不会改变正在运行的 Workspace。参见 [Revision 与固定](../environments/README.md#revisions-and-pinning)。
+每个 <RcEnvironmentRevision>Revision</RcEnvironmentRevision> 是不可变编号快照，包含 <RcEnvSpec />、<RcActivation />、缓存卷及可选镜像。每次 Build 或 Commit 递增编号；<RcWorkspace /> 锁定启动时的 Revision，不受后续更新影响。
 
 ### Build {#build}
 
-一次 <RcEnvironmentBuild>Build</RcEnvironmentBuild>（构建）会在 Build Pod 中、在空白存储上运行 EnvSpec，并把结果保存为下一个 Revision（`rcctl env build`）。当你自己编写 EnvSpec 时使用它。参见 [创建与构建](../environments/build.md)。
+执行 `rcctl env build` 会触发一次 <RcEnvironmentBuild>Build</RcEnvironmentBuild>，在构建 <KubernetesPod /> 空白存储上执行 <RcEnvSpec />，产出下一个 Revision。
 
 ### Draft {#draft}
 
-一个 <RcEnvironmentDraft>Draft</RcEnvironmentDraft>（草稿）是环境的可编辑副本。用 `rcctl env edit` 在其中打开一个 shell，手动完成配置。在你提交之前，Draft 中的修改不会影响任何 Workspace。
+执行 `rcctl env edit` 会打开隔离可编辑副本 <RcEnvironmentDraft>Draft</RcEnvironmentDraft> 并提供交互式 shell；提交前不影响任何 <RcWorkspace />。
 
 ### Commit {#commit}
 
-一次 <RcEnvironmentCommit>Commit</RcEnvironmentCommit>（提交）会把 Draft 保存为下一个 Revision（`rcctl env commit`）。rc 会根据你修改的文件生成一份提议的 EnvSpec 供你审阅，所以手动完成的配置最终也会成为可以重新构建的脚本。参见 [交互式配置](../environments/capture.md)。
+执行 `rcctl env commit` 会执行 <RcEnvironmentCommit>Commit</RcEnvironmentCommit>，将 Draft 发布为新 Revision，并据改动文件生成建议 <RcEnvSpec /> 供审阅。
 
 ### Activation {#activation}
 
-环境的 <RcActivation>Activation</RcActivation>（激活）是环境处于激活状态时 shell 获得的内容：放在 `PATH` 前面的目录、环境变量和 shell 钩子。rc 在生成 Revision 时计算它。Home 环境和默认的 Prefix 环境始终处于激活状态；`enva shell <name>` 和 `enva run <name>` 可以按 shell 切换 Prefix 环境。参见 [Activation 与 `enva`](../environments/README.md#activation-and-enva)。
+环境 <RcActivation /> 在激活时向 shell 注入 `PATH` 前缀、环境变量和钩子（生成 Revision 时计算）：
+
+- **自动激活**：<RcHomeEnvironment /> 与默认 <RcPrefixEnvironment /> 在每个 shell 自动生效。
+- **按 shell 切换**：用 <RcEnva />（`enva shell <name>` 或 `enva run <name>`）切换 Prefix 环境。
+
+见[环境](../environments/README.md)、[创建与构建](../environments/build.md)和[交互式配置](../environments/capture.md)。
+
+## 凭据 {#credentials}
+
+让 <RcRepository /> 和进程安全访问私有 <TechGit /> 远端、API 和编码 Agent，不把密钥写进镜像或 <RcEnvSpec />。
+
+| 资源 | 用途 | 支持类型 |
+| --- | --- | --- |
+| [Credential](../../reference/crds/configs/credential.md) | Git 远端与进程 | `SSHPrivateKey`、`HTTPBasicAuth`、`HTTPBearerToken`、`HTTPHeaders`、`Process`（向选定进程投射文件与环境变量） |
+| [AgentCredential](../../reference/crds/configs/agent-credential.md) | 编码 Agent | 每种 Agent 对应一份凭据文件（目前支持 `codex`） |
+
+- **同命名空间 <KubernetesSecret />**：每个凭据引用同 <KubernetesNamespace /> 下的 <KubernetesSecret />。
+- **按需注入**：仅在显式选择时注入（<RcCredential /> 用 `--credential`，<RcAgentCredential /> 用 `--agent-credential`，适用于 `rcctl workspace create`、`rcctl run`、`rcctl exec`）。
+
+见[导入凭据](../cli/credentials.md)和[凭据](../operate/security/credentials.md)。
+
+---
+
+> [!NOTE]
+> **平台、集成与底层概念** —— 以下章节介绍进程托管、预热池、沙箱数据平面与实验性设备等平台侧或底层能力。日常开发初次阅读可先跳过，需要运维集群或接入外部 SDK 时再回来查阅。
 
 ## 进程 {#processes}
 
+与 <KubernetesKubectl>kubectl exec</KubernetesKubectl> 不同，rc 中的进程不随客户端断连而终止。
+
 ### 托管程序（`rc-kube`） {#supervisor-rc-kube}
 
-`rc-kube` 运行在每个 <RcWorkspacePod /> 中。它启动并托管进程，保存它们的输出记录（transcript，即记录下来的输出），运行常驻服务，并提供 <RcDatad /> 在 Pod 内的服务。由于每个进程归托管程序所有，而不是归你的终端所有，所以断开连接后进程会继续运行。你可以用 `rcctl attach` 和 `rcctl logs` 重新连接它，或读取它的输出记录。
+运行在每个 <RcWorkspacePod /> 内的守护进程 <RcKube />：
+
+- **持有进程**：启动并监控命令，断连后继续运行
+- **输出记录**：保存 transcript，支持 `rcctl attach` 重连与 `rcctl logs` 查看
+- **服务与 `datad`**：运行常驻服务并提供 Pod 侧 <RcDatad />
 
 ### WorkspaceExec {#workspaceexec}
 
-WorkspaceExec 是 rc 在 <RcWorkspace /> 或<RcEnvironmentDraft>环境 Draft</RcEnvironmentDraft>中运行的一条命令。`rcctl exec` 和 `rcctl run` 为每条命令创建一个 <RcWorkspaceExec />。rc 至多运行它一次。它可以使用终端、连接到你的终端，或在后台运行。
+每个 <RcWorkspaceExec /> 表示在 <RcWorkspace /> 或 <RcEnvironmentDraft /> 中至多运行一次的单条命令：
 
-WorkspaceExec 资源会在其进程结束 10 分钟后被删除。托管程序会按 Workspace 的 `spec.executionRetention` 设置，更长时间地保留进程记录和输出记录。见[管理进程](../cli/ps.md#manage-processes)。
+- **按命令创建**：每次 `rcctl exec` / `rcctl run` 创建一个（支持伪终端、交互附着或后台运行）
+- **资源清理**：进程结束 10 分钟后自动删除
+- **记录保留**：底层记录与输出由 <RcKube /> 按 `spec.executionRetention` 保留更久
 
-## datad {#datad}
+见[管理进程](../cli/ps.md#manage-processes)。
 
-rc 有一个专门处理沙箱流量的组件，叫作 <RcDatad />。它是沙箱的数据平面，承载不使用 <Kubernetes /> API 的客户端的请求，例如 <TechE2B /> 和 <TechOpenSandbox /> SDK，以及 SSH 客户端。datad 由两部分组成：
+## WorkspaceWarmPool {#workspacewarmpool}
 
-- 一是 <RcSandboxGateway />（`rc-data-plane-gateway`），运行在 manager 旁边，是客户端连接的公共入口。
-- 二是 `rc-kube` 在每个 <RcWorkspacePod /> 中运行的服务器，负责提供各个沙箱协议。
+通过 <RcWorkspaceWarmPool /> 维护预启动的 <TechLinux /> <RcWorkspacePod /> 和 home <KubernetesPVC />，供新 Workspace 认领跳过冷启动；池空时自动回退冷启动。
 
-Pod 内的服务器是可选的，每个服务器监听自己的端口：
+见[预热池](../operate/warm-pools.md)。
+
+## 沙箱数据平面（`datad`） {#datad}
+
+面向不走 <Kubernetes /> API 的客户端（<TechE2B /> SDK、<TechOpenSandbox /> SDK、标准 <TechSSH />）的专用数据平面 <RcDatad />：
+
+- **<RcSandboxGateway />（`rc-data-plane-gateway`）**：部署在控制器管理器旁的公共入口；校验访问令牌或 <TechSSH /> 密钥后经 mTLS 转发至目标 Pod。
+- **Pod 内服务（<RcKube />）**：在 <RcWorkspacePod /> 内处理协议；默认关闭，经 `spec.dataPlane.enabled` 按 Workspace 开启。
 
 | 端点 | 端口 | 协议 |
 | --- | --- | --- |
-| `envd` | `49983` | <TechE2B /> `envd`（HTTP、ConnectRPC 和 WebSocket） |
-| `execd` | `44772` | <TechOpenSandbox /> `execd`（HTTP 和 WebSocket） |
-| SSH | `2222` | <TechSSH>OpenSSH</TechSSH> |
+| `envd` | `49983` | E2B `envd`（HTTP、ConnectRPC、WebSocket） |
+| `execd` | `44772` | OpenSandbox `execd`（HTTP、WebSocket） |
+| SSH | `2222` | OpenSSH |
 
 ```mermaid
 flowchart LR
@@ -461,21 +504,26 @@ flowchart LR
   class kube workspace
 ```
 
-你可以用 `spec.dataPlane.enabled` 按 <RcWorkspace /> 开启 Pod 内的服务器。客户端通过 Sandbox Gateway 访问它们。网关会校验每个 Workspace 的访问令牌（或 SSH 密钥），再通过 mTLS 把请求转发到 <KubernetesPod />。见[连接到 Workspace](../connect/README.md)和[Sandbox Gateway 与 mTLS](../operate/security/sandbox-gateway.md)。
+见[连接到 Workspace](../connect/README.md)和[Sandbox Gateway 与 mTLS](../operate/security/sandbox-gateway.md)。
 
 ## 设备 {#devices}
 
-Device 是受管的设备实例，例如 iOS 模拟器，运行在自己的 <KubernetesPod /> 中，与 <RcWorkspace /> 并列。<RcDevice /> 是**实验性**功能，API 版本为 `devices.rc.ayaka.io` 组中的 `v1alpha1`。目前 rc 通过 `x86Sim` 驱动运行 iOS 模拟器，该驱动使用无需 root 的 `x86sim`，不需要 <TechKVM />。<TechAndroid /> 模拟器、QEMU <TechLinux /> 虚拟机和<TechRaspberryPi>树莓派</TechRaspberryPi>仍处于**提议**阶段：API 接受它们的驱动，但 rc 还不能运行它们。见 [Device](../deploy/targets/devices.md#devices) 和[设备运行时设计](../../../../design/device-runtime.md)。
+**实验性**功能（`v1alpha1`，`devices.rc.ayaka.io`），在独立 <KubernetesPod /> 中运行受管 <RcDevice>Device</RcDevice> 实例（如移动模拟器）供 <RcWorkspace /> 连接：
 
-| 资源 | 是什么 |
+- **当前支持**：通过 `x86Sim` 运行 iOS 模拟器（无 root <TechX86sim />，无需 <TechKVM />）。
+- **提议中**：<TechAndroid /> 模拟器、QEMU <TechLinux /> 虚拟机与 <TechRaspberryPi /> 目标（API 接受驱动配置，暂未实现运行）。
+
+| 资源 | 说明 |
 | --- | --- |
-| [DeviceDefinition](../../reference/crds/devices/device-definition.md) | 集群级的目录条目，描述一种受支持的虚拟或物理设备：平台、驱动、只读资产和端点。 |
-| [Device](../../reference/crds/devices/device.md) | 从 <RcDeviceDefinition /> 创建、在自己的 Pod 中运行的设备实例。同一<KubernetesNamespace>命名空间</KubernetesNamespace>中的 Workspace 可以连接到它。 |
-| [DeviceWarmPool](../../reference/crds/devices/device-warm-pool.md) | 预先启动、可选暂停的 Device Pod，新的 Device 可以认领其中一个以跳过冷启动。 |
+| [DeviceDefinition](../../reference/crds/devices/device-definition.md) | 集群级目录条目：定义平台、驱动、只读资产与端点。 |
+| [Device](../../reference/crds/devices/device.md) | 独立 Pod 中的设备实例，同命名空间 Workspace 可挂载。 |
+| [DeviceWarmPool](../../reference/crds/devices/device-warm-pool.md) | 预启动（可选暂停）的 Device Pod 池，供新 Device 认领跳过冷启动。 |
+
+见 [Device](../deploy/targets/devices.md#devices) 和[设备运行时设计](../../../../design/device-runtime.md)。
 
 ## 下一步 {#next-steps}
 
-- [快速开始](quick-start.md)：用几条命令使用这些资源。
-- [命令行界面](../cli/README.md)：每种资源对应的命令。
-- [Workspace 环境](../environments/README.md)：构建和共享环境。
+- [快速开始](quick-start.md)：几条命令串起 Repository、Worktree 和 Workspace。
+- [命令行界面](../cli/README.md)：各资源的 `rcctl` 命令参考。
+- [环境](../environments/README.md)：构建、编辑和共享可复用环境。
 - [术语与概念](../../../../TERMS_AND_CONCEPTS.md)：完整的贡献者词汇表。

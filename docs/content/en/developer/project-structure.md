@@ -169,60 +169,48 @@ const tree = [
 
 # Project Structure
 
-This page explains how to find your way around the repository. Click a
-directory to open it. The full annotated layout is in "Project Structure" in
-[`AGENTS.md`](../../../../AGENTS.md).
+Interactive directory map, package naming tiers, and import boundaries for the rc repository. Expand any directory below; see "Project Structure" in [`AGENTS.md`](../../../../AGENTS.md) for the complete annotated listing.
 
 <FileTree :nodes="tree" label="Repository layout" />
 
-## Where does my change go?
+## Where does my change go? {#where-does-my-change-go}
 
-| You want to | Look in |
+| Goal | Location |
 | --- | --- |
-| Add or change a CRD field | `apis/kubernetes/<group>/v1alpha1/*_types.go`, then `make manifests generate` |
-| Change how a controller reacts | `internal/controllers/<group>/<obj>/`, start with `controller.go`; see [reconcilex](tools/reconcilex.md#add-a-controller) |
-| Add planning logic shared by controllers and `rcctl` | `internal/objects/<group>/` |
-| Read or build Kubernetes objects | `internal/models/<objs>/` |
-| Change what runs inside a Workspace Pod | `internal/rckube/` and `cmd/rc-kube/` |
-| Change the Pod spec the manager renders | `internal/k8s/podspec/` |
-| Add an `rcctl` command | `internal/rcctl/commands/<noun>/` |
-| Add a label or annotation | `apis/metadata/*.yaml`, see [metadatagen](tools/metadatagen.md) |
-| Add a manager configuration field | `internal/managerconfig/types.go`, see [cfval](tools/cfval.md) |
-| Write a reusable helper | Check `pkg/` first; the table in `AGENTS.md` lists every package |
+| Add or change a <KubernetesCRD /> field | `apis/kubernetes/<group>/v1alpha1/*_types.go`, then run `make manifests generate` |
+| Change how a controller reacts | `internal/controllers/<group>/<obj>/` (start in `controller.go`; see [reconcilex](tools/reconcilex.md#add-a-controller)) |
+| Add planning logic shared by controllers and <Rcctl /> | `internal/objects/<group>/` |
+| Read or build <Kubernetes /> objects | `internal/models/<objs>/` |
+| Change what runs inside a <RcWorkspacePod /> | `internal/rckube/` and `cmd/rc-kube/` |
+| Change the <KubernetesPod /> spec rendered by the manager | `internal/k8s/podspec/` |
+| Add an <Rcctl /> command | `internal/rcctl/commands/<noun>/` |
+| Add a label or annotation | `apis/metadata/*.yaml` ([metadatagen](tools/metadatagen.md)) |
+| Add a manager configuration field | `internal/managerconfig/types.go` ([cfval](tools/cfval.md)) |
+| Write a reusable helper | Check `pkg/` first (cataloged in `AGENTS.md`) |
 
-Do not move files. Kubebuilder expects them in fixed places.
+Do not move scaffolded files; Kubebuilder expects them at fixed paths.
 
-## Package naming
+## Package naming {#package-naming}
 
-The three domain tiers use different package names, so a reader can tell
-them apart from the import alone.
+The three domain tiers use distinct package-naming conventions so callers can tell them apart from the import path alone:
 
 | Path | Package name | Example |
 | --- | --- | --- |
 | `internal/controllers/<group>/<obj>` | `<obj>ctrl` | `workspacectrl`, `worktreectrl` |
-| `internal/objects/<group>` | `<group>`, imported as an alias | `configobj`, `deviceobj`, `repoobj`, `workspaceobj` |
+| `internal/objects/<group>` | `<group>`, imported with canonical alias | `configobj`, `deviceobj`, `repoobj`, `workspaceobj` |
 | `internal/objects/<group>/<obj>` | singular `<obj>` | `workspace`, `runtimedefinition` |
 | `internal/models/<objs>` | plural `<objs>` | `homepvcs`, `runtimepods` |
 
-Rules that go with the names:
+Companion rules:
 
-- API versions live only in `apis/`. `internal/objects` has no version
-  directories.
-- A model function takes a cached `client.Client`, and a live `client.Reader`
-  only where a read must bypass the cache. Models never import `objects`,
-  `controllers`, or another model.
-- No package or import alias is named `runtime` or `pod`. Name it after what
-  it models, such as `rckube` or `workspacepod`.
-- Inside a controller package, file names follow the layout in
-  [Contributing](contributing.md#code-style-essentials).
+- **API versions stay in `apis/`:** `internal/objects/` has no version subdirectories.
+- **Models stay stateless and leaf-level:** Model functions take a cached `client.Client`, and a live `client.Reader` only when a read must bypass the cache. Models never import `objects`, `controllers`, or sibling models.
+- **No `runtime` or `pod` names:** Never name a package or import alias `runtime` or `pod`; name it for what it models (e.g., `rckube`, `workspacepod`).
+- **Controller file layout:** Files inside each controller package follow [Code style essentials](contributing.md#code-style-essentials).
 
-## Process zones
+## Process zones {#process-zones}
 
-Every package belongs to one zone by its path. The longest matching path
-prefix decides the zone. A zone may import only what its rules allow.
-`test/arch/boundaries_test.go` holds the zones, rules, and exceptions as data,
-and `make lint` runs it through `make lint-arch`
-(`go test -count=1 ./test/arch`).
+Every package belongs to a single process zone determined by its longest matching path prefix. Zones enforce strict import rules defined as data in `test/arch/boundaries_test.go` and verified by `make lint` via `make lint-arch` (`go test -count=1 ./test/arch`).
 
 ```mermaid
 flowchart BT
@@ -253,47 +241,39 @@ flowchart BT
   class rcctl client
 ```
 
-An arrow means "may import". Every zone may also import `public`; those
-arrows are left out. P1 to P4, P6, and P10 are allow lists. P5, P7, and P8 are
-deny lists, so the diagram shows their main edges only. The rules in the
-test:
+Arrows mean "may import"; edges to `public` are omitted since every zone may import it. P1–P4, P6, and P10 are allowlists; P5, P7, and P8 are denylists (the diagram shows their primary edges only).
 
-| Rule | Zone | What it enforces |
+| Rule | Zone | Constraint |
 | --- | --- | --- |
-| P1, P2 | common | Imports only `common` and `public`. No `os/exec`, `net`, `net/http`, client-go, controller-runtime, or gRPC. |
-| P3 | rckube | Imports only `common`, `rckube`, and `public`. |
-| P4 | Pod-side datad | Imports only `common`, `rckube`, Pod-side `datad`, and `public`. |
-| P5 | manager-side datad | Does not import `rckube` or Pod-side `datad`. |
-| P6 | k8s | Imports only `common`, `k8s`, and `public`. |
-| P7 | domain | Does not import `rckube`, `datad`, or `rcctl`. `objects` does not import controllers or manager wiring; `models` does not import controllers, objects, or other models. |
-| P8 | rcctl | May import `objects`, but not controllers, metrics, the manager configuration, models, or Pod-side code. |
-| P10 | public | `pkg` and `apis` import nothing under `internal/`. |
+| P1, P2 | `common` | Imports only `common` and `public`. No `os/exec`, `net`, `net/http`, `client-go`, `controller-runtime`, or gRPC. |
+| P3 | `rckube` | Imports only `common`, `rckube`, and `public`. |
+| P4 | Pod-side `datad` | Imports only `common`, `rckube`, Pod-side `datad`, and `public`. |
+| P5 | Manager-side `datad` | Cannot import `rckube` or Pod-side `datad`. |
+| P6 | `k8s` | Imports only `common`, `k8s`, and `public`. |
+| P7 | `domain` | Cannot import `rckube`, `datad`, or `rcctl`. `objects` cannot import controllers or manager wiring; `models` cannot import controllers, `objects`, or sibling models. |
+| P8 | `rcctl` | May import `objects`, but not controllers, `metrics`, `managerconfig`, `models`, or Pod-side code. |
+| P10 | `public` | `pkg/` and `apis/` cannot import anything under `internal/`. |
 
-The test also checks the full dependency set of each binary:
+Binary link-graph rules:
 
-| Rule | Binary | Links |
+| Rule | Binary | Constraint |
 | --- | --- | --- |
-| B1 | `cmd/rc-kube` | Only `common`, `rckube`, Pod-side `datad`, and `public` |
-| B2 | `cmd/rc-manager` | Not `rckube`, Pod-side `datad`, or `rcctl` |
-| B3 | `cmd/rcctl` | Not controllers, Pod-side code, the gateway, or the AWS SDK |
-| B4 | `cmd/rc-kube` | No Pod exec clients |
+| B1 | `cmd/rc-kube` | Links only `common`, `rckube`, Pod-side `datad`, and `public` |
+| B2 | `cmd/rc-manager` | Excludes `rckube`, Pod-side `datad`, and `rcctl` |
+| B3 | `cmd/rcctl` | Excludes controllers, Pod-side code, the gateway, and the AWS SDK |
+| B4 | `cmd/rc-kube` | Excludes <KubernetesPod /> exec clients |
 
-The graph is checked for `linux`, `darwin`, and `windows`, with the
-`integration`, `e2e`, `e2e_kwok`, and `ownershipgc` build tags, because build
-tags change import edges.
+Verification scope:
+
+- **Cross-OS & build tags:** `lint-arch` evaluates the import graph across `linux`, `darwin`, and `windows` with build tags `integration`, `e2e`, `e2e_kwok`, and `ownershipgc`, since tags alter import edges.
+- **Complexity metrics:** `make arch-metrics` runs the same boundary check and reports dependency-graph statistics plus cognitive complexity hotspots.
 
 > [!IMPORTANT]
-> A new top-level `internal/` directory needs a zone in the test. An exception
-> needs a reason. An exception that no longer matches any import fails the
-> test, so the list can only shrink.
+> Any new top-level directory under `internal/` requires a zone entry in `test/arch/boundaries_test.go`, and any exception requires a written justification. Stale exceptions that no longer match an import fail the test, ensuring the exception list only shrinks.
 
-`make arch-metrics` runs the same check and then reports dependency graph
-statistics and cognitive complexity hotspots.
+## The enva module {#the-enva-module}
 
-## The enva module
+The <RcEnva /> directory (`enva/`) is a standalone <TechGo /> module (`github.com/nekomeowww/rc/enva`) designed to split into its own repository:
 
-`enva/` is a separate Go module (`github.com/nekomeowww/rc/enva`) and must not
-import anything from rc. rc requires it through a `replace` directive in
-`go.mod` and through the root `go.work`. `./...` in one module never reaches
-the other, so use the Makefile: `make fmt vet test lint` cover both modules
-(`GO_MODULES := . enva`).
+- **One-way dependency:** `enva/` must not import anything from rc; the root module consumes it via `replace` in `go.mod` and the root `go.work`.
+- **Running commands across both modules:** `./...` in one module never traverses the other. Use Makefile targets (`make fmt vet test lint`), which iterate over `GO_MODULES := . enva`.

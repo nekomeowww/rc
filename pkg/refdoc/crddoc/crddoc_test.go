@@ -79,6 +79,13 @@ spec:
                 enum:
                 - A
                 - B
+              command:
+                type: array
+                minItems: 1
+                maxItems: 256
+                items:
+                  type: string
+                  minLength: 1
               size:
                 type: integer
                 minimum: 1
@@ -181,6 +188,12 @@ func TestRender(t *testing.T) {
 		assert.Contains(t, page, "| `size` | integer | No | — | Minimum: 1 | — |")
 		assert.Contains(t, page, "| `labels` | map[string]string | No | — | — | — |")
 		assert.Contains(t, page, "- `self.mode == 'A' || has(self.size)`: size is required unless mode is A")
+	})
+
+	t.Run("shows each item constraint separately from list bounds", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Contains(t, page, "| `command` | []string | No | — | Min items: 1<br>Max items: 256<br>Each item: Min length: 1 | — |")
 	})
 
 	t.Run("links nested objects to their own sections", func(t *testing.T) {

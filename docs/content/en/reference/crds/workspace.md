@@ -67,7 +67,7 @@ Validation rules:
 | `idleTimeout` | string | No | — | Rule: `duration(self) >= duration('0s')`: idleTimeout must not be negative | idleTimeout suspends compute after inactivity. Zero or omitted disables it. Creation, Ready, resume, execution completion, and work reported to the runtime supervisor (rc-kube process touch) advance activity. Pending and running executions block suspension; attach alone is not activity. |
 | `image` | string | No | — | — | image is used only for a blank Workspace without a Home environment. When omitted, the controller's base Workspace image is used. A change applies when the next runtime Pod starts; it never replaces a running Pod. |
 | `imagePullPolicy` | string | No | — | Enum: `Always`, `Never`, `IfNotPresent` | imagePullPolicy controls when kubelet pulls the Workspace runtime image. When omitted, Kubernetes applies its default pull policy based on the tag. |
-| `imagePullSecrets` | [][object](#workspace-spec-imagepullsecrets-items) | No | — | — | imagePullSecrets lists Secrets in the same namespace used to pull private images for the Workspace runtime Pod and its archive helper Pods/Jobs. |
+| `imagePullSecrets` | [][object](#workspace-spec-imagepullsecrets-items) | No | — | Each item: Map type: `atomic` | imagePullSecrets lists Secrets in the same namespace used to pull private images for the Workspace runtime Pod and its archive helper Pods/Jobs. |
 | `lifecycle` | [object](#workspace-spec-lifecycle) | No | — | — | lifecycle configures commands and scripts around each runtime Pod. |
 | `maxRunDuration` | string | No | — | Rule: `duration(self) >= duration('0s')`: maxRunDuration must not be negative | maxRunDuration suspends compute this long after the runtime last started, whatever its activity: running executions are stopped first. It bounds stuck or runaway work that idle suspension never sees. Zero or omitted disables it. Each resume starts a new run. |
 | `mounts` | [][object](#workspace-spec-mounts-items) | No | — | List type: `map` (keys: `name`) | mounts exposes Worktrees and explicit read-only Repositories. |
@@ -139,7 +139,7 @@ ssh configures optional SSH access through the Data Plane Gateway.
 | Field | Type | Required | Default | Validation | Description |
 | --- | --- | --- | --- | --- | --- |
 | `authorizedKeys` | []string | No | — | Max items: 64 | authorizedKeys lists OpenSSH public keys (for example ssh-ed25519 ...) allowed to authenticate to this Workspace over SSH. |
-| `authorizedKeysSecretRefs` | [][object](#workspace-spec-dataplane-ssh-authorizedkeyssecretrefs-items) | No | — | — | authorizedKeysSecretRefs references Secret keys containing newline-separated OpenSSH authorized_keys entries. |
+| `authorizedKeysSecretRefs` | [][object](#workspace-spec-dataplane-ssh-authorizedkeyssecretrefs-items) | No | — | Each item: Map type: `atomic` | authorizedKeysSecretRefs references Secret keys containing newline-separated OpenSSH authorized_keys entries. |
 | `enabled` | boolean | No | `true` | — | enabled turns on the in-Pod mTLS SSH listener and Gateway SSH routing. |
 
 ### `spec.dataPlane.ssh.authorizedKeysSecretRefs[]` {#workspace-spec-dataplane-ssh-authorizedkeyssecretrefs-items}
@@ -184,7 +184,7 @@ archive configures incremental S3 archiving (kopia) of the home volume while the
 | `env` | [][EnvVar](https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/pod-v1/#environment-variables) | No | — | List type: `map` (keys: `name`) | env supplies additional or overriding environment variables for the kopia restore-home initContainer and archive-push Job container (for example GOMEMLIMIT, GOGC, or KOPIA_\* tuning variables). Entries with the same name override controller-generated defaults. |
 | `image` | string | No | — | — | image optionally overrides the kopia container image used by the restore-home initContainer and archive-push Job. When omitted, the controller's RC_ARCHIVE_KOPIA_IMAGE default applies. |
 | `imagePullPolicy` | string | No | — | Enum: `Always`, `Never`, `IfNotPresent` | imagePullPolicy controls when kubelet pulls the kopia archive/restore image. When omitted, Kubernetes applies its default pull policy. |
-| `imagePullSecrets` | [][object](#workspace-spec-docker-volume-archive-imagepullsecrets-items) | No | — | — | imagePullSecrets lists additional Secrets in the same namespace used to pull the archive/restore image. These are merged with any Workspace.spec.imagePullSecrets. |
+| `imagePullSecrets` | [][object](#workspace-spec-docker-volume-archive-imagepullsecrets-items) | No | — | Each item: Map type: `atomic` | imagePullSecrets lists additional Secrets in the same namespace used to pull the archive/restore image. These are merged with any Workspace.spec.imagePullSecrets. |
 | `prefix` | string | No | — | — | prefix overrides the object-store key prefix for this Workspace's kopia repository. When omitted, defaults to "&lt;cluster&gt;/&lt;namespace&gt;/&lt;workspace&gt;". |
 | `resources` | [ResourceRequirements](https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/pod-v1/#resources) | No | — | — | resources optionally overrides the compute requests and limits of the kopia restore-home initContainer and archive-push Job container. Omitted keys fall back to the controller's RC_ARCHIVE_KOPIA_\* defaults. |
 | `restoreParallel` | integer (int32) | No | — | Minimum: 1<br>Maximum: 64 | restoreParallel optionally overrides the kopia snapshot restore concurrency (--parallel) for this Workspace. When omitted, the controller's RC_ARCHIVE_RESTORE_PARALLEL default applies. |
@@ -276,7 +276,7 @@ Validation rules:
 
 | Field | Type | Required | Default | Validation | Description |
 | --- | --- | --- | --- | --- | --- |
-| `command` | []string | No | — | Min items: 1 | command is executed as an exact argv without shell interpretation. |
+| `command` | []string | No | — | Min items: 1<br>Each item: Min length: 1 | command is executed as an exact argv without shell interpretation. |
 | `script` | string | No | — | Min length: 1 | script is executed by /bin/sh -ceu. |
 | `workingDirectory` | string | No | — | — | workingDirectory defaults to /workspace. |
 
@@ -290,7 +290,7 @@ Validation rules:
 
 | Field | Type | Required | Default | Validation | Description |
 | --- | --- | --- | --- | --- | --- |
-| `command` | []string | No | — | Min items: 1 | command is executed as an exact argv without shell interpretation. |
+| `command` | []string | No | — | Min items: 1<br>Each item: Min length: 1 | command is executed as an exact argv without shell interpretation. |
 | `script` | string | No | — | Min length: 1 | script is executed by /bin/sh -ceu. |
 | `workingDirectory` | string | No | — | — | workingDirectory defaults to /workspace. |
 
@@ -379,7 +379,7 @@ WorkspaceService is one resident process that the runtime supervisor starts when
 
 | Field | Type | Required | Default | Validation | Description |
 | --- | --- | --- | --- | --- | --- |
-| `command` | []string | Yes | — | Min items: 1 | command is executed as an exact argv without shell interpretation. |
+| `command` | []string | Yes | — | Min items: 1<br>Each item: Min length: 1 | command is executed as an exact argv without shell interpretation. |
 | `env` | [][EnvVar](https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/pod-v1/#environment-variables) | No | — | Max items: 64<br>List type: `map` (keys: `name`)<br>Rule: `self.all(variable, !has(variable.valueFrom) \|\| has(variable.valueFrom.secretKeyRef) \|\| has(variable.valueFrom.configMapKeyRef))`: service env valueFrom supports only secretKeyRef and configMapKeyRef | env overrides the Workspace env for this service. Values may come from a Secret or ConfigMap key; they are read when the runtime starts. |
 | `name` | string | Yes | — | Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`<br>Min length: 1<br>Max length: 63 | name identifies the service in process history and logs. |
 | `workingDirectory` | string | No | — | — | workingDirectory defaults to the Workspace defaultWorkingDirectory, then to /workspace. |
@@ -407,7 +407,7 @@ archive configures incremental S3 archiving (kopia) of the home volume while the
 | `env` | [][EnvVar](https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/pod-v1/#environment-variables) | No | — | List type: `map` (keys: `name`) | env supplies additional or overriding environment variables for the kopia restore-home initContainer and archive-push Job container (for example GOMEMLIMIT, GOGC, or KOPIA_\* tuning variables). Entries with the same name override controller-generated defaults. |
 | `image` | string | No | — | — | image optionally overrides the kopia container image used by the restore-home initContainer and archive-push Job. When omitted, the controller's RC_ARCHIVE_KOPIA_IMAGE default applies. |
 | `imagePullPolicy` | string | No | — | Enum: `Always`, `Never`, `IfNotPresent` | imagePullPolicy controls when kubelet pulls the kopia archive/restore image. When omitted, Kubernetes applies its default pull policy. |
-| `imagePullSecrets` | [][object](#workspace-spec-storage-archive-imagepullsecrets-items) | No | — | — | imagePullSecrets lists additional Secrets in the same namespace used to pull the archive/restore image. These are merged with any Workspace.spec.imagePullSecrets. |
+| `imagePullSecrets` | [][object](#workspace-spec-storage-archive-imagepullsecrets-items) | No | — | Each item: Map type: `atomic` | imagePullSecrets lists additional Secrets in the same namespace used to pull the archive/restore image. These are merged with any Workspace.spec.imagePullSecrets. |
 | `prefix` | string | No | — | — | prefix overrides the object-store key prefix for this Workspace's kopia repository. When omitted, defaults to "&lt;cluster&gt;/&lt;namespace&gt;/&lt;workspace&gt;". |
 | `resources` | [ResourceRequirements](https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/pod-v1/#resources) | No | — | — | resources optionally overrides the compute requests and limits of the kopia restore-home initContainer and archive-push Job container. Omitted keys fall back to the controller's RC_ARCHIVE_KOPIA_\* defaults. |
 | `restoreParallel` | integer (int32) | No | — | Minimum: 1<br>Maximum: 64 | restoreParallel optionally overrides the kopia snapshot restore concurrency (--parallel) for this Workspace. When omitted, the controller's RC_ARCHIVE_RESTORE_PARALLEL default applies. |

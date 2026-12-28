@@ -45,7 +45,7 @@ DeviceWarmPoolSpec defines a pool of pre-booted, paused Device Pods and writable
 | `driverOverride` | [object](#devicewarmpool-spec-driveroverride) | No | — | — | DriverOverride optionally overrides driver-specific tunables for warm Pods using the same DriverConfig oneof branch as DeviceDefinition.spec.driver. |
 | `gpu` | [object](#devicewarmpool-spec-gpu) | No | — | — | GPU optionally overrides GPU acceleration settings for warm Pods. |
 | `image` | string | No | — | — | Image optionally overrides the runtime container image from DeviceDefinition. |
-| `imagePullSecrets` | [][object](#devicewarmpool-spec-imagepullsecrets-items) | No | — | — | ImagePullSecrets lists Secrets used to pull runtime and ImageVolume assets. |
+| `imagePullSecrets` | [][object](#devicewarmpool-spec-imagepullsecrets-items) | No | — | Each item: Map type: `atomic` | ImagePullSecrets lists Secrets used to pull runtime and ImageVolume assets. |
 | `pauseWhenReady` | boolean | No | `true` | — | PauseWhenReady freezes each warm simulator at 0% CPU once booted to home screen so claiming Devices can resume in under 300ms without cold booting. |
 | `pod` | [object](#devicewarmpool-spec-pod) | No | — | — | Pod describes Pod-level security and scheduling overlays (hostUsers, nodeSelector, affinity, tolerations) applied on top of DeviceDefinition defaults. |
 | `replicas` | integer (int32) | Yes | — | Minimum: 0 | Replicas is the target number of available (unclaimed) pre-warmed Device Pods. |

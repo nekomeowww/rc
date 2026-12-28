@@ -162,7 +162,7 @@ StorageVolumeCapability lists supported Kubernetes PersistentVolumeModes.
 
 | Field | Type | Required | Default | Validation | Description |
 | --- | --- | --- | --- | --- | --- |
-| `modes` | []string | No | — | List type: `set` | — |
+| `modes` | []string | No | — | List type: `set`<br>Each item: Enum: `Filesystem`, `Block` | — |
 
 ### `spec.capabilities.trust` {#runtimedefinition-spec-capabilities-trust}
 
@@ -178,7 +178,7 @@ SPIFFECapability lists the SPIFFE workload identity transports supported by a Ru
 
 | Field | Type | Required | Default | Validation | Description |
 | --- | --- | --- | --- | --- | --- |
-| `modes` | []string | No | — | List type: `set` | — |
+| `modes` | []string | No | — | List type: `set`<br>Each item: Enum: `CSI`, `PodCertificate` | — |
 
 ### `spec.match` {#runtimedefinition-spec-match}
 

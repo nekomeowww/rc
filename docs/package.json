@@ -18,6 +18,7 @@
     "es-toolkit": "catalog:docs",
     "mermaid": "catalog:docs",
     "reka-ui": "catalog:docs",
+    "three": "catalog:docs",
     "vaul-vue": "catalog:docs",
     "vue": "catalog:docs",
     "vue-i18n": "catalog:docs"
@@ -27,8 +28,10 @@
     "@iconify-json/lucide": "catalog:docs",
     "@iconify-json/mingcute": "catalog:docs",
     "@proj-airi/font-lxgw-975yuan": "catalog:docs",
+    "@proj-airi/lobe-icons": "catalog:docs",
     "@types/markdown-it": "catalog:docs",
     "@types/node": "catalog:",
+    "@types/three": "catalog:docs",
     "@vue/tsconfig": "catalog:docs",
     "oxc-minify": "catalog:docs",
     "subset-font": "catalog:docs",

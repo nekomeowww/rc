@@ -41,12 +41,14 @@ catalogs:
     '@iconify-json/devicon': ^1.2.95
     '@iconify-json/lucide': ^1.2.125
     '@iconify-json/mingcute': ^1.2.10
+    '@proj-airi/lobe-icons': ^1.0.19
     # NOTICE: '@moeru/std', '@vueuse/core', and 'vue-i18n' follow the ranges of '@proj-airi/vitepress-theme',
     # so the site and the theme share one copy of each.
     '@moeru/std': 0.1.0-beta.17
     '@proj-airi/font-lxgw-975yuan': ^0.17.0
     '@proj-airi/vitepress-theme': ^0.1.1
     '@types/markdown-it': ^14.1.2
+    '@types/three': ^0.188.0
     '@vue/tsconfig': ^0.9.1
     '@vueuse/core': ^14.4.0
     animejs: ^5.1.0
@@ -55,6 +57,7 @@ catalogs:
     oxc-minify: ^0.146.0
     reka-ui: ^2.13.1
     subset-font: ^2.10.0
+    three: ^0.188.0
     unocss: 66.7.5
     # NOTICE: the same YAML plugin as `themeVitePlugins()`, so vitest loads `locales/*.yaml` as the site does.
     unplugin-yaml: ^4.2.1

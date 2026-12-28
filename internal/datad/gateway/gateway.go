@@ -87,21 +87,22 @@ type Resolver interface {
 
 // Server routes external Data Plane requests to Workspace runtime Pods.
 type Server struct {
-	resolver           Resolver
-	spiffeSource       providerspiffe.X509Source
-	spiffeTransport    http.RoundTripper
-	insecureTransport  http.RoundTripper
-	hostResolver       HostResolver
-	httpAuth           HTTPAuthenticator
-	corsAllowedOrigins []string
-	ipRateLimitRPS     float64
-	ipRateLimitBurst   int
-	bandwidthLimitBPS  int64
-	waitReadyTimeout   time.Duration
-	waiter             syncx.Poller[Target]
-	metrics            *metrics.GatewayMetrics
-	now                func() time.Time
-	echo               *echo.Echo
+	resolver             Resolver
+	spiffeSource         providerspiffe.X509Source
+	spiffeTransport      http.RoundTripper
+	spiffeHTTP1Transport http.RoundTripper
+	insecureTransport    http.RoundTripper
+	hostResolver         HostResolver
+	httpAuth             HTTPAuthenticator
+	corsAllowedOrigins   []string
+	ipRateLimitRPS       float64
+	ipRateLimitBurst     int
+	bandwidthLimitBPS    int64
+	waitReadyTimeout     time.Duration
+	waiter               syncx.Poller[Target]
+	metrics              *metrics.GatewayMetrics
+	now                  func() time.Time
+	echo                 *echo.Echo
 }
 
 // ServerOption configures optional behavior on the HTTP Data Plane Gateway.
@@ -187,7 +188,8 @@ func NewServer(resolver Resolver, spiffeSource providerspiffe.X509Source, opts .
 
 	srv.insecureTransport = newInsecureTransport()
 	if srv.spiffeSource != nil {
-		srv.spiffeTransport = newSPIFFETransport(srv.spiffeSource)
+		srv.spiffeTransport = newSPIFFETransport(srv.spiffeSource, nil, true)
+		srv.spiffeHTTP1Transport = newSPIFFETransport(srv.spiffeSource, []string{"http/1.1"}, false)
 	}
 
 	elem := echo.New()
@@ -609,7 +611,7 @@ func (s *Server) serveWorkspaceProxy(w http.ResponseWriter, r *http.Request, nam
 		).WithHeader("Retry-After", "5")
 	}
 
-	transport, scheme, useSPIFFEPool, err := s.transportFor(r.Context(), target)
+	transport, scheme, useSPIFFEPool, err := s.transportFor(r, target)
 	s.metrics.RecordConnectionDuration(r.Context(), protocol, metrics.PhaseUpstreamConnect, time.Since(upstreamConnectStart))
 
 	if err != nil {
@@ -686,13 +688,13 @@ func newInsecureTransport() http.RoundTripper {
 	return otelhttp.NewTransport(base, otelhttp.WithPropagators(telemetry.Propagator()))
 }
 
-func newSPIFFETransport(src providerspiffe.X509Source) http.RoundTripper {
+func newSPIFFETransport(src providerspiffe.X509Source, nextProtos []string, forceAttemptHTTP2 bool) http.RoundTripper {
 	dialer := &net.Dialer{
 		Timeout:   10 * time.Second,
 		KeepAlive: 30 * time.Second,
 	}
 	base := &http.Transport{
-		ForceAttemptHTTP2:   true,
+		ForceAttemptHTTP2:   forceAttemptHTTP2,
 		MaxIdleConns:        512,
 		MaxIdleConnsPerHost: 32,
 		IdleConnTimeout:     60 * time.Second,
@@ -708,7 +710,7 @@ func newSPIFFETransport(src providerspiffe.X509Source) http.RoundTripper {
 				return nil, fmt.Errorf("dial context: %w", err)
 			}
 
-			tlsCfg := providerspiffe.MTLSClientConfig(src, dt.spiffeID, nil)
+			tlsCfg := providerspiffe.MTLSClientConfig(src, dt.spiffeID, nextProtos)
 
 			tlsConn := tls.Client(rawConn, tlsCfg)
 
@@ -722,15 +724,21 @@ func newSPIFFETransport(src providerspiffe.X509Source) http.RoundTripper {
 		},
 	}
 
+	if !forceAttemptHTTP2 {
+		protocols := new(http.Protocols)
+		protocols.SetHTTP1(true)
+		base.Protocols = protocols
+	}
+
 	return otelhttp.NewTransport(base, otelhttp.WithPropagators(telemetry.Propagator()))
 }
 
-func (s *Server) transportFor(_ context.Context, target Target) (http.RoundTripper, string, bool, error) {
+func (s *Server) transportFor(r *http.Request, target Target) (http.RoundTripper, string, bool, error) {
 	if target.Insecure {
 		return s.insecureTransport, "http", false, nil
 	}
 
-	if s.spiffeTransport == nil {
+	if s.spiffeTransport == nil || s.spiffeHTTP1Transport == nil {
 		return nil, "", false, errors.New("SPIFFE X509Source is not configured on gateway")
 	}
 
@@ -738,7 +746,27 @@ func (s *Server) transportFor(_ context.Context, target Target) (http.RoundTripp
 		return nil, "", false, fmt.Errorf("target %s/%s has no SPIFFE ID", target.Namespace, target.Name)
 	}
 
+	if isUpgradeRequest(r) {
+		return s.spiffeHTTP1Transport, "https", true, nil
+	}
+
 	return s.spiffeTransport, "https", true, nil
+}
+
+func isUpgradeRequest(r *http.Request) bool {
+	if r == nil || strings.TrimSpace(r.Header.Get("Upgrade")) == "" {
+		return false
+	}
+
+	for _, connHeader := range r.Header.Values("Connection") {
+		for token := range strings.SplitSeq(connHeader, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // authenticate checks caller tokens in constant time, or verifies an E2B

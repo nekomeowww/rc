@@ -1,7 +1,7 @@
 /** A link shown in a concept's popover. */
 export interface ConceptLink {
   text: string
-  /** A relative Markdown path (`environments/README.md`, `../reference/crds/worktree.md#spec`) or `#anchor`. */
+  /** A relative Markdown path (`environments/README.md`, `../reference/crds/repositories/worktree.md#spec`) or `#anchor`. */
   link: string
 }
 

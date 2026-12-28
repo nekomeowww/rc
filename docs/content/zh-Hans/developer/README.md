@@ -13,7 +13,7 @@ const loop = [
 
 # 开发者指南
 
-这个标签页面向修改 rc 本身的人：manager、`rc-kube`、`rcctl`、CRD、Helm chart 以及这些文档。如果你只想运行 rc，请从[指南](../guide/README.md)开始。
+这个标签页面向修改 rc 本身的人：manager、`rc-kube`、`rcctl`、CRD、Helm chart 以及这些文档。如果你只想运行 rc，请从[指南](../guide/get-started/README.md)开始。
 
 这里的页面总结了 [`CONTRIBUTING.md`](../../../../CONTRIBUTING.md) 和 [`AGENTS.md`](../../../../AGENTS.md) 中的规则。这两个文件才是事实来源。本页与它们不一致时，以这两个文件为准。
 
@@ -48,19 +48,19 @@ const loop = [
 
 </Card>
 
-<Card icon="i-lucide-flask-conical" title="单元与集成测试" link="testing.md">
+<Card icon="i-lucide-flask-conical" title="单元与集成测试" link="testing/README.md">
 
 `make test`、用 `make test-integration` 运行 envtest、测试文件布局与回归测试。
 
 </Card>
 
-<Card icon="i-lucide-container" title="端到端测试" link="e2e.md">
+<Card icon="i-lucide-container" title="端到端测试" link="testing/e2e.md">
 
 两套 Kind 测试套件、它们的 make target 和变量，以及运行它们的 CI 工作流。
 
 </Card>
 
-<Card icon="i-lucide-gauge" title="基准测试" link="benchmarks.md">
+<Card icon="i-lucide-gauge" title="基准测试" link="testing/benchmarks.md">
 
 Go 微基准、Workspace 生命周期基准，以及性能结论的规则。
 

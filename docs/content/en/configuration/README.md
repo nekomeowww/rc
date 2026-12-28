@@ -52,8 +52,8 @@ rc is configured in four layers. Each layer is a different kind of object. A dif
 | Helm values | `charts/rc/values.yaml` and your values file | Platform operator | On `helm upgrade` | [Helm Chart](helm.md) | [Helm values](../reference/helm-values.md) |
 | Manager flags | The manager Deployment `args` | Platform operator | On manager restart | [Which value wins](#which-value-wins-in-the-manager) | [rc-manager](../reference/cli/rc-manager.md) |
 | `rc-manager-config` | ConfigMap in the manager namespace, key `config.yaml` | Platform operator | On save (hot reload), except `needy` | [rc-manager-config](manager-config.md) | [Fields](../reference/manager-config.md) |
-| RuntimeDefinition, DeviceDefinition | Cluster-scoped custom resources | Platform operator | On the next reconcile of each workload | [RuntimeDefinitions](runtime-definitions.md) | [RuntimeDefinition](../reference/crds/runtime-definition.md), [DeviceDefinition](../reference/crds/device-definition.md) |
-| Workspace and other specs | Namespaced custom resources | Users, agents, `rcctl` | On the next reconcile of that object | [Concepts](../guide/concepts.md) | [Custom Resources](../reference/crds/README.md) |
+| RuntimeDefinition, DeviceDefinition | Cluster-scoped custom resources | Platform operator | On the next reconcile of each workload | [RuntimeDefinitions](runtime-definitions.md) | [RuntimeDefinition](../reference/crds/configs/runtime-definition.md), [DeviceDefinition](../reference/crds/devices/device-definition.md) |
+| Workspace and other specs | Namespaced custom resources | Users, agents, `rcctl` | On the next reconcile of that object | [Concepts](../guide/get-started/concepts.md) | [Custom Resources](../reference/crds/README.md) |
 
 The Helm chart renders the ConfigMap from `managerConfig.config` and RuntimeDefinitions from `runtimeDefinitions`. So with Helm, layers 1 to 3 can come from one values file. They are still separate at run time. You can edit the ConfigMap or a RuntimeDefinition directly, and the manager reads the live object. The next `helm upgrade` writes the values file back.
 

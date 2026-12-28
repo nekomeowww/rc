@@ -149,13 +149,13 @@ Device 是一个持久的虚拟或物理设备，例如 iOS 模拟器，运行�
 `devices.rc.ayaka.io/v1alpha1` 组中的三种资源描述 <RcDevice />：
 
 <Cards min="14rem">
-  <Card icon="i-mingcute-book-2-line" title="DeviceDefinition" link="../../../reference/crds/device-definition.md" :badges="['集群级']">
+  <Card icon="i-mingcute-book-2-line" title="DeviceDefinition" link="../../../reference/crds/devices/device-definition.md" :badges="['集群级']">
     目录条目：平台（<code>AppleiOS</code>、<code>Android</code>、<code>LinuxVM</code>、<code>RaspberryPi</code>、<code>Custom</code>）、驱动、运行时镜像、外形、资源文件和端点。
   </Card>
-  <Card icon="i-mingcute-cellphone-line" title="Device" link="../../../reference/crds/device.md" :badges="['命名空间级']">
+  <Card icon="i-mingcute-cellphone-line" title="Device" link="../../../reference/crds/devices/device.md" :badges="['命名空间级']">
     从定义创建的一个实例。<code>spec.desiredState</code> 可以是 <code>Running</code>、<code>Paused</code> 或 <code>Suspended</code>。它拥有一个状态 PVC、一个 Pod、一个 Service 和访问令牌。
   </Card>
-  <Card icon="i-mingcute-flash-line" title="DeviceWarmPool" link="../../../reference/crds/device-warm-pool.md" :badges="['命名空间级']">
+  <Card icon="i-mingcute-flash-line" title="DeviceWarmPool" link="../../../reference/crds/devices/device-warm-pool.md" :badges="['命名空间级']">
     预先启动的备用 Pod（<code>spec.replicas</code>，可选暂停），新 Device 可以认领它们以跳过冷启动。
   </Card>
 </Cards>

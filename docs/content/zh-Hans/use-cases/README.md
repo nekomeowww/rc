@@ -2,7 +2,7 @@
 
 本页为 rc 上的常见工作负载指引对应的指南。
 
-每篇指南都假定集群已经在运行 rc。如果你还没有这样的集群，请先阅读[安装](../guide/deploy/installation.md)和[快速开始](../guide/quick-start.md)。
+每篇指南都假定集群已经在运行 rc。如果你还没有这样的集群，请先阅读[安装](../guide/deploy/installation.md)和[快速开始](../guide/get-started/quick-start.md)。
 
 ## 选择指南 {#pick-a-guide}
 
@@ -17,5 +17,5 @@
 
 ## 下一步 {#next-steps}
 
-- [概念](../guide/concepts.md)：这些指南用到的资源。
+- [概念](../guide/get-started/concepts.md)：这些指南用到的资源。
 - [支持矩阵](../guide/deploy/support-matrix.md)：各平台支持哪些功能。

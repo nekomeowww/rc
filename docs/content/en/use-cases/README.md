@@ -4,7 +4,7 @@ This page points you to the guide for a common workload on rc.
 
 Each guide starts from a cluster that already runs rc. If you do not have one
 yet, start with [Installation](../guide/deploy/installation.md) and the
-[Quick start](../guide/quick-start.md).
+[Quick start](../guide/get-started/quick-start.md).
 
 ## Pick a guide
 
@@ -19,5 +19,5 @@ yet, start with [Installation](../guide/deploy/installation.md) and the
 
 ## Next steps
 
-- [Concepts](../guide/concepts.md): the resources these guides use.
+- [Concepts](../guide/get-started/concepts.md): the resources these guides use.
 - [Support matrix](../guide/deploy/support-matrix.md): what each platform supports.

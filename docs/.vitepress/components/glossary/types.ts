@@ -87,7 +87,7 @@ export const familyTones: Record<TermFamily, TermTone> = {
 
 /**
  * A link target. A string is either a URL, or a Markdown source path relative to the locale
- * root (`guide/concepts.md#worktree`, `reference/crds/worktree.md`), which exists in every
+ * root (`guide/get-started/concepts.md#worktree`, `reference/crds/repositories/worktree.md`), which exists in every
  * locale and is resolved for the current one by `resolveTermLink`. A localized value gives
  * a different target per locale, for example an upstream page with a translation.
  */

@@ -2,7 +2,7 @@
 
 This section lists the rc API objects, command line flags, Helm values, and metadata keys in table form. The field, flag, and value pages are generated from the source, so they list everything the current release accepts.
 
-Use these pages to look up a field, a condition, or a label. For how to use the objects, start with the [Guide](../guide/README.md). For cluster-wide settings, see [Configuration](../configuration/README.md).
+Use these pages to look up a field, a condition, or a label. For how to use the objects, start with the [Guide](../guide/get-started/README.md). For cluster-wide settings, see [Configuration](../configuration/README.md).
 
 <Cards>
 

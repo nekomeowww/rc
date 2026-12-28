@@ -13,8 +13,8 @@ export type * from './types'
  * Mermaid nodes that name a term get its details (`./mermaid.ts`).
  *
  * Sources of the rc entries: `docs/TERMS_AND_CONCEPTS.md`, the Concepts page data
- * (`content/{en,zh-Hans}/guide/concepts.md`), the Components page data
- * (`content/{en,zh-Hans}/guide/components/README.md`), `configuration/components.md`, and
+ * (`content/{en,zh-Hans}/guide/get-started/concepts.md`), the Components page data
+ * (`content/{en,zh-Hans}/guide/get-started/components/README.md`), `configuration/components.md`, and
  * the CRD pages under `reference/crds/`. Summaries restate those pages; they make no claim
  * that the pages do not make. Kubernetes summaries restate the linked kubernetes.io page,
  * and technology summaries say only what the technology is and what rc uses it for, as the

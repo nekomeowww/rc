@@ -1,0 +1,9 @@
+icon: i-lucide-layers
+collapsed: true
+order:
+  - README
+  - envspec
+  - build
+  - capture
+  - use
+  - examples

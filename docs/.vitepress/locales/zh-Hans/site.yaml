@@ -1,0 +1,8 @@
+# .vitepress/config.ts 中导航栏、编辑链接与首页按钮的标签。
+docs: 文档
+changelog: 更新日志
+releases: 版本发布
+ecosystem: 生态
+editLink: 在 GitHub 上编辑此页
+getStarted: 开始使用
+deploy: 部署

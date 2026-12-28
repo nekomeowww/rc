@@ -1,6 +1,6 @@
 # RuntimeDefinitions
 
-This page explains what a RuntimeDefinition is, how rc picks one for a workload, and how to write one. Every field is in the [RuntimeDefinition reference](../reference/crds/runtime-definition.md).
+This page explains what a RuntimeDefinition is, how rc picks one for a workload, and how to write one. Every field is in the [RuntimeDefinition reference](../reference/crds/configs/runtime-definition.md).
 
 ## What problem they solve
 
@@ -268,6 +268,6 @@ The command changes nothing and exits `0` whatever it finds. Source: [`cmd/rc-ku
 
 ## See also
 
-- [RuntimeDefinition reference](../reference/crds/runtime-definition.md): every field.
+- [RuntimeDefinition reference](../reference/crds/configs/runtime-definition.md): every field.
 - [Choose a Runtime](../guide/deploy/runtimes/README.md): compare and install the runtimes.
 - [Isolation](../guide/operate/security/isolation.md): what each runtime isolates.

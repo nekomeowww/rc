@@ -1,0 +1,5 @@
+icon: i-lucide-flask-conical
+order:
+  - README
+  - e2e
+  - benchmarks

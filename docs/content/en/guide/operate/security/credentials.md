@@ -179,5 +179,5 @@ rc mints and revokes the credentials of [needy Actors](../../../configuration/co
 
 - [Security Model](README.md)
 - [Command Line Interface](../../cli/README.md)
-- [Custom Resources: Credential](../../../reference/crds/credential.md) and [AgentCredential](../../../reference/crds/agent-credential.md)
+- [Custom Resources: Credential](../../../reference/crds/configs/credential.md) and [AgentCredential](../../../reference/crds/configs/agent-credential.md)
 - [Sandbox Gateway & mTLS](sandbox-gateway.md): the datad access token.

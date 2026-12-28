@@ -2,7 +2,7 @@
 /**
  * An inline link that shows a preview card on hover, in the colour of its `class`:
  *
- *   <Peekable href="/en/guide/concepts#repository" class="text-amber-700 dark:text-amber-300">
+ *   <Peekable href="/en/guide/get-started/concepts#repository" class="text-amber-700 dark:text-amber-300">
  *     <span class="i-mingcute-folder-git-line" /> Repository
  *     <template #peek>A named mirror of a Git remote …</template>
  *   </Peekable>

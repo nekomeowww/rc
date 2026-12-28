@@ -282,5 +282,5 @@ Workspace 在 `spec.environments` 中列出它的环境，每个条目有一个 
 
 - [从 EnvSpec 构建环境](../guide/environments/build.md#build-an-environment-from-an-envspec)：运行一个 EnvSpec。
 - [提交如何提议 EnvSpec](../guide/environments/capture.md#how-a-commit-proposes-an-envspec)：提交得到的 EnvSpec 从何而来。
-- [WorkspaceEnvironment](crds/workspace-environment.md)：资源的每个字段。
+- [WorkspaceEnvironment](crds/workspaces/workspace-environment.md)：资源的每个字段。
 - [EnvSpec 设计说明](../../../ai/references/envspec/INDEX.md)：EnvSpec 为什么是现在这个样子。

@@ -8,7 +8,7 @@ flag of every command is in the [`rcctl` reference](../../reference/cli/rcctl.md
 kubeconfig, so it works wherever `kubectl` works, and it needs no extra server.
 It creates and reads rc resources (<RcRepository>Repositories</RcRepository>, <RcWorktree>Worktrees</RcWorktree>, <RcWorkspace>Workspaces</RcWorkspace>, and so
 on), and reaches running Workspaces through <KubernetesPod /> exec. If you are new to rc,
-start with the [Quick start](../quick-start.md) and the [Concepts](../concepts.md).
+start with the [Quick start](../get-started/quick-start.md) and the [Concepts](../get-started/concepts.md).
 
 ## Install {#install}
 

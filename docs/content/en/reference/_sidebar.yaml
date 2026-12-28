@@ -1,0 +1,9 @@
+icon: i-lucide-library
+order:
+  - README
+  - crds
+  - cli
+  - helm-values
+  - manager-config
+  - labels-and-annotations
+  - envspec

@@ -1,0 +1,8 @@
+icon: i-lucide-sliders-horizontal
+order:
+  - README
+  - components
+  - helm
+  - manager-config
+  - runtime-definitions
+  - rollouts

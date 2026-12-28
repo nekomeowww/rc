@@ -4,7 +4,7 @@ SSH, the <TechE2B /> SDK (`envd`), and the <TechOpenSandbox /> SDK (`execd`) all
 through <RcDatad />. datad is rc's dedicated data plane of sandboxes. It has
 two parts: the <RcSandboxGateway />, the public entry point that clients connect
 to, and the servers that `rc-kube` runs in each <RcWorkspacePod />. See
-[datad](../concepts.md#datad) for the concept.
+[datad](../get-started/concepts.md#datad) for the concept.
 
 Check the list below before you follow the page for your client. The rest of
 this page shows how datad works, what a cluster operator sets up, how to turn

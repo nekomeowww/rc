@@ -6,7 +6,7 @@
 
 ## 前提条件 {#prerequisites}
 
-- `rcctl`，以及一个已安装 rc 的集群。参见[快速开始](../quick-start.md)。
+- `rcctl`，以及一个已安装 rc 的集群。参见[快速开始](../get-started/quick-start.md)。
 - 一个支持 <KubernetesCSIVolumeClone>CSI 卷克隆</KubernetesCSIVolumeClone>的 <KubernetesStorageClass />。参见
   [存储卷](../operate/storage-volumes.md#storageclass-requirements)。
 
@@ -143,6 +143,6 @@ Workspace 首次使用某个环境时，会固定该环境的当前 Revision。�
 ## 下一步 {#next-steps}
 
 - [`rcctl env`](../cli/env.md)：命令行中的环境命令。
-- [概念](../concepts.md)：环境与 Workspace 的关系。
+- [概念](../get-started/concepts.md)：环境与 Workspace 的关系。
 - [存储卷](../operate/storage-volumes.md)：环境卷使用的卷模式。
 - [EnvSpec 设计说明](../../../../ai/references/envspec/INDEX.md)：EnvSpec 为什么是现在这个样子。

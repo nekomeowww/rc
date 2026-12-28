@@ -1,0 +1,12 @@
+icon: i-lucide-activity
+collapsed: true
+order:
+  - README
+  - storage-volumes
+  - storage-archive
+  - warm-pools
+  - registries-and-upgrades
+  - observability
+  - performance
+  - doctor
+  - security

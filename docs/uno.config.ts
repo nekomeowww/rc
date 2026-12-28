@@ -1,12 +1,16 @@
 import { presetAiriTheme, themeContentGlobs } from '@proj-airi/vitepress-theme/unocss'
-import { readFileSync } from 'node:fs'
+import { globSync, readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 
 import { defineConfig, transformerDirectives, transformerVariantGroup } from 'unocss'
 
-// NOTICE: sidebar icons are class names inside `.vitepress/config.ts`, which the content
-// filesystem scan does not pick up reliably, so an icon that appears nowhere else in the
-// site would ship without CSS. Safelist every `i-lucide-*` class that the config names.
-const sidebarIcons = [...new Set(readFileSync(new URL('./.vitepress/config.ts', import.meta.url), 'utf8').match(/i-lucide-[a-z0-9-]+/g) ?? [])]
+// NOTICE: sidebar icons are class names in the `_sidebar.yaml` files of `content/en`, which the
+// content filesystem scan does not read, so an icon that appears nowhere else in the site would
+// ship without CSS. Safelist every `i-lucide-*` class those files name.
+const sidebarIcons = [...new Set(
+  globSync('content/en/**/_sidebar.yaml', { cwd: fileURLToPath(new URL('.', import.meta.url)) })
+    .flatMap(file => readFileSync(new URL(file, import.meta.url), 'utf8').match(/i-lucide-[a-z0-9-]+/g) ?? []),
+)]
 
 // NOTICE: glossary icons are data in `components/glossary/terms/`, and `<Term>` renders them
 // from a bound class, so safelist every icon those files name. The files are read as text so

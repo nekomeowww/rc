@@ -11,7 +11,7 @@ KVM 是 Linux 内核中的虚拟化程序。Pod 要用硬件加速启动虚拟�
 | <TechKata>Kata</TechKata> CLH <RcWorkspace />（`kata-clh-runtime-rs`） | 每个 <KubernetesPod /> 都是一台 Cloud Hypervisor 微虚拟机 | Kata 运行时只安装在 KVM <KubernetesNode>节点</KubernetesNode>上；<RcRuntimeDefinition /> 可以再加一个节点选择器 | [支持矩阵](../support-matrix.md)中为 GA（多租户） |
 | <RcActor>needy Actor</RcActor> runner Pod | 每个 actor 运行在一台 <TechFirecracker /> 微虚拟机中（`linux-firecracker` actor 驱动） | `needy.kvmResource`、`needy.kvmNodeSelector`、`needy.kvmTolerations`、`needy.kvmGroup` | 仅有 fake client 和 schema 测试 |
 | needy daemon（可选） | 构建尚未构建的镜像层 | `needy.daemonKvm: true` | 同上 |
-| <TechAndroid /> 和 QEMU <RcDevice /> | 它们的驱动设置了 `requireKvm`，默认值为 `true` | <RcDeviceDefinition /> 的驱动配置 | **提议中**，见[概念](../../concepts.md#devices) |
+| <TechAndroid /> 和 QEMU <RcDevice /> | 它们的驱动设置了 `requireKvm`，默认值为 `true` | <RcDeviceDefinition /> 的驱动配置 | **提议中**，见[概念](../../get-started/concepts.md#devices) |
 
 以下两种情况不需要节点上的 KVM：
 

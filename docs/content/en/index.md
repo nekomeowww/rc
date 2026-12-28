@@ -19,7 +19,7 @@ features:
   - icon: i-lucide-git-branch
     title: Git-native storage
     details: Mirror once. Branch Worktrees as volume clones.
-    link: /en/guide/concepts
+    link: /en/guide/get-started/concepts
   - icon: i-lucide-box
     title: Persistent Workspaces
     details: Home, credentials, and processes outlive the terminal.
@@ -45,7 +45,7 @@ quickstart:
   lead: Mirror once, branch a Worktree, and attach to a Workspace that keeps running after you leave.
   link:
     text: Read the quick start
-    link: /en/guide/quick-start
+    link: /en/guide/get-started/quick-start
   steps:
     - label: Install rcctl
       command: brew install --cask nekomeowww/rc/rcctl

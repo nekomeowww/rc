@@ -1,0 +1,7 @@
+icon: i-lucide-boxes
+order:
+  - README
+  - workspaces
+  - repositories
+  - devices
+  - configs

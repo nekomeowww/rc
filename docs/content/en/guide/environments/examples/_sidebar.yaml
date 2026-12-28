@@ -1,0 +1,9 @@
+collapsed: true
+order:
+  - README
+  - nodejs-and-python
+  - go-toolchain
+  - system-packages-and-dotfiles
+  - devcontainer
+  - pytorch
+  - prefix-by-hand

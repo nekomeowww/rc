@@ -109,7 +109,7 @@ export function itemToneClass(item: ComponentItem, groupIndex: number): string {
 
 /**
  * The anchor of a card: its glossary term's id, so a term links to
- * `guide/components/README.md#<id>` and lands on its card.
+ * `guide/get-started/components/README.md#<id>` and lands on its card.
  */
 export function itemAnchor(item: ComponentItem): string | undefined {
   return itemTerm(item)?.id

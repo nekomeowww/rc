@@ -56,7 +56,9 @@ func newTree(t *testing.T) *cobra.Command {
 		Example: "tool workspace get demo",
 		Run:     func(*cobra.Command, []string) {},
 	}
-	get.Flags().String("cache", filepath.Join(home, ".tool"), "Cache directory")
+	// NOTICE: joined with "/" rather than filepath.Join, so the expected default
+	// is the same on Windows, where filepath.Join would use a backslash.
+	get.Flags().String("cache", home+"/.tool", "Cache directory")
 	get.Flags().String("socket", "/run/tool.sock", "Socket path")
 	get.Flags().Bool("secret", false, "Hidden flag")
 	require.NoError(t, get.Flags().MarkHidden("secret"))

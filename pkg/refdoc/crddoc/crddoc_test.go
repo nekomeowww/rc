@@ -120,6 +120,9 @@ spec:
             properties:
               phase:
                 type: string
+                enum:
+                - ""
+                - Ready
 `
 
 func writeCRD(t *testing.T) string {
@@ -188,6 +191,16 @@ func TestRender(t *testing.T) {
 		assert.Contains(t, page, "| `size` | integer | No | — | Minimum: 1 | — |")
 		assert.Contains(t, page, "| `labels` | map[string]string | No | — | — | — |")
 		assert.Contains(t, page, "- `self.mode == 'A' || has(self.size)`: size is required unless mode is A")
+	})
+
+	// ROOT CAUSE:
+	//
+	// Removing the quotes from an empty enum string left two adjacent
+	// backticks in the table. Keep the JSON quotes to show the allowed value.
+	t.Run("shows the empty string alongside named enum values", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Contains(t, page, "| `phase` | string | No | — | Enum: `\"\"`, `Ready` | — |")
 	})
 
 	t.Run("shows each item constraint separately from list bounds", func(t *testing.T) {

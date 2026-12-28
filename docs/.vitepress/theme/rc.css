@@ -23,7 +23,7 @@
   --primary: 240 6% 12%;
   --primary-foreground: 0 0% 98%;
 
-  --secondary: 240 5% 96%;
+  --secondary: 240 5% 97%;
   --muted: 240 5% 94%;
   --muted-foreground: 240 4% 42%;
   --border: 240 6% 90%;
@@ -68,6 +68,10 @@
 html[data-input-modality='keyboard'] :focus-visible:not(input, textarea, [contenteditable='true'], [role='dialog']),
 html[data-input-modality='keyboard'] label:has(> .sr-only:focus-visible) {
   outline-color: hsl(var(--rc-accent));
+}
+
+pre.shiki.shiki-themes.catppuccin-latte.catppuccin-mocha {
+  background-color: #f3f4f7;
 }
 
 ::selection {

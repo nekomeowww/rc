@@ -34,6 +34,8 @@ import (
 const (
 	testNamespace     = "team-a"
 	testWorkspaceName = "dev-1"
+	// testWorkspaceKey is the "<namespace>/<name>" key of the test Workspace in a resolver.
+	testWorkspaceKey = testNamespace + "/" + testWorkspaceName
 )
 
 func TestKubernetesResolverDetectsSPIFFEVolume(t *testing.T) {

@@ -1,8 +1,9 @@
 import { presetAiriTheme, themeContentGlobs } from '@proj-airi/vitepress-theme/unocss'
 import { globSync, readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 
-import { defineConfig, transformerDirectives, transformerVariantGroup } from 'unocss'
+import { defineConfig, presetIcons, transformerDirectives, transformerVariantGroup } from 'unocss'
 
 // NOTICE: sidebar icons are class names in the `_sidebar.yaml` files of `content/en`, which the
 // content filesystem scan does not read, so an icon that appears nowhere else in the site would
@@ -40,6 +41,18 @@ export default defineConfig({
   safelist: [...sidebarIcons, ...glossaryClasses],
   presets: [
     presetAiriTheme(),
+    // NOTICE: `@proj-airi/lobe-icons` is an Iconify JSON set that is not published as
+    // `@iconify-json/*`, so the theme's icon preset cannot find it on its own. UnoCSS drops a
+    // preset whose name it has already seen, and the theme already brings `presetIcons`, so
+    // this one is renamed to load next to it.
+    {
+      ...presetIcons({
+        collections: {
+          'lobe-icons': () => JSON.parse(readFileSync(createRequire(import.meta.url).resolve('@proj-airi/lobe-icons/icons.json'), 'utf8')),
+        },
+      }),
+      name: 'rc:lobe-icons',
+    },
   ],
   theme: {
     fontFamily: {

@@ -1,3 +1,5 @@
 # Text of `components/Home.vue`. Page text stays in the landing page's frontmatter.
 # The screen reader label of a copy button.
 copy-command: 'Copy: {command}'
+# The screen reader label of the chapter list beside the factory floor.
+chapters: 章节

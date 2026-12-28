@@ -1,12 +1,16 @@
 <script setup lang="ts">
-import type { HeroBlockId, HeroTone, TagSide } from './home/hero-figure'
+import type { ChapterId, EntityKind, FloorStats } from './home/factory/layout'
+import type { Factory, HoverInfo } from './home/factory/scene'
 
+import { useEventListener, useIntersectionObserver, useLocalStorage, useMediaQuery, useResizeObserver } from '@vueuse/core'
 import { useData, withBase } from 'vitepress'
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { useCopyFeedback } from '../composables/use-copy-feedback'
-import { conveyorPaths, decals, delay, gridLines, shapes, stageStyle, tags, tether, viewBox } from './home/hero-figure'
+import { agents, chapterAt, chapters as chapterOrder, kindsOf, runtimes } from './home/factory/layout'
+
+type StoryChapterId = Exclude<ChapterId, 'hero'>
 
 interface LinkCard {
   icon: string
@@ -26,8 +30,38 @@ interface FooterLink {
   link: string
 }
 
-const { theme, frontmatter } = useData()
+interface Chapter {
+  id: StoryChapterId
+  kicker: string
+  title: string
+  body: string
+  command?: string
+  link?: FooterLink
+  /** Colour key shown under the text: the runtimes or the agents on the floor. */
+  legend?: 'runtimes' | 'agents'
+}
+
+interface Thing {
+  title: string
+  body: string
+}
+
+/**
+ * An icon that stands for a chapter in its text panel. A monochrome dark logo sets `invert`
+ * so it stays visible in the dark theme.
+ */
+interface Mark {
+  /** An icon class, or a logo image under `content/public` (see `logos/runtimes/SOURCES.md`). */
+  icon?: string
+  image?: string
+  invert?: boolean
+}
+
+/* Page content, from the frontmatter. */
+
+const { theme, frontmatter, isDark } = useData()
 const { t } = useI18n()
+const { copy, isCopied } = useCopyFeedback()
 
 const hero = computed(() => frontmatter.value.hero ?? {})
 const buttons = computed(() => theme.value.homepage?.buttons ?? [])
@@ -37,7 +71,10 @@ const steps = computed<Step[]>(() => quickstart.value.steps ?? [])
 const connect = computed<LinkCard[]>(() => frontmatter.value.connect ?? [])
 const footer = computed(() => frontmatter.value.footer ?? {})
 const footerLinks = computed<FooterLink[]>(() => footer.value.links ?? [])
-const labels = computed<Record<string, string>>(() => frontmatter.value.blocks ?? {})
+const story = computed(() => frontmatter.value.story ?? {})
+const chapters = computed<Chapter[]>(() => story.value.chapters ?? [])
+const things = computed<Partial<Record<EntityKind, Thing>>>(() => story.value.things ?? {})
+const statLabels = computed<Partial<Record<keyof FloorStats, string>>>(() => story.value.stats ?? {})
 
 function isExternal(link: string) {
   return /^https?:/.test(link)
@@ -47,92 +84,204 @@ function href(link: string) {
   return isExternal(link) ? link : withBase(link)
 }
 
-const { copy, isCopied } = useCopyFeedback()
+// The theme keeps its own reduce-motion switch next to the system setting.
+const systemReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
+const themeReducedMotion = useLocalStorage('docs:settings/reduce-motion', false)
+const still = computed(() => systemReducedMotion.value || themeReducedMotion.value)
+const wide = useMediaQuery('(min-width: 1024px)')
 
 /*
- * Colours of the page. The illustration's faces take HSL triplets; the surface is a soft
- * tint off the page colour (as in `Card.vue`). No 1px borders on the landing page: buttons,
- * cards, the install line, and the terminal sit on `--rc-home-surface` and turn to an accent
- * tint on hover.
+ * The scroll story: a sticky stage under the theme's header shows the factory floor, and one
+ * viewport-tall block per chapter scrolls over it. Scroll progress across the whole story
+ * drives the camera (`layout.ts`), so chapter k is in focus when its block fills the stage.
  */
+
+// NOTICE: the height of the theme's header; the template's `68px` classes repeat it.
+const headerHeight = 68
+
+const storyEl = ref<HTMLElement>()
+const progress = ref(0)
+const active = computed(() => chapterAt(progress.value))
+const storyHeight = computed(() => `calc(${chapterOrder.length} * (100svh - ${headerHeight}px))`)
+
+const railChapters = computed(() => [
+  { id: 'hero' as ChapterId, name: hero.value.kicker ?? '' },
+  ...chapters.value.map(c => ({ id: c.id as ChapterId, name: kickerName(c.kicker) })),
+])
+
+function stageHeight() {
+  return window.innerHeight - headerHeight
+}
+
+function measure() {
+  const el = storyEl.value
+  if (!el)
+    return
+  const rect = el.getBoundingClientRect()
+  progress.value = Math.min(1, Math.max(0, (headerHeight - rect.top) / Math.max(rect.height - stageHeight(), 1)))
+  factory.value?.setProgress(progress.value)
+}
+
+/** Scrolls to the point where chapter `index` is in focus, the same mapping `measure` reads. */
+function goToChapter(index: number) {
+  const el = storyEl.value
+  if (!el)
+    return
+  const top = el.getBoundingClientRect().top + window.scrollY
+  const range = el.offsetHeight - stageHeight()
+  window.scrollTo({ top: top - headerHeight + range * (index / (chapterOrder.length - 1)), behavior: still.value ? 'auto' : 'smooth' })
+}
+
+function chapterClasses(id: ChapterId) {
+  return active.value === id ? 'opacity-100 translate-y-0' : 'opacity-20 translate-y-3'
+}
+
+/* The factory floor: the three.js scene on the stage, its labels, hover card, and stats. */
+
+const canvasEl = ref<HTMLCanvasElement>()
+const labelLayer = ref<HTMLElement>()
+const factory = shallowRef<Factory | null>(null)
+const webgl = ref(true)
+const stats = ref<FloorStats>()
+const hover = shallowRef<{ info: HoverInfo, x: number, y: number } | null>(null)
+const hoverThing = computed(() => (hover.value ? things.value[hover.value.info.kind] : undefined))
+const highlightedKind = ref<EntityKind | null>(null)
+
+let disposed = false
+
+onMounted(async () => {
+  // three.js only loads in the browser, after the page is interactive.
+  const { createFactory } = await import('./home/factory/scene')
+  if (disposed || !canvasEl.value || !labelLayer.value)
+    return
+  factory.value = createFactory(canvasEl.value, {
+    dark: isDark.value,
+    still: still.value,
+    labelLayer: labelLayer.value,
+    focusShift: () => (wide.value ? { x: 0.2, y: 0 } : { x: 0, y: 0.2 }),
+    onStats: (s) => {
+      stats.value = s
+    },
+    onHover: (info, x, y) => {
+      if (!info && !hover.value)
+        return
+      hover.value = info ? { info, x, y } : null
+    },
+  })
+  webgl.value = factory.value !== null
+  measure()
+  if (!still.value)
+    factory.value?.start()
+})
+
+onBeforeUnmount(() => {
+  disposed = true
+  factory.value?.dispose()
+})
+
+watch(isDark, dark => factory.value?.setDark(dark))
+useEventListener('scroll', measure, { passive: true })
+useResizeObserver(canvasEl, () => factory.value?.resize())
+useIntersectionObserver(storyEl, ([entry]) => {
+  if (still.value)
+    return
+  if (entry?.isIntersecting)
+    factory.value?.start()
+  else
+    factory.value?.stop()
+})
+
+function highlight(kind: EntityKind | null) {
+  highlightedKind.value = kind
+  factory.value?.highlight(kind ? [kind] : null)
+}
+
+/* Chapter panels. */
+
+/** The name of a chapter, from its kicker (`01 · Repository`); its icons stand in for the number. */
+function kickerName(kicker: string) {
+  const [first, ...rest] = kicker.split('·').map(part => part.trim())
+  return rest.length ? rest.join(' · ') : first
+}
+
+/** The things each chapter builds, for the chips that point them out on the floor. */
+const floorThings = computed(() => Object.fromEntries(chapters.value.map(chapter => [
+  chapter.id,
+  kindsOf(chapter.id).flatMap((kind) => {
+    const thing = things.value[kind]
+    return thing ? [{ kind, title: thing.title }] : []
+  }),
+])) as Partial<Record<StoryChapterId, { kind: EntityKind, title: string }[]>>)
+
+const legends = {
+  runtimes: Object.values(runtimes),
+  agents: Object.values(agents),
+}
+
+/*
+ * Icons that stand for each chapter in its text panel: the Git hosts a Repository mirrors, the
+ * toolchains an Environment builds, the operating systems Workspaces run, and so on.
+ */
+const chapterMarks: Record<StoryChapterId, Mark[]> = {
+  repository: [
+    { icon: 'i-devicon-github', invert: true },
+    { icon: 'i-devicon-gitlab' },
+    { icon: 'i-devicon-bitbucket' },
+  ],
+  worktree: [
+    { icon: 'i-mingcute-git-branch-line' },
+  ],
+  environment: [
+    { icon: 'i-devicon-go' },
+    { icon: 'i-devicon-nodejs' },
+    { icon: 'i-devicon-python' },
+    { icon: 'i-devicon-rust', invert: true },
+    { icon: 'i-devicon-typescript' },
+  ],
+  workspace: [
+    { image: '/logos/runtimes/runc.svg' },
+    { image: '/logos/runtimes/gvisor.png' },
+    { image: '/logos/runtimes/kata-containers.png' },
+    { icon: 'i-devicon-windows11' },
+  ],
+  agent: [
+    { icon: 'i-lobe-icons-claudecode-color' },
+    { icon: 'i-lobe-icons-codex-color' },
+    { icon: 'i-lobe-icons-geminicli-color' },
+    { icon: 'i-lobe-icons-opencode' },
+  ],
+  device: [
+    { icon: 'i-devicon-xcode' },
+    { icon: 'i-devicon-swift' },
+  ],
+  features: [
+    { icon: 'i-devicon-docker' },
+    { icon: 'i-lobe-icons-nvidia-color' },
+    { icon: 'i-devicon-linux' },
+  ],
+  gateway: [
+    { icon: 'i-mingcute-terminal-box-line' },
+    { icon: 'i-mingcute-safe-lock-line' },
+    { icon: 'i-mingcute-code-line' },
+  ],
+  field: [
+    { icon: 'i-devicon-kubernetes' },
+  ],
+}
+
+/* Static classes shared by several elements. */
+
+const statKeys = [
+  'repositories',
+  'worktrees',
+  'workspaces',
+  'agents',
+] as const
+
 const paletteClasses = [
-  '[--rc-face-top:0_0%_100%]',
-  '[--rc-face-left:240_5%_95%]',
-  '[--rc-face-right:240_5%_89%]',
-  '[--rc-face-stroke:240_5%_80%]',
-  '[--rc-plate-top:240_5%_97%]',
-  '[--rc-plate-side:240_5%_91%]',
-  '[--rc-accent-left:262_75%_50%]',
-  '[--rc-accent-right:263_70%_40%]',
   '[--rc-home-surface:hsl(var(--secondary)/0.85)]',
-  'dark:[--rc-face-top:240_4%_18%]',
-  'dark:[--rc-face-left:240_4%_12%]',
-  'dark:[--rc-face-right:240_5%_9%]',
-  'dark:[--rc-face-stroke:240_4%_26%]',
-  'dark:[--rc-plate-top:240_5%_9%]',
-  'dark:[--rc-plate-side:240_5%_6%]',
-  'dark:[--rc-accent-left:262_70%_52%]',
-  'dark:[--rc-accent-right:263_65%_38%]',
   'dark:[--rc-home-surface:hsl(var(--secondary)/0.55)]',
 ]
-
-/** Fill of each face and the edge colour, by block tone. */
-const faceClasses: Record<HeroTone, { top: string, left: string, right: string, stroke: string }> = {
-  plate: {
-    top: 'fill-[hsl(var(--rc-plate-top))]',
-    left: 'fill-[hsl(var(--rc-plate-side))]',
-    right: 'fill-[hsl(var(--rc-plate-side))]',
-    stroke: 'stroke-[hsl(var(--rc-face-stroke))]',
-  },
-  block: {
-    top: 'fill-[hsl(var(--rc-face-top))]',
-    left: 'fill-[hsl(var(--rc-face-left))]',
-    right: 'fill-[hsl(var(--rc-face-right))]',
-    stroke: 'stroke-[hsl(var(--rc-face-stroke))]',
-  },
-  env: {
-    top: 'fill-[hsl(var(--rc-face-left))]',
-    left: 'fill-[hsl(var(--rc-face-left))]',
-    right: 'fill-[hsl(var(--rc-face-right))]',
-    stroke: 'stroke-[hsl(var(--rc-face-stroke))]',
-  },
-  accent: {
-    top: 'fill-[hsl(var(--rc-accent))]',
-    left: 'fill-[hsl(var(--rc-accent-left))]',
-    right: 'fill-[hsl(var(--rc-accent-right))]',
-    stroke: 'stroke-[hsl(var(--rc-accent-right))]',
-  },
-}
-
-function faceClass(tone: HeroTone, face: 'top' | 'left' | 'right') {
-  return [faceClasses[tone][face], faceClasses[tone].stroke, '[stroke-width:1]', '[stroke-linejoin:round]']
-}
-
-const tagSideClasses: Record<TagSide, string> = {
-  up: '[transform:translate(-50%,calc(-100%-0.6em))]',
-  down: '[transform:translate(-50%,0.6em)]',
-  left: '[transform:translate(calc(-100%-0.8em),-50%)]',
-  right: '[transform:translate(0.8em,-50%)]',
-}
-
-function tagClasses(id: HeroBlockId, side: TagSide) {
-  return [
-    'rc-tag',
-    'absolute',
-    'py-[0.2em]',
-    'px-[0.6em]',
-    'rounded-full',
-    '[font-family:DM_Mono,ui-monospace,monospace]',
-    'text-[clamp(0.625rem,2.3cqw,0.78rem)]',
-    'leading-[1.4]',
-    'whitespace-nowrap',
-    'backdrop-blur-[4px]',
-    tagSideClasses[side],
-    ...id === 'workspace'
-      ? ['bg-[hsl(var(--rc-accent)/0.14)]', 'text-[hsl(var(--rc-accent-text))]']
-      : ['bg-background/85', 'text-muted-foreground'],
-  ]
-}
 
 const cardClasses = [
   // `rc-home-card` stays for the hover outline in `theme/rc.css`.
@@ -160,176 +309,278 @@ const iconClasses = [
 </script>
 
 <template>
-  <div class="relative w-full flex flex-1 flex-col overflow-hidden" :class="paletteClasses">
-    <div
-      :class="[
-        'pointer-events-none',
-        'absolute',
-        'inset-x-0',
-        'top-0',
-        'h-[900px]',
-        '-z-10',
-        '[background-image:linear-gradient(to_right,hsl(var(--rc-grid)/0.055)_1px,transparent_1px),linear-gradient(to_bottom,hsl(var(--rc-grid)/0.055)_1px,transparent_1px)]',
-        '[background-size:44px_44px]',
-        '[mask-image:radial-gradient(ellipse_75%_60%_at_60%_25%,black_25%,transparent_75%)]',
-      ]"
-      aria-hidden="true"
-    />
-
-    <!-- Hero -->
-    <section class="mx-auto max-w-[1200px] w-full grid grid-cols-1 items-center gap-10 px-6 pb-16 pt-12 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] lg:gap-0 md:pb-24 md:pt-20">
-      <div class="rc-rise flex flex-col items-start gap-6">
-        <span class="inline-flex items-center gap-2 rounded-full bg-[var(--rc-home-surface)] px-3 py-1 text-xs text-muted-foreground font-mono tracking-wide backdrop-blur-[6px]">
-          <span
-            :class="[
-              'w-[0.4375rem]',
-              'h-[0.4375rem]',
-              'rounded-full',
-              'bg-[hsl(var(--rc-accent))]',
-              'outline-solid',
-              'outline-[3px]',
-              'outline-[hsl(var(--rc-accent)/0.18)]',
-            ]"
-            aria-hidden="true"
-          />
-          {{ hero.kicker }}
-        </span>
-        <h1 class="text-[2.5rem] font-bold leading-[1.04] tracking-[-0.035em] sm:text-6xl xl:text-[3.9rem]">
-          {{ hero.title }}
-          <span class="block text-[hsl(var(--rc-accent-text))]">{{ hero.accent }}</span>
-        </h1>
-        <p class="max-w-[30rem] text-pretty text-lg text-muted-foreground leading-relaxed">
-          {{ hero.tagline }}
-        </p>
-        <div class="flex flex-wrap items-center gap-3">
-          <a
-            v-for="button of buttons"
-            :key="button.text"
-            :href="button.link"
-            :target="button.target"
-            :rel="button.target ? 'noreferrer' : undefined"
-            :class="button.primary
-              ? ['bg-[hsl(var(--rc-accent))]', 'text-[hsl(var(--rc-accent-foreground))]', 'hover:bg-[hsl(var(--rc-accent)/0.9)]']
-              : ['bg-[var(--rc-home-surface)]', 'text-foreground', 'hover:bg-[hsl(var(--rc-accent)/0.12)]']"
-            class="group inline-flex items-center gap-2 rounded-xl px-5 py-3 text-sm font-semibold transition duration-200"
-          >
-            <span v-if="button.link?.includes('github.com')" class="i-lucide-github text-base" aria-hidden="true" />
-            {{ button.text }}
-            <span v-if="button.primary" class="i-lucide-arrow-right text-base transition-transform duration-200 group-hover:translate-x-0.5" aria-hidden="true" />
-          </a>
-        </div>
-        <button
-          v-if="hero.install"
-          type="button"
-          class="group max-w-full inline-flex items-center gap-3 rounded-xl bg-[var(--rc-home-surface)] py-2.5 pl-4 pr-3 text-left text-sm font-mono backdrop-blur hover:bg-[hsl(var(--rc-accent)/0.1)]"
-          :aria-label="t('rc.home.copy-command', { command: hero.install })"
-          @click="copy(hero.install)"
-        >
-          <span class="select-none text-muted-foreground/70" aria-hidden="true">$</span>
-          <span class="truncate">{{ hero.install }}</span>
-          <span
-            :class="isCopied(hero.install) ? 'i-lucide-check text-[hsl(var(--rc-accent-text))]' : 'i-lucide-copy text-muted-foreground'"
-            class="flex-none text-base"
-            aria-hidden="true"
-          />
-        </button>
-      </div>
-
-      <div class="relative min-w-0">
+  <!-- The landing page reads in the docs' body font; only the theme's nav keeps the rounded one. -->
+  <div class="relative w-full flex flex-1 flex-col overflow-x-clip font-sans" :class="paletteClasses">
+    <!-- Hero and the scroll story over the factory floor -->
+    <section ref="storyEl" class="relative" :style="{ height: storyHeight }">
+      <div class="sticky top-[68px] h-[calc(100svh-68px)] overflow-hidden" role="img" :aria-label="hero.figureLabel">
         <div
+          v-if="!webgl"
+          class="absolute inset-0 [background:radial-gradient(ellipse_55%_50%_at_62%_50%,hsl(var(--rc-accent)/0.14),transparent_70%)]"
+          aria-hidden="true"
+        />
+        <canvas ref="canvasEl" class="rc-factory absolute inset-0 h-full w-full" aria-hidden="true" />
+        <div class="rc-factory-blur pointer-events-none absolute inset-0" aria-hidden="true" />
+        <!-- Open text on large screens reads over a soft wash instead of a card. -->
+        <div
+          class="pointer-events-none absolute inset-y-0 left-0 hidden w-[56%] lg:block [background:linear-gradient(90deg,hsl(var(--background))_0%,hsl(var(--background)/0.88)_38%,hsl(var(--background)/0.5)_62%,transparent)]"
+          aria-hidden="true"
+        />
+        <div ref="labelLayer" class="pointer-events-none absolute inset-0" aria-hidden="true" />
+        <div
+          v-if="hover && hoverThing"
           :class="[
             'pointer-events-none',
             'absolute',
-            'inset-0',
-            '-z-1',
-            '[background:radial-gradient(ellipse_55%_50%_at_62%_58%,hsl(var(--rc-accent)/0.16),transparent_70%)]',
-            '[filter:blur(8px)]',
+            'z-10',
+            'w-64',
+            'flex',
+            'flex-col',
+            'gap-1',
+            'rounded-xl',
+            'bg-background/95',
+            'px-4',
+            'py-3',
+            'text-sm',
+            'shadow-[0_12px_32px_hsl(240_6%_5%/0.18)]',
+            'backdrop-blur',
+          ]"
+          :style="{ left: `${hover.x + 18}px`, top: `${hover.y + 18}px` }"
+          aria-hidden="true"
+        >
+          <span class="text-foreground font-semibold">{{ hoverThing.title }}<span v-if="hover.info.label" class="ml-2 text-xs text-muted-foreground font-normal">{{ hover.info.label }}</span></span>
+          <span class="text-muted-foreground leading-relaxed">{{ hoverThing.body }}</span>
+        </div>
+        <nav
+          v-if="webgl"
+          class="pointer-events-none absolute right-4 top-1/2 hidden -translate-y-1/2 lg:block"
+          :aria-label="t('rc.home.chapters')"
+        >
+          <ol class="m-0 flex flex-col list-none items-end gap-1 p-0">
+            <li v-for="(item, index) of railChapters" :key="item.id">
+              <button
+                type="button"
+                class="group/rail relative pointer-events-auto flex items-center py-1.5 pl-2 text-xs"
+                :aria-current="active === item.id ? 'step' : undefined"
+                @click="goToChapter(index)"
+              >
+                <span
+                  class="pointer-events-none absolute right-full mr-2 whitespace-nowrap rounded-full bg-background/85 px-2 py-0.5 text-foreground opacity-0 backdrop-blur transition-opacity duration-300 group-hover/rail:opacity-100 group-focus-visible/rail:opacity-100"
+                >{{ index === 0 ? 'rc' : item.name }}</span>
+                <span
+                  class="h-[3px] rounded-full transition-all duration-300"
+                  :class="active === item.id ? 'w-8 bg-[hsl(var(--rc-accent))]' : 'w-3 bg-muted-foreground/35 group-hover/rail:w-5'"
+                  aria-hidden="true"
+                />
+              </button>
+            </li>
+          </ol>
+        </nav>
+        <dl
+          v-if="stats && webgl"
+          :class="[
+            'absolute',
+            'bottom-6',
+            'right-6',
+            'hidden',
+            'lg:grid',
+            'grid-cols-[auto_auto]',
+            'gap-x-6',
+            'gap-y-1',
+            'rounded-xl',
+            'bg-background/80',
+            'px-4',
+            'py-3',
+            'text-xs',
+            'tabular-nums',
+            'backdrop-blur',
+            'transition-opacity',
+            'duration-500',
+            active === 'hero' ? 'opacity-0' : 'opacity-100',
           ]"
           aria-hidden="true"
-        />
-        <div class="relative w-full [container-type:inline-size] lg:ml-[-6%] lg:w-[118%]" :style="stageStyle">
-          <svg
-            class="absolute inset-0 h-full w-full overflow-visible"
-            :viewBox="`${viewBox.x} ${viewBox.y} ${viewBox.w} ${viewBox.h}`"
-            role="img"
-            :aria-label="hero.figureLabel"
-          >
-            <template v-for="shape of shapes" :key="shape.id">
-              <g class="rc-block" :class="{ 'rc-float': shape.id === 'agent' }" :style="{ animationDelay: delay(shape.id) }">
-                <polygon :class="faceClass(shape.tone, 'left')" :points="shape.left" />
-                <polygon :class="faceClass(shape.tone, 'right')" :points="shape.right" />
-                <polygon :class="faceClass(shape.tone, 'top')" :points="shape.top" />
-                <polyline
-                  v-for="(seam, i) of shape.seams"
-                  :key="i"
-                  :class="['fill-none', 'stroke-[hsl(var(--rc-face-stroke))]', '[stroke-width:1]']"
-                  :points="seam"
-                />
-              </g>
-              <polyline
-                v-if="shape.id === 'workspace'"
-                :class="[
-                  'rc-tether',
-                  'fill-none',
-                  'stroke-[hsl(var(--rc-accent))]',
-                  '[stroke-width:1.5]',
-                  '[stroke-dasharray:2_4]',
-                ]"
-                :points="tether"
-                :style="{ animationDelay: delay('agent') }"
+        >
+          <template v-for="key of statKeys" :key="key">
+            <dt :class="key === 'workspaces' ? 'text-[hsl(var(--rc-accent-text))]' : 'text-muted-foreground'">{{ statLabels[key] }}</dt>
+            <dd class="m-0 text-right tabular-nums" :class="key === 'workspaces' ? 'text-[hsl(var(--rc-accent-text))]' : ''">{{ stats[key] }}</dd>
+          </template>
+        </dl>
+      </div>
+
+      <div class="pointer-events-none relative mt-[calc(68px-100svh)]">
+        <div
+          class="mx-auto h-[calc(100svh-68px)] max-w-[1200px] w-full flex items-end px-6 pb-10 transition-opacity duration-500 2xl:max-w-[1560px] min-[2400px]:max-w-[2100px] lg:items-center lg:pb-0"
+          :class="chapterClasses('hero')"
+        >
+          <div class="rc-rise pointer-events-auto min-w-0 w-full max-w-[34rem] flex flex-col items-start gap-6 min-[2400px]:max-w-[46rem] rounded-2xl bg-background/75 p-5 backdrop-blur lg:bg-transparent lg:p-0 lg:backdrop-blur-none">
+            <span class="inline-flex items-center rounded-full bg-[var(--rc-home-surface)] px-3 py-1 text-xs text-muted-foreground backdrop-blur-[6px]">
+              {{ hero.kicker }}
+            </span>
+            <h1 class="text-[2.5rem] font-bold leading-[1.06] tracking-[-0.02em] sm:text-6xl xl:text-[3.9rem] min-[2400px]:text-[5.4rem]">
+              {{ hero.title }}
+              <span class="block text-[hsl(var(--rc-accent-text))]">{{ hero.accent }}</span>
+            </h1>
+            <p class="max-w-[30rem] text-pretty text-lg text-muted-foreground leading-relaxed min-[2400px]:max-w-[40rem] min-[2400px]:text-2xl">
+              {{ hero.tagline }}
+            </p>
+            <div class="flex flex-wrap items-center gap-3">
+              <a
+                v-for="button of buttons"
+                :key="button.text"
+                :href="button.link"
+                :target="button.target"
+                :rel="button.target ? 'noreferrer' : undefined"
+                :class="button.primary
+                  ? ['bg-[hsl(var(--rc-accent))]', 'text-[hsl(var(--rc-accent-foreground))]', 'hover:bg-[hsl(var(--rc-accent)/0.9)]']
+                  : ['bg-[var(--rc-home-surface)]', 'text-foreground', 'hover:bg-[hsl(var(--rc-accent)/0.12)]']"
+                class="group inline-flex items-center gap-2 rounded-xl px-5 py-3 text-sm font-semibold transition duration-200"
+              >
+                <span v-if="button.link?.includes('github.com')" class="i-lucide-github text-base" aria-hidden="true" />
+                {{ button.text }}
+                <span v-if="button.primary" class="i-lucide-arrow-right text-base transition-transform duration-200 group-hover:translate-x-0.5" aria-hidden="true" />
+              </a>
+            </div>
+            <button
+              v-if="hero.install"
+              type="button"
+              class="group max-w-full inline-flex items-center gap-3 rounded-xl bg-[var(--rc-home-surface)] py-2.5 pl-4 pr-3 text-left text-sm font-mono backdrop-blur hover:bg-[hsl(var(--rc-accent)/0.1)]"
+              :aria-label="t('rc.home.copy-command', { command: hero.install })"
+              @click="copy(hero.install)"
+            >
+              <span class="select-none text-muted-foreground/70" aria-hidden="true">$</span>
+              <span class="truncate">{{ hero.install }}</span>
+              <span
+                :class="isCopied(hero.install) ? 'i-lucide-check text-[hsl(var(--rc-accent-text))]' : 'i-lucide-copy text-muted-foreground'"
+                class="flex-none text-base"
+                aria-hidden="true"
               />
-              <g v-if="shape.id === 'plate'">
-                <polyline
-                  v-for="(line, i) of gridLines"
-                  :key="`g${i}`"
-                  :class="['fill-none', 'stroke-[hsl(var(--rc-face-stroke)/0.45)]', '[stroke-width:0.75]']"
-                  :points="line"
-                />
-                <polyline
-                  v-for="(path, i) of conveyorPaths"
-                  :key="`c${i}`"
-                  :class="[
-                    'rc-conveyor',
-                    'fill-none',
-                    'stroke-[hsl(var(--rc-accent))]',
-                    '[stroke-width:2.25]',
-                    '[stroke-linecap:round]',
-                    '[stroke-linejoin:round]',
-                    '[stroke-dasharray:2_7]',
-                  ]"
-                  :points="path"
-                />
-              </g>
-            </template>
-          </svg>
+            </button>
+          </div>
+        </div>
 
-          <span
-            v-for="decal of decals"
-            :key="decal.id"
-            class="rc-decal"
+        <div
+          v-for="chapter of chapters"
+          :key="chapter.id"
+          class="mx-auto h-[calc(100svh-68px)] max-w-[1200px] w-full flex items-end px-6 pb-10 2xl:max-w-[1560px] min-[2400px]:max-w-[2100px] lg:items-center lg:pb-0"
+        >
+          <article
             :class="[
-              decal.tone === 'accent' ? 'text-[hsl(var(--rc-accent-foreground))]' : 'text-foreground/75',
-              { 'rc-float': decal.id === 'agent' },
+              'pointer-events-auto',
+              'min-w-0',
+              'w-full',
+              'max-w-[26rem]',
+              'flex',
+              'flex-col',
+              'items-start',
+              'gap-4',
+              'rounded-2xl',
+              'bg-background/80',
+              'p-6',
+              'backdrop-blur',
+              'transition-[opacity,transform]',
+              'duration-500',
+              'lg:max-w-[30rem]',
+              'lg:gap-5',
+              'lg:rounded-none',
+              'lg:bg-transparent',
+              'lg:p-0',
+              'lg:backdrop-blur-none',
+              '2xl:max-w-[34rem]',
+              'min-[2400px]:max-w-[54rem]',
+              'min-[2400px]:gap-7',
+              chapterClasses(chapter.id),
             ]"
-            :style="{ ...decal.style, animationDelay: delay(decal.id) }"
-            aria-hidden="true"
           >
-            <span :class="[decal.icon, 'block', 'w-full', 'h-full']" />
-          </span>
-
-          <span
-            v-for="tag of tags"
-            :key="tag.id"
-            :class="tagClasses(tag.id, tag.side)"
-            :style="{ ...tag.style, animationDelay: delay(tag.id) }"
-            aria-hidden="true"
-          >{{ labels[tag.id] }}</span>
+            <div class="flex flex-wrap items-center gap-x-4 gap-y-3 lg:flex-col lg:items-start">
+              <ul class="m-0 flex list-none gap-2 p-0 lg:gap-2.5 min-[2400px]:gap-3.5" aria-hidden="true">
+                <li
+                  v-for="mark of chapterMarks[chapter.id]"
+                  :key="mark.icon ?? mark.image"
+                  :class="[
+                    'flex',
+                    'items-center',
+                    'justify-center',
+                    'rounded-xl',
+                    'h-11',
+                    'w-11',
+                    'text-2xl',
+                    'lg:h-14',
+                    'lg:w-14',
+                    'lg:rounded-2xl',
+                    'lg:text-[1.875rem]',
+                    'min-[2400px]:h-20',
+                    'min-[2400px]:w-20',
+                    'min-[2400px]:text-[2.75rem]',
+                    chapterMarks[chapter.id].length === 1
+                      ? 'bg-[hsl(var(--rc-accent)/0.14)] text-[hsl(var(--rc-accent-text))]'
+                      : 'bg-[hsl(var(--secondary))] text-foreground',
+                  ]"
+                >
+                  <img v-if="mark.image" :src="withBase(mark.image)" alt="" class="h-[1em] w-[1em] object-contain">
+                  <span v-else :class="[mark.icon, mark.invert ? 'dark:invert' : '']" />
+                </li>
+              </ul>
+              <span class="text-sm text-[hsl(var(--rc-accent-text))] font-medium min-[2400px]:text-lg">{{ kickerName(chapter.kicker) }}</span>
+            </div>
+            <h2 class="text-balance text-3xl font-semibold leading-[1.12] tracking-[-0.01em] md:text-4xl 2xl:text-5xl min-[2400px]:text-7xl">
+              {{ chapter.title }}
+            </h2>
+            <p class="text-pretty text-muted-foreground leading-relaxed 2xl:text-lg min-[2400px]:text-2xl">
+              {{ chapter.body }}
+            </p>
+            <ul v-if="chapter.legend" class="m-0 flex flex-wrap list-none gap-2 p-0">
+              <li
+                v-for="item of legends[chapter.legend]"
+                :key="item.label"
+                class="inline-flex items-center gap-2 rounded-full bg-[var(--rc-home-surface)] px-3 py-1 text-[0.8125rem] min-[2400px]:text-base"
+              >
+                <span class="h-2.5 w-2.5 rounded-[3px]" :style="{ background: item.color }" aria-hidden="true" />
+                {{ item.label }}
+              </li>
+            </ul>
+            <ul v-else-if="webgl && floorThings[chapter.id]?.length" class="m-0 flex flex-wrap list-none gap-2 p-0">
+              <li v-for="item of floorThings[chapter.id]" :key="item.kind">
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-2 rounded-full px-3 py-1 text-[0.8125rem] transition-colors duration-200 min-[2400px]:text-base"
+                  :class="highlightedKind === item.kind ? 'bg-[hsl(var(--rc-accent)/0.16)] text-[hsl(var(--rc-accent-text))]' : 'bg-[var(--rc-home-surface)] text-foreground'"
+                  :aria-pressed="highlightedKind === item.kind"
+                  @pointerenter="highlight(item.kind)"
+                  @pointerleave="highlight(null)"
+                  @focus="highlight(item.kind)"
+                  @blur="highlight(null)"
+                >
+                  <span class="i-lucide-scan-eye text-sm" aria-hidden="true" />
+                  {{ item.title }}
+                </button>
+              </li>
+            </ul>
+            <button
+              v-if="chapter.command"
+              type="button"
+              class="max-w-full inline-flex items-center gap-3 rounded-xl bg-[var(--rc-home-surface)] py-2 pl-3 pr-2.5 text-left text-xs font-mono backdrop-blur hover:bg-[hsl(var(--rc-accent)/0.1)] min-[2400px]:py-3 min-[2400px]:pl-4 min-[2400px]:text-sm"
+              :aria-label="t('rc.home.copy-command', { command: chapter.command })"
+              @click="copy(chapter.command)"
+            >
+              <span class="select-none text-[hsl(var(--rc-accent-text))]" aria-hidden="true">$</span>
+              <span class="truncate">{{ chapter.command }}</span>
+              <span
+                :class="isCopied(chapter.command) ? 'i-lucide-check text-[hsl(var(--rc-accent-text))]' : 'i-lucide-copy text-muted-foreground'"
+                class="flex-none text-sm"
+                aria-hidden="true"
+              />
+            </button>
+            <a v-if="chapter.link" :href="href(chapter.link.link)" class="group inline-flex items-center gap-1.5 text-sm text-foreground font-semibold hover:text-[hsl(var(--rc-accent-text))] min-[2400px]:text-base">
+              {{ chapter.link.text }}
+              <span class="i-lucide-arrow-right transition-transform duration-200 group-hover:translate-x-0.5" aria-hidden="true" />
+            </a>
+          </article>
         </div>
       </div>
     </section>
 
     <!-- Features -->
-    <section class="mx-auto max-w-[1200px] w-full px-6 pb-20 md:pb-28">
+    <section class="mx-auto max-w-[1200px] w-full px-6 pb-20 pt-16 md:pb-28 md:pt-24">
       <h2 class="mb-8 text-balance text-3xl font-bold tracking-tight md:mb-10 md:text-4xl">
         {{ frontmatter.featuresTitle }}
       </h2>
@@ -435,7 +686,7 @@ const iconClasses = [
         <div class="flex flex-col gap-3">
           <img :src="withBase('/rc-light.svg')" alt="rc" class="h-6 w-auto self-start dark:hidden">
           <img :src="withBase('/rc.svg')" alt="rc" class="hidden h-6 w-auto self-start dark:block">
-          <p class="max-w-[20rem] text-sm text-muted-foreground">
+          <p v-if="footer.tagline" class="max-w-[20rem] text-sm text-muted-foreground">
             {{ footer.tagline }}
           </p>
         </div>
@@ -460,92 +711,50 @@ const iconClasses = [
 
 <style scoped>
 /*
- * Motion stays in CSS: keyframes, several animations on one element, and transforms that
- * the keyframes repeat cannot be expressed as utilities. Blocks drop onto the plate one
- * after another, the agent hovers, conveyors run.
+ * The floor fades out toward the edges of the stage: the canvas is masked to an ellipse
+ * around the focus, and a blur ring over the stage softens what is left near the edges.
+ * The ellipse sits right of center on wide screens, where the text takes the left side.
  */
-.rc-decal {
-  position: absolute;
-  display: block;
-  width: var(--decal);
-  height: var(--decal);
-  /* Lay the icon flat on the top face: x runs right and down, y runs left and down (2:1). */
-  transform: translate(-50%, -50%) matrix(0.94, 0.47, -0.94, 0.47, 0, 0);
-  animation: rc-drop-decal 0.7s cubic-bezier(0.16, 1, 0.3, 1) both;
+.rc-factory,
+.rc-factory-blur {
+  --rc-focus-x: 50%;
+  --rc-focus-y: 32%;
 }
 
-.rc-tether {
-  animation: rc-fade 0.6s ease-out both, rc-flow 1.4s linear infinite;
+.rc-factory {
+  mask-image: radial-gradient(ellipse 60% 62% at var(--rc-focus-x) var(--rc-focus-y), black 35%, transparent 100%);
 }
 
-.rc-conveyor {
-  animation: rc-flow 1.4s linear infinite;
+@media (min-width: 1024px) {
+  .rc-factory,
+  .rc-factory-blur {
+    --rc-focus-x: 64%;
+    --rc-focus-y: 50%;
+  }
+
+  /* The text column on the left also fades the floor out, so headlines stay readable. */
+  .rc-factory {
+    mask-image:
+      radial-gradient(ellipse 60% 62% at var(--rc-focus-x) var(--rc-focus-y), black 35%, transparent 100%),
+      linear-gradient(to right, transparent 24%, black 50%);
+    mask-composite: intersect;
+  }
 }
 
-.rc-block {
-  animation: rc-drop 0.7s cubic-bezier(0.16, 1, 0.3, 1) both;
+.rc-factory-blur {
+  backdrop-filter: blur(8px);
+  mask-image: radial-gradient(ellipse 60% 62% at var(--rc-focus-x) var(--rc-focus-y), transparent 45%, black 90%);
 }
 
-.rc-block.rc-float {
-  animation:
-    rc-drop 0.7s cubic-bezier(0.16, 1, 0.3, 1) both,
-    rc-hover 3.2s ease-in-out 0.9s infinite;
-}
-
-.rc-decal.rc-float {
-  animation:
-    rc-drop-decal 0.7s cubic-bezier(0.16, 1, 0.3, 1) both,
-    rc-hover-decal 3.2s ease-in-out 0.9s infinite;
-}
-
-.rc-tag {
-  animation: rc-fade 0.6s cubic-bezier(0.16, 1, 0.3, 1) both;
+/* A full-screen backdrop blur costs GPU time per pixel; on very large viewports the masked edge alone is enough. */
+@media (min-width: 2200px) {
+  .rc-factory-blur {
+    backdrop-filter: none;
+  }
 }
 
 .rc-rise {
   animation: rc-fade 0.6s ease-out both;
-}
-
-@keyframes rc-drop {
-  from {
-    opacity: 0;
-    transform: translateY(-28px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes rc-drop-decal {
-  from {
-    opacity: 0;
-    transform: translate(-50%, calc(-50% - var(--rc-drop))) matrix(0.94, 0.47, -0.94, 0.47, 0, 0);
-  }
-  to {
-    opacity: 1;
-    transform: translate(-50%, -50%) matrix(0.94, 0.47, -0.94, 0.47, 0, 0);
-  }
-}
-
-@keyframes rc-hover {
-  0%,
-  100% {
-    transform: translateY(0);
-  }
-  50% {
-    transform: translateY(-7px);
-  }
-}
-
-@keyframes rc-hover-decal {
-  0%,
-  100% {
-    transform: translate(-50%, -50%) matrix(0.94, 0.47, -0.94, 0.47, 0, 0);
-  }
-  50% {
-    transform: translate(-50%, calc(-50% - var(--rc-hover))) matrix(0.94, 0.47, -0.94, 0.47, 0, 0);
-  }
 }
 
 @keyframes rc-fade {
@@ -557,36 +766,8 @@ const iconClasses = [
   }
 }
 
-@keyframes rc-flow {
-  to {
-    stroke-dashoffset: -18;
-  }
-}
-
-/*
- * REVIEW: this is how the page renders under reduced motion today, kept as is so the page
- * does not change: every animated piece only fades in, the conveyors stop, but the tether
- * keeps flowing, and the stroke settings on `.rc-block` reach the block edges by
- * inheritance, which draws them dashed and flowing. It looks like a broken edit of an
- * `animation: none` rule; settling it changes the reduced-motion rendering, so it needs an
- * owner decision.
- */
 @media (prefers-reduced-motion: reduce) {
-  .rc-block,
-  .rc-block.rc-float,
-  .rc-decal,
-  .rc-decal.rc-float,
-  .rc-tag,
-  .rc-rise,
-  .rc-tether {
-    fill: none;
-    stroke: hsl(var(--rc-accent));
-    stroke-width: 1.5;
-    stroke-dasharray: 2 4;
-    animation: rc-fade 0.6s ease-out both, rc-flow 1.4s linear infinite;
-  }
-
-  .rc-conveyor {
+  .rc-rise {
     animation: none;
   }
 }

@@ -217,12 +217,18 @@ catalogs:
     '@proj-airi/font-lxgw-975yuan':
       specifier: ^0.17.0
       version: 0.17.0
+    '@proj-airi/lobe-icons':
+      specifier: ^1.0.19
+      version: 1.0.19
     '@proj-airi/vitepress-theme':
       specifier: ^0.1.1
       version: 0.1.1
     '@types/markdown-it':
       specifier: ^14.1.2
       version: 14.2.0
+    '@types/three':
+      specifier: ^0.188.0
+      version: 0.188.0
     '@vue/tsconfig':
       specifier: ^0.9.1
       version: 0.9.1
@@ -247,6 +253,9 @@ catalogs:
     subset-font:
       specifier: ^2.10.0
       version: 2.10.0
+    three:
+      specifier: ^0.188.0
+      version: 0.188.0
     typescript:
       specifier: ~5.9.3
       version: 5.9.3
@@ -311,7 +320,7 @@ importers:
         version: 14.4.0(vue@3.5.48(typescript@5.9.3))
       animejs:
         specifier: catalog:docs
-        version: 5.1.0
+        version: 5.1.0(@types/three@0.188.0)(three@0.188.0)
       es-toolkit:
         specifier: catalog:docs
         version: 1.54.0
@@ -321,6 +330,9 @@ importers:
       reka-ui:
         specifier: catalog:docs
         version: 2.13.1(vue@3.5.48(typescript@5.9.3))
+      three:
+        specifier: catalog:docs
+        version: 0.188.0
       vaul-vue:
         specifier: catalog:docs
         version: 0.4.1(reka-ui@2.13.1(vue@3.5.48(typescript@5.9.3)))(vue@3.5.48(typescript@5.9.3))
@@ -343,12 +355,18 @@ importers:
       '@proj-airi/font-lxgw-975yuan':
         specifier: catalog:docs
         version: 0.17.0
+      '@proj-airi/lobe-icons':
+        specifier: catalog:docs
+        version: 1.0.19
       '@types/markdown-it':
         specifier: catalog:docs
         version: 14.2.0
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.12
+      '@types/three':
+        specifier: catalog:docs
+        version: 0.188.0
       '@vue/tsconfig':
         specifier: catalog:docs
         version: 0.9.1(typescript@5.9.3)(vue@3.5.48(typescript@5.9.3))
@@ -447,6 +465,9 @@ packages:
     resolution: {integrity: sha512-rjAn8L9KbAZrkwiB8m1qzDsLs74hkYmwwM2iSWuxTPVOTRm/EZw31smKbQqPU50AXqJC5eKKpEnA6Uf/swQOgQ==}
     peerDependencies:
       '@bufbuild/protobuf': ^2.7.0
+
+  '@dimforge/rapier3d-compat@0.21.0':
+    resolution: {integrity: sha512-tCl1HPGwOhn5aCQbgqWbOH+Nx/5fnr3IPAnzQuR7zIhC/raqi2yxC6LhvZqjdI2El5hQgY5RDAwDrAjAi2FdPA==}
 
   '@docsearch/css@4.7.1':
     resolution: {integrity: sha512-AsMPnbNmVLDNjhtgfq4ZRskNvWR8vuK6riEegHp3kjBFtxbmTWPzZ5s1FJ04SGr2D0ZXglueUNISsV2sDgV6Jw==}
@@ -1358,6 +1379,9 @@ packages:
   '@proj-airi/font-lxgw-975yuan@0.17.0':
     resolution: {integrity: sha512-fxvzPu167gFYBDUVWW9IOU5kM5PTsi9YwVi0PLg3yw6Q4dMH8URDu+XZTxZQRUYLGxYCHsCWV7/TABfoloGHhw==}
 
+  '@proj-airi/lobe-icons@1.0.19':
+    resolution: {integrity: sha512-hBB/MUYqzckzMXYDLZ7/4HRuldqEvLKhMzTcVPLUOdXR0sn9y4vk+k14tynwgeePCrUKSUTP/bnPdETqvWJzqw==}
+
   '@proj-airi/unocss-preset-chromatic@1.1.5':
     resolution: {integrity: sha512-H6QJ6YINV2ifXFLTBUzbhA3QXIeNyu/ud1gewXqeRsbzQ20hEl54a77Rov6YgFl5RqRaEkQVLRCYt4tDPpQnBQ==}
 
@@ -1558,6 +1582,9 @@ packages:
     peerDependencies:
       vue: ^2.7.0 || ^3.0.0
 
+  '@tweenjs/tween.js@23.1.3':
+    resolution: {integrity: sha512-vJmvvwFxYuGnF2axRtPYocag6Clbb5YS7kLL+SO/TeVFzHqDIWrNKYtcsPMibjDx9O+bu+psAy9NKfWklassUA==}
+
   '@tybys/wasm-util@0.11.3':
     resolution: {integrity: sha512-XH2aTATkLWMdOSvCl33Ntplqo75WQThGtsY1Qo7Fw7tMVh4HimC06fVYlZnErRZbBUNvmK5caxo3CZJxyHTsiQ==}
 
@@ -1588,6 +1615,12 @@ packages:
   '@types/node@26.6.12':
     resolution: {integrity: sha512-h66s0eBOU3ft10iH445vz5xkINr7pxStqYUwrKDsTPlSFX8cpr95NvPL7//EXRZSWHAS5lhQMp+sRWO5a3teXg==}
 
+  '@types/stats.js@0.17.4':
+    resolution: {integrity: sha512-jIBvWWShCvlBqBNIZt0KAshWpvSjhkwkEu4ZUcASoAvhmrgAUI2t1dXrjSL4xXVLB4FznPrIsX3nKXFl/Dt4vA==}
+
+  '@types/three@0.188.0':
+    resolution: {integrity: sha512-3X6QHg/isN1e9lCVKr2nrKGTSYQ20j2qRn1YMDOJi1RK2fIpGarD6X6T5+s+o4Tr7Dl6Y4GG6fLKzS70UQTJzw==}
+
   '@types/unist@3.0.3':
     resolution: {integrity: sha512-ko/gIFJRv177XgZsZcBwnqJN5x/Gien8qNOn0D5bQU/zAzVf9Zt3BlcUiLqhV9y4ARk0GbT3tnUiPNgnTXzc/Q==}
 
@@ -1599,6 +1632,9 @@ packages:
 
   '@types/web-bluetooth@0.0.22':
     resolution: {integrity: sha512-4O7kU0Ut0irZvFyk3EvgDrzFYBQI80Puhkb65I7eV6WTZX4iOo5zoDrEfjDBRB7x5Stz31csoHO4hAjSiRTALw==}
+
+  '@types/webxr@0.5.24':
+    resolution: {integrity: sha512-h8fgEd/DpoS9CBrjEQXR+dIDraopAEfu4wYVNY2tEPwk60stPWhvZMf4Foo5FakuQ7HFZoa8WceaWFervK2Ovg==}
 
   '@types/ws@8.18.2':
     resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
@@ -2198,6 +2234,9 @@ packages:
       picomatch:
         optional: true
 
+  fflate@0.8.4:
+    resolution: {integrity: sha512-31zLjOeUJqsPvFbeH42HtJbWsD1yuoqmx8qkBr34rC7FbWbN8R8wdFydoXLcT2zM+LjOdXZxUQ6e7lcub5vuoQ==}
+
   figures@6.1.0:
     resolution: {integrity: sha512-d+l3qxjSesT4V7v2fh+QnmFnUWv9lSpjarhShNTgBOfA0ttejbQUAlHLitbjkoRiDulW0OPoQPYIGhIC8ohejg==}
     engines: {node: '>=18'}
@@ -2488,6 +2527,9 @@ packages:
     resolution: {integrity: sha512-0Uk8PJOpT+swi1Pl+tuja0rpeBFNpC8KXNQwFqyBvggxR3ywmM6fA4JJDSJCTjFvPHSjlly7dsuedjHZR4GGIQ==}
     engines: {node: '>=20'}
     hasBin: true
+
+  meshoptimizer@1.1.1:
+    resolution: {integrity: sha512-oRFNWJRDA/WTrVj7NWvqa5HqE1t9MYDj2VaWirQCzCCrAd2GHrqR/sQezCxiWATPNlKTcRaPRHPJwIRoPBAp5g==}
 
   micromark-util-character@2.1.1:
     resolution: {integrity: sha512-wv8tdUTJ3thSFFFJKtpYKOYiGP2+v96Hvk4Tu8KpCAsTMs6yi+nVmGh1syvSCsaxz45J6Jbw+9DD6g97+NV67Q==}
@@ -2808,6 +2850,9 @@ packages:
   tar@8.1.8:
     resolution: {integrity: sha512-VXHSeNtzzt82VTI7WeGKcCtH1KiYYYcGk6aghfJpVlIlqxzM6TV9oI7cgJede3gEOkUMDHXBQZ8vnvr7ztvSLw==}
     engines: {node: '>=22'}
+
+  three@0.188.0:
+    resolution: {integrity: sha512-GaivmqgAanchd5Jcw3qV2BY6HwWjkJsYDIuG7MHFNAiVFqrJJjgUtZR+wfCNNIfoWb7pFGcI5nywzfeyvCamYg==}
 
   tinybench@6.2.5:
     resolution: {integrity: sha512-b/8GRMdnY4cqkfCLyaFpTGIv1qwfi3oT0mWaepwT++6Z/ZrYehNfZZ2JDKVLKGhNoEkS3IIB1ELtCT0XS5DtOA==}
@@ -3279,6 +3324,8 @@ snapshots:
   '@connectrpc/connect@2.3.0(@bufbuild/protobuf@2.17.0)':
     dependencies:
       '@bufbuild/protobuf': 2.17.0
+
+  '@dimforge/rapier3d-compat@0.21.0': {}
 
   '@docsearch/css@4.7.1': {}
 
@@ -3935,6 +3982,10 @@ snapshots:
 
   '@proj-airi/font-lxgw-975yuan@0.17.0': {}
 
+  '@proj-airi/lobe-icons@1.0.19':
+    dependencies:
+      '@iconify/types': 2.0.0
+
   '@proj-airi/unocss-preset-chromatic@1.1.5': {}
 
   '@proj-airi/vitepress-theme@0.1.1(@types/markdown-it@14.2.0)(esbuild@0.28.2)(markdown-it@15.2.2)(rolldown@1.3.4)(unocss@66.7.5(vite@8.4.1(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1)(yaml@2.9.1)))(vite@8.4.1(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1)(yaml@2.9.1))(vitepress@2.0.0-alpha.21(colorjs.io@0.7.1)(postcss@8.5.34)(vite@8.4.1(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1)(yaml@2.9.1))(vue@3.5.48(typescript@5.9.3)))(vue@3.5.48(typescript@5.9.3))':
@@ -4124,6 +4175,8 @@ snapshots:
       '@tanstack/virtual-core': 3.22.2
       vue: 3.5.48(typescript@5.9.3)
 
+  '@tweenjs/tween.js@23.1.3': {}
+
   '@tybys/wasm-util@0.11.3':
     optional: true
 
@@ -4157,6 +4210,17 @@ snapshots:
     dependencies:
       undici-types: 8.9.0
 
+  '@types/stats.js@0.17.4': {}
+
+  '@types/three@0.188.0':
+    dependencies:
+      '@dimforge/rapier3d-compat': 0.21.0
+      '@tweenjs/tween.js': 23.1.3
+      '@types/stats.js': 0.17.4
+      '@types/webxr': 0.5.24
+      fflate: 0.8.4
+      meshoptimizer: 1.1.1
+
   '@types/unist@3.0.3': {}
 
   '@types/web-bluetooth@0.0.20': {}
@@ -4164,6 +4228,8 @@ snapshots:
   '@types/web-bluetooth@0.0.21': {}
 
   '@types/web-bluetooth@0.0.22': {}
+
+  '@types/webxr@0.5.24': {}
 
   '@types/ws@8.18.2':
     dependencies:
@@ -4550,7 +4616,10 @@ snapshots:
 
   allo-font@1.2.5: {}
 
-  animejs@5.1.0: {}
+  animejs@5.1.0(@types/three@0.188.0)(three@0.188.0):
+    optionalDependencies:
+      '@types/three': 0.188.0
+      three: 0.188.0
 
   argparse@1.0.10:
     dependencies:
@@ -4746,6 +4815,8 @@ snapshots:
   fdir@6.5.0(picomatch@4.0.7):
     optionalDependencies:
       picomatch: 4.0.7
+
+  fflate@0.8.4: {}
 
   figures@6.1.0:
     dependencies:
@@ -5061,6 +5132,8 @@ snapshots:
       '@mermaid-js/diagram-zenuml': 13.0.0(@mermaid-js/core@13.0.0)(@mermaid-js/shared@13.0.0(@mermaid-js/core@13.0.0))
       '@mermaid-js/mermaid-base': 13.0.0
       '@mermaid-js/shared': 13.0.0(@mermaid-js/core@13.0.0)
+
+  meshoptimizer@1.1.1: {}
 
   micromark-util-character@2.1.1:
     dependencies:
@@ -5423,6 +5496,8 @@ snapshots:
   tabbable@6.5.3: {}
 
   tar@8.1.8: {}
+
+  three@0.188.0: {}
 
   tinybench@6.2.5: {}
 

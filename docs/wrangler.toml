@@ -1,4 +1,4 @@
-name = "nekomeowww-rc-docs"
+name = "rc-docs"
 compatibility_date = "2026-12-01"
 preview_urls = true
 # NOTICE(dashboard-managed-routes): the custom domain is attached in the Cloudflare

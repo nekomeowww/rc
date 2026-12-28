@@ -119,7 +119,7 @@ const (
 	// edits the spec.
 	AnnotationExecutorIdleGeneration = "workspaces.rc.ayaka.io/executor-idle-generation"
 	// AnnotationExecutorLeasePrefix: Key prefix
-	// (workspaces.rc.ayaka.io/executor-use-<actor-uid>) for per-Actor JSON
+	// (`workspaces.rc.ayaka.io/executor-use-<actor-uid>`) for per-Actor JSON
 	// executor lease annotations on a Workspace.
 	AnnotationExecutorLeasePrefix = "workspaces.rc.ayaka.io/executor-use-"
 	// AnnotationNeedyCredentialRevoked: Records on an Actor that its needy runner
@@ -496,7 +496,7 @@ var allAnnotations = []Instance{
 		Stage:        StageAlpha,
 	},
 	{
-		Description:  "Key prefix (workspaces.rc.ayaka.io/executor-use-<actor-uid>) for per-Actor JSON executor lease annotations on a Workspace.",
+		Description:  "Key prefix (`workspaces.rc.ayaka.io/executor-use-<actor-uid>`) for per-Actor JSON executor lease annotations on a Workspace.",
 		Group:        "needy",
 		InternalOnly: true,
 		Kind:         KindAnnotation,

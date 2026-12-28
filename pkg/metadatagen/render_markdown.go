@@ -19,6 +19,10 @@ package metadatagen
 import (
 	"fmt"
 	"strings"
+
+	"golang.org/x/exp/collection/set"
+
+	"github.com/nekomeowww/rc/pkg/refdoc"
 )
 
 func renderMarkdown(catalog *Catalog) []byte {
@@ -38,18 +42,19 @@ func renderMarkdown(catalog *Catalog) []byte {
 
 	labelsByGroup := groupItems(catalog.Labels)
 	annotationsByGroup := groupItems(catalog.Annotations)
+	anchors := set.Of[string]()
 
 	for _, group := range catalog.Groups {
-		fmt.Fprintf(&b, "\n## %s\n", groupHeading(group))
+		heading := groupHeading(group)
 
 		if labels := labelsByGroup[group]; len(labels) > 0 {
-			b.WriteString("\n### Labels\n\n")
-			writeMarkdownTable(&b, labels)
+			fmt.Fprintf(&b, "\n## %s Labels {#%s}\n", heading, refdoc.Anchor(group, "labels"))
+			writeMarkdownItems(&b, labels, anchors)
 		}
 
 		if annotations := annotationsByGroup[group]; len(annotations) > 0 {
-			b.WriteString("\n### Annotations\n\n")
-			writeMarkdownTable(&b, annotations)
+			fmt.Fprintf(&b, "\n## %s Annotations {#%s}\n", heading, refdoc.Anchor(group, "annotations"))
+			writeMarkdownItems(&b, annotations, anchors)
 		}
 	}
 
@@ -88,54 +93,64 @@ func groupHeading(group string) string {
 	}
 }
 
-func writeMarkdownTable(buf *strings.Builder, items []Item) {
-	buf.WriteString("| Key | Applies To | Internal-Only | Stage | Values | Description |\n")
-	buf.WriteString("| --- | --- | --- | --- | --- | --- |\n")
-
+// writeMarkdownItems renders one section per key: a heading with the key, a
+// short metadata list, and the description as paragraphs. A table row per key
+// clips long keys and squeezes the description into a narrow column.
+func writeMarkdownItems(buf *strings.Builder, items []Item, anchors set.Set[string]) {
 	for _, item := range items {
-		keyCell := "`" + item.Name + "`"
+		heading := item.Name
 		if item.Prefix {
-			keyCell = "`" + item.Name + "*` (prefix)"
+			heading += "*"
 		}
+
+		fmt.Fprintf(buf, "\n### %s {#%s}\n\n", refdoc.ProseCode(heading), itemAnchor(item, anchors))
 
 		if item.Deprecated {
-			keyCell += " _(deprecated)_"
+			buf.WriteString("- **Deprecated:** Yes\n")
 		}
 
-		resourcesCell := formatCodeList(item.Resources)
+		if item.Prefix {
+			fmt.Fprintf(buf, "- **Matches:** every key that starts with %s\n", refdoc.ProseCode(item.Name))
+		}
 
-		internalCell := "No"
+		internal := "No"
 		if item.InternalOnly {
-			internalCell = "Yes"
+			internal = "Yes"
 		}
 
-		valuesCell := "—"
-		if len(item.Values) > 0 {
-			valuesCell = formatCodeList(item.Values)
-		}
-
-		descriptionCell := escapeMarkdownCell(item.Description)
-
-		fmt.Fprintf(buf, "| %s | %s | %s | %s | %s | %s |\n",
-			keyCell,
-			resourcesCell,
-			internalCell,
+		fmt.Fprintf(buf, "- **Applies to:** %s · **Stage:** %s · **Internal-only:** %s\n",
+			formatCodeList(item.Resources),
 			item.Stage,
-			valuesCell,
-			descriptionCell,
+			internal,
 		)
+
+		if len(item.Values) > 0 {
+			fmt.Fprintf(buf, "- **Values:** %s\n", formatCodeList(item.Values))
+		}
+
+		buf.WriteString("\n" + refdoc.Block(item.Description) + "\n")
 	}
+}
+
+// itemAnchor derives the heading ID of a key from its name, so a link reads
+// like the key. A name registered as both a label and an annotation gets a
+// kind suffix on its second heading to keep IDs unique on the page.
+func itemAnchor(item Item, anchors set.Set[string]) string {
+	anchor := refdoc.Anchor(item.Name)
+	if anchors.Contains(anchor) {
+		anchor = refdoc.Anchor(item.Name, item.Kind)
+	}
+
+	anchors.Insert(anchor)
+
+	return anchor
 }
 
 func formatCodeList(values []string) string {
 	parts := make([]string, 0, len(values))
 	for _, val := range values {
-		parts = append(parts, "`"+escapeMarkdownCell(val)+"`")
+		parts = append(parts, refdoc.ProseCode(val))
 	}
 
 	return strings.Join(parts, ", ")
-}
-
-func escapeMarkdownCell(text string) string {
-	return strings.ReplaceAll(text, "|", `\|`)
 }

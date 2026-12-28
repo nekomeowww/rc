@@ -49,7 +49,7 @@ const (
 // sign, and classes of in-tree and external non-CSI provisioners, such as
 // rancher.io/local-path, cannot clone. A CSI driver without CLONE_VOLUME
 // still passes; its clones then stay Pending and the controller reports it.
-// See docs/guides/installation.md, "Cluster prerequisites".
+// See docs/content/en/guide/deploy/installation.md, "Cluster prerequisites".
 func resolveDefaultStorageClass(ctx context.Context, clientset kubernetes.Interface) (string, error) {
 	classes, err := clientset.StorageV1().StorageClasses().List(ctx, metav1.ListOptions{})
 	if err != nil {

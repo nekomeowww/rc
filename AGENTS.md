@@ -92,6 +92,7 @@ Before writing a new helper, concurrency primitive, HTTP wrapper, or protocol ma
 | `pkg/aws` | S3 archive client: prefix-scoped STS credentials and prefix deletion | Only through `internal/objects/workspaces/archive/s3archive`, so binaries other than the manager do not link the AWS SDK |
 | `pkg/cfval` | Typed configuration values that keep their origin (default, explicit, observed), plus the `cfvalgen` generator | Layering configuration and reporting where a value came from |
 | `pkg/metadatagen` | Loads the `apis/metadata` label and annotation registry and generates Go constants, catalogs, and Markdown reference docs | Adding or changing a label or annotation (`make generate`) |
+| `pkg/refdoc` | VitePress-safe Markdown escaping, plus `crddoc` (CRD OpenAPI schemas), `clidoc` (cobra command trees), and `helmdoc` (`values.yaml` comments) reference page renderers | Generating the docs Reference pages (`make docs-reference`, run by `make generate`) |
 | `pkg/pki/zerotrust` | Provider-agnostic workload identity mTLS abstractions and reloading external TLS configs | Serving or dialing mTLS between the Gateway and workloads |
 | `pkg/ratelimit` | Bandwidth limiters, throttled writers, and client IP extraction | Throttling streamed transfers |
 | `pkg/telemetry` | OpenTelemetry SDK bootstrap, environment configuration, and W3C `traceparent` helpers | Starting tracing or propagating trace context |

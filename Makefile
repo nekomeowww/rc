@@ -73,9 +73,22 @@ sync-helm-deps: ## Download optional community Helm subchart dependencies into c
 	./hack/sync-helm-deps.sh
 
 .PHONY: generate
-generate: controller-gen ## Generate metadata registry, typed configuration resolvers, and Kubernetes DeepCopy methods.
+generate: controller-gen ## Generate metadata registry, typed configuration resolvers, Kubernetes DeepCopy methods, and the docs reference pages.
 	go generate ./apis/kubernetes/metadata ./internal/managerconfig ./cmd/rc-manager
 	"$(CONTROLLER_GEN)" object:headerFile="hack/boilerplate.go.txt",year=$(YEAR) paths="./..."
+	"$(MAKE)" docs-reference
+
+# NOTICE: the CLI pages are written by the binaries themselves, built with the
+# refdocs tag (cmd/*/refdocs.go), because their command trees live in package
+# main.
+REFERENCE_DIR ?= docs/content/en/reference
+
+.PHONY: docs-reference
+docs-reference: ## Generate the CRD, CLI, and Helm values reference pages of the docs site.
+	go run hack/refdocs/main.go $(REFERENCE_DIR)
+	go run -tags refdocs ./cmd/rcctl $(REFERENCE_DIR)/cli/rcctl.md
+	go run -tags refdocs ./cmd/rc-manager $(REFERENCE_DIR)/cli/rc-manager.md
+	go run -tags refdocs ./cmd/rc-kube $(REFERENCE_DIR)/cli/rc-kube.md
 
 .PHONY: proto
 proto: buf protoc-gen-go protoc-gen-go-grpc ## Generate the Go SDK in apis/sdk/go from the protos in apis/proto.

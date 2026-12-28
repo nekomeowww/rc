@@ -73,7 +73,7 @@ annotations:
     prefix: true
     stage: Alpha
     description: >-
-      Key prefix (workspaces.rc.ayaka.io/executor-use-<actor-uid>) for
+      Key prefix (`workspaces.rc.ayaka.io/executor-use-<actor-uid>`) for
       per-Actor JSON executor lease annotations on a Workspace.
 
   - name: workspaces.rc.ayaka.io/needy-credential-revoked

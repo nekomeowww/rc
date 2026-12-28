@@ -31,7 +31,7 @@ func main() {
 		PackagePath:    "github.com/nekomeowww/rc/apis/kubernetes/metadata",
 		PackageName:    "metadata",
 		GoOutput:       "zz_generated.metadata.go",
-		MarkdownOutput: "../../../docs/reference/labels-and-annotations.md",
+		MarkdownOutput: "../../../docs/content/en/reference/labels-and-annotations.md",
 	})
 	if err != nil {
 		log.Fatal(err)

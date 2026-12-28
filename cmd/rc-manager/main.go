@@ -116,6 +116,16 @@ func newScheme() *runtime.Scheme {
 func main() {
 	_, _ = memlimit.Set(memlimit.WithProvider(memlimit.FromCgroup))
 
+	err := newRootCommand().Execute()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		os.Exit(1)
+	}
+}
+
+// newRootCommand creates the manager command tree: the controller manager
+// and the data-plane-gateway subcommand.
+func newRootCommand() *cobra.Command {
 	var mgrOpts Options
 
 	zapOpts := zap.Options{
@@ -141,11 +151,7 @@ func main() {
 
 	rootCmd.AddCommand(gateway.NewCommand(scheme))
 
-	err := rootCmd.Execute()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "%v\n", err)
-		os.Exit(1)
-	}
+	return rootCmd
 }
 
 func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) error {

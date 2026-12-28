@@ -128,8 +128,8 @@ func TestGeneratedFilesUpToDate(t *testing.T) {
 	assert.Equal(t, string(out.Go), strings.ReplaceAll(string(committedGo), "\r\n", "\n"),
 		"zz_generated.metadata.go is out of date; run `go generate ./apis/kubernetes/metadata/...`")
 
-	committedMarkdown, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "reference", "labels-and-annotations.md"))
+	committedMarkdown, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "content", "en", "reference", "labels-and-annotations.md"))
 	require.NoError(t, err)
 	assert.Equal(t, string(out.Markdown), strings.ReplaceAll(string(committedMarkdown), "\r\n", "\n"),
-		"docs/reference/labels-and-annotations.md is out of date; run `go generate ./apis/kubernetes/metadata/...`")
+		"docs/content/en/reference/labels-and-annotations.md is out of date; run `go generate ./apis/kubernetes/metadata/...`")
 }

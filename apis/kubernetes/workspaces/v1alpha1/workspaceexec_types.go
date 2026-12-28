@@ -232,7 +232,10 @@ type WorkspaceExecStatus struct {
 // +kubebuilder:printcolumn:name="Started",type=date,JSONPath=".status.startedAt"
 // +kubebuilder:printcolumn:name="Completed",type=date,JSONPath=".status.completedAt"
 
-// WorkspaceExec is the Schema for the workspaceexecs API
+// WorkspaceExec is one rc-managed command, run at most once, in a Workspace or
+// in the draft of a WorkspaceEnvironment. rc-kube runs the exact argv in
+// spec.command, and the status reports its phase. rcctl exec and rcctl run
+// create WorkspaceExecs.
 type WorkspaceExec struct {
 	metav1.TypeMeta `json:",inline"`
 

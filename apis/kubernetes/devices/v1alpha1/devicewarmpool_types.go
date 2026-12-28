@@ -126,7 +126,10 @@ type DeviceWarmPoolStatus struct {
 // +kubebuilder:printcolumn:name="Ready",type=integer,JSONPath=".status.readyReplicas"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
 
-// DeviceWarmPool maintains pre-booted, paused Device Pods for sub-second claim and resume.
+// DeviceWarmPool keeps pre-booted Device Pods of one DeviceDefinition ready,
+// paused once booted when spec.pauseWhenReady is set. A Device that names the
+// pool in spec.warmPoolName claims one of these Pods instead of booting a new
+// one.
 type DeviceWarmPool struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitzero"`

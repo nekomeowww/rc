@@ -82,7 +82,9 @@ type RepositorySyncStatus struct {
 // +kubebuilder:printcolumn:name="Commit",type=string,JSONPath=".status.commit"
 // +kubebuilder:printcolumn:name="Completed",type=date,JSONPath=".status.completedAt"
 
-// RepositorySync is the Schema for the repositorysyncs API
+// RepositorySync is a one-time request to synchronize the parent volume of a
+// Repository with its remote. It runs once, reports whether it succeeded, and is
+// kept for spec.ttlSecondsAfterFinished after it finishes.
 type RepositorySync struct {
 	metav1.TypeMeta `json:",inline"`
 

@@ -94,8 +94,9 @@ type WorkspaceWarmPoolStatus struct {
 // +kubebuilder:printcolumn:name="Ready",type=integer,JSONPath=`.status.readyReplicas`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
-// WorkspaceWarmPool maintains pre-booted Linux Workspace runtime Pods for
-// sub-second claim and adoption.
+// WorkspaceWarmPool keeps pre-booted Linux Workspace runtime Pods and their
+// home PVCs ready. A new Workspace that names the pool in spec.warmPoolRef
+// claims one of them instead of starting cold.
 type WorkspaceWarmPool struct {
 	metav1.TypeMeta `json:",inline"`
 

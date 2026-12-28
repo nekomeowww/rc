@@ -42,8 +42,11 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: Device represents a managed virtual or physical device instance
-          backed by a DeviceDefinition.
+        description: |-
+          Device is a managed virtual or physical device instance created from a
+          DeviceDefinition and run in its own Pod. spec.desiredState runs, pauses, or
+          suspends it, and Workspaces in the same namespace can be attached to it. A
+          Device can claim a pre-booted Pod from a DeviceWarmPool.
         properties:
           apiVersion:
             description: |-

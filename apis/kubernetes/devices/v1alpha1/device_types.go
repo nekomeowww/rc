@@ -317,7 +317,10 @@ type DeviceStatus struct {
 // +kubebuilder:printcolumn:name="Pod",type=string,JSONPath=".status.runtimePodName"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
 
-// Device represents a managed virtual or physical device instance backed by a DeviceDefinition.
+// Device is a managed virtual or physical device instance created from a
+// DeviceDefinition and run in its own Pod. spec.desiredState runs, pauses, or
+// suspends it, and Workspaces in the same namespace can be attached to it. A
+// Device can claim a pre-booted Pod from a DeviceWarmPool.
 type Device struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitzero"`

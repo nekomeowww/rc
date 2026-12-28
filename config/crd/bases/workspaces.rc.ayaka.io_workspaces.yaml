@@ -45,7 +45,12 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: Workspace is the Schema for the workspaces API
+        description: |-
+          Workspace is a persistent development machine: a home volume, mounted
+          Worktrees and Repositories, credentials, and a runtime Pod in which rc-kube
+          runs processes, services, and agents. Setting spec.desiredState to Suspended
+          stops the runtime Pod and keeps its storage; Running starts it again.
+          Commands reach it through rcctl, WorkspaceExecs, and the optional Data Plane.
         properties:
           apiVersion:
             description: |-

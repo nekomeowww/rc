@@ -32,7 +32,9 @@ spec:
       openAPIV3Schema:
         description: |-
           Actor is one needy run whose actor runs in a Firecracker VM in its own Pod.
-          Its commands go to Workspaces that serve as needy executors.
+          Its commands go to Workspaces that serve as needy executors. The spec is
+          immutable; the status reports the run, its daemon, its executors, and its
+          runner Pod.
         properties:
           apiVersion:
             description: |-

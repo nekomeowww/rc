@@ -249,7 +249,12 @@ type CredentialStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 
-// Credential is the Schema for the credentials API
+// Credential is a reusable credential: references to keys of Secrets in the
+// same namespace, and how consumers present them (an SSH private key, HTTP Basic
+// authentication, a Bearer token, HTTP headers, or files and environment
+// variables for selected processes). A Repository references one to reach its
+// remote, and Workspaces and WorkspaceExecs select Credentials for their
+// processes.
 type Credential struct {
 	metav1.TypeMeta `json:",inline"`
 

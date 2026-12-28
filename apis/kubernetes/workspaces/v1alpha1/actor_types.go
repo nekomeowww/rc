@@ -324,7 +324,9 @@ func (phase ActorPhase) IsTerminal() bool {
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
 
 // Actor is one needy run whose actor runs in a Firecracker VM in its own Pod.
-// Its commands go to Workspaces that serve as needy executors.
+// Its commands go to Workspaces that serve as needy executors. The spec is
+// immutable; the status reports the run, its daemon, its executors, and its
+// runner Pod.
 type Actor struct {
 	metav1.TypeMeta `json:",inline"`
 

@@ -85,7 +85,9 @@ type WorktreeExecStatus struct {
 // +kubebuilder:printcolumn:name="Job",type=string,JSONPath=".status.jobName"
 // +kubebuilder:printcolumn:name="Completed",type=date,JSONPath=".status.completedAt"
 
-// WorktreeExec is the Schema for the worktreeexecs API
+// WorktreeExec is a one-time command run in a Job that mounts the child volume
+// of a Worktree. spec.command is the exact argv; no shell is added. The status
+// reports whether the command succeeded.
 type WorktreeExec struct {
 	metav1.TypeMeta `json:",inline"`
 

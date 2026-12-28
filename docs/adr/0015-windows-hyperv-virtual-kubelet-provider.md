@@ -8,7 +8,7 @@ decision-makers: rc maintainers
 
 ## Context
 
-`rc` already runs native Windows Workspaces (`spec.os: windows`) on Windows container nodes using `containerd`, `kubelet`, ConPTY, nested Job Objects, and the owner-restricted named pipe `\\.\pipe\rc-kube` (see [Windows Workspaces](../guides/windows-workspaces.md) and [Experimental Windows 11 Kubernetes Worker](../guides/experimental-windows-11-worker.md)). For macOS, `rc` models non-container host virtualization by scheduling `spec.os: darwin` Workspaces onto Virtual Kubelet nodes backed by one virtual machine per Pod (see [Darwin Workspaces](../guides/darwin-workspaces.md) and [macOS Kubernetes node survey](../research/macos-kubernetes-node-projects.md)).
+`rc` already runs native Windows Workspaces (`spec.os: windows`) on Windows container nodes using `containerd`, `kubelet`, ConPTY, nested Job Objects, and the owner-restricted named pipe `\\.\pipe\rc-kube` (see [Windows Workspaces](../content/guides/windows-workspaces.md) and [Experimental Windows 11 Kubernetes Worker](../content/guides/experimental-windows-11-worker.md)). For macOS, `rc` models non-container host virtualization by scheduling `spec.os: darwin` Workspaces onto Virtual Kubelet nodes backed by one virtual machine per Pod (see [Darwin Workspaces](../content/guides/darwin-workspaces.md) and [macOS Kubernetes node survey](../research/macos-kubernetes-node-projects.md)).
 
 Ordinary Windows containers do not provide a complete interactive Windows desktop:
 

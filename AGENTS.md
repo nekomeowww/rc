@@ -638,7 +638,8 @@ In YAML, JSON, and other data files, use the file's comment syntax (or a sibling
 - After adding a reference note, add one line to the folder's `INDEX.md` (and for a new folder, one row to `docs/ai/references/INDEX.md`).
 - Keep `docs/ai/explanations/` for committed tutorials, walkthroughs, and diagrams.
 - Keep `docs/notes/<owner>/` for personal or exploratory scratch material; do not commit it unless explicitly requested.
-- When an implementation lands, fold durable contracts into `docs/adr/`, `docs/design/`, or `docs/guides/` and keep `docs/ai/references/` updated with migration notices if superseded.
+- When an implementation lands, fold durable contracts into `docs/adr/`, `docs/design/`, or the user guides under `docs/content/en/` and keep `docs/ai/references/` updated with migration notices if superseded.
+- `docs/` is the VitePress package `@rc-js/docs` (`pnpm --filter @rc-js/docs dev`), deployed to Cloudflare Workers by `.github/workflows/deploy-cloudflare-workers*.yml`. Only `docs/content/` is published (`en/` and `zh-Hans/` locales, with each folder page kept as `README.md`); relative links that leave it are rewritten to GitHub URLs at build time, so keep linking ADRs, design notes, and sources with relative paths.
 
 ## Private Data
 

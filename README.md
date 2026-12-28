@@ -42,9 +42,9 @@
 
 ## Start here
 
-- **Want to launch a Workspace or manage Git mirrors from your terminal?** Start with [Getting started with `rcctl`](#getting-started-with-rcctl), [Using `rcctl`](docs/guides/connect/rcctl.md), [Workspace Environments](docs/guides/environments.md), and [Agent Skills](#agent-skills).
-- **Building agent sandboxes with `e2b` or `opensandbox`?** Jump to [Use with sandbox SDKs](#use-with-sandbox-sdks-e2b-opensandbox-etc) and the [Connect guides](docs/guides/connect/README.md) ([E2B](docs/guides/connect/e2b.md) · [OpenSandbox](docs/guides/connect/opensandbox.md)).
-- **Operating `rc` on a Kubernetes cluster?** Follow [Deploy](#deploy), [Composable Deployment Guides](docs/guides/deployment/README.md), [Operations](docs/guides/operations/README.md), and [Doctor](docs/doctor.md).
+- **Want to launch a Workspace or manage Git mirrors from your terminal?** Start with [Getting started with `rcctl`](#getting-started-with-rcctl), [Command Line Interface](docs/content/en/guide/cli/README.md), [Workspace Environments](docs/content/en/guide/environments/README.md), and [Agent Skills](#agent-skills).
+- **Building agent sandboxes with `e2b` or `opensandbox`?** Jump to [Use with sandbox SDKs](#use-with-sandbox-sdks-e2b-opensandbox-etc) and the [Connect guides](docs/content/en/guide/connect/README.md) ([E2B](docs/content/en/guide/connect/e2b.md) · [OpenSandbox](docs/content/en/guide/connect/opensandbox.md)).
+- **Operating `rc` on a Kubernetes cluster?** Follow [Deploy](#deploy), [Composable Deployment Guides](docs/content/en/guide/deploy/README.md), [Operations](docs/content/en/guide/operate/README.md), and [Doctor](docs/content/en/guide/operate/doctor.md).
 
 ## How it works
 
@@ -100,7 +100,7 @@ flowchart LR
   <img width="100%" alt="rc quick start" src="./docs/images/quick-start-light.webp" />
 </picture>
 
-Install `rcctl` via Homebrew (or see [Installation](docs/guides/installation.md#install-rcctl) for GitHub Releases and `go install`):
+Install `rcctl` via Homebrew (or see [Installation](docs/content/en/guide/deploy/installation.md#install-rcctl) for GitHub Releases and `go install`):
 
 ```sh
 brew install --cask nekomeowww/rc/rcctl
@@ -136,7 +136,7 @@ rcctl -n development cp ./file dev:/workspace/rc/file
 rcctl -n development doctor              # Read-only health and storage audit
 ```
 
-See [Using `rcctl`](docs/guides/connect/rcctl.md) for credentials, `repo sync`, temporary `rcctl run`, Linux Worktree hot-mounts, lifetimes, and npm caching.
+See [Command Line Interface](docs/content/en/guide/cli/README.md) for credentials, `repo sync`, temporary `rcctl run`, Linux Worktree hot-mounts, lifetimes, and npm caching.
 
 ## Workspace Environments
 
@@ -174,7 +174,7 @@ enva shell node
 enva run node -- npm --version
 ```
 
-See [Workspace Environments](docs/guides/environments.md) for end-to-end walkthroughs, revision pinning, system package capture, and the full `EnvSpec` reference.
+See [Workspace Environments](docs/content/en/guide/environments/README.md) for end-to-end walkthroughs, revision pinning, system package capture, and the full `EnvSpec` reference.
 
 ## Deploy
 
@@ -183,7 +183,7 @@ See [Workspace Environments](docs/guides/environments.md) for end-to-end walkthr
 
 ### Operator (Helm, Recommended)
 
-Deploy `rc` with the published OCI Helm chart (`oci://ghcr.io/nekomeowww/rc/charts/rc`, which manages CRDs safely by default via `crds.enabled: true` and `crds.keep: true` and includes optional community subcharts for NFD, Kata CLH, SPIRE, and CSI storage) using a composed values file (see [Composable Deployment Guides](docs/guides/deployment/README.md)) or a preset values file (`charts/rc/examples/values-kind.yaml`, `charts/rc/examples/values-baremetal-kata.yaml`, `charts/rc/examples/values-baremetal-full-stack.yaml`, or `charts/rc/examples/values-eks-production.yaml`):
+Deploy `rc` with the published OCI Helm chart (`oci://ghcr.io/nekomeowww/rc/charts/rc`, which manages CRDs safely by default via `crds.enabled: true` and `crds.keep: true` and includes optional community subcharts for NFD, Kata CLH, SPIRE, and CSI storage) using a composed values file (see [Composable Deployment Guides](docs/content/en/guide/deploy/README.md)) or a preset values file (`charts/rc/examples/values-kind.yaml`, `charts/rc/examples/values-baremetal-kata.yaml`, `charts/rc/examples/values-baremetal-full-stack.yaml`, or `charts/rc/examples/values-eks-production.yaml`):
 
 ```sh
 helm upgrade --install rc oci://ghcr.io/nekomeowww/rc/charts/rc \
@@ -202,19 +202,19 @@ kubectl rollout status deployment/rc-controller-manager -n rc-system
 
 </details>
 
-See [Published container images](docs/guides/installation.md#published-container-images) for the full list of controller, supervisor, helper, and runner images under `ghcr.io/nekomeowww/rc/`.
+See [Published container images](docs/content/en/guide/deploy/installation.md#published-container-images) for the full list of controller, supervisor, helper, and runner images under `ghcr.io/nekomeowww/rc/`.
 
 ### Data Plane Gateway (optional)
 
-`rc-data-plane-gateway` exposes `execd`, `envd`, and SSH to external orchestrators or SDKs over SPIFFE/SPIRE mTLS without Kubernetes Pod exec. It supports `PodCertificateRequest` for Kata microVMs (Kubernetes `>= 1.37`) and `csi.spiffe.io` for `runc`/`gVisor`; see [Sandbox Data Plane Gateway & SPIFFE mTLS](docs/guides/operations/sandbox-gateway.md) for deployment and Helm configuration.
+`rc-data-plane-gateway` exposes `execd`, `envd`, and SSH to external orchestrators or SDKs over SPIFFE/SPIRE mTLS without Kubernetes Pod exec. It supports `PodCertificateRequest` for Kata microVMs (Kubernetes `>= 1.37`) and `csi.spiffe.io` for `runc`/`gVisor`; see [Sandbox Data Plane Gateway & SPIFFE mTLS](docs/content/en/guide/operate/security/sandbox-gateway.md) for deployment and Helm configuration.
 
-Want to try `rc` locally on a disposable Kind cluster? Follow [Try locally with Kind](docs/guides/installation.md#try-locally-with-kind).
+Want to try `rc` locally on a disposable Kind cluster? Follow [Try locally with Kind](docs/content/en/guide/deploy/installation.md#try-locally-with-kind).
 
-See [Installation](docs/guides/installation.md) for the compatibility matrix, Helm presets, development builds, and uninstall instructions; [Composable Deployment Guides](docs/guides/deployment/README.md) for atomic capability guides and composition rules; and [Operations & custom images](docs/guides/operations/README.md) for `rc-manager-config`, tuning, and upgrades.
+See [Installation](docs/content/en/guide/deploy/installation.md) for the compatibility matrix, Helm presets, development builds, and uninstall instructions; [Composable Deployment Guides](docs/content/en/guide/deploy/README.md) for atomic capability guides and composition rules; and [Operations & custom images](docs/content/en/guide/operate/README.md) for `rc-manager-config`, tuning, and upgrades.
 
 ## Use with sandbox SDKs (`e2b`, `opensandbox`, etc.)
 
-Enable `spec.dataPlane.enabled: true` on a Workspace to expose both OpenSandbox `execd` and E2B `envd` wire protocols over mTLS through `rc-data-plane-gateway`. Both protocols share the same Workspace filesystem and `rc-kube` supervisor; see [Connect with E2B SDK (`envd`)](docs/guides/connect/e2b.md) and [Connect with OpenSandbox SDK (`execd`)](docs/guides/connect/opensandbox.md) for full walkthroughs.
+Enable `spec.dataPlane.enabled: true` on a Workspace to expose both OpenSandbox `execd` and E2B `envd` wire protocols over mTLS through `rc-data-plane-gateway`. Both protocols share the same Workspace filesystem and `rc-kube` supervisor; see [Connect with E2B SDK (`envd`)](docs/content/en/guide/connect/e2b.md) and [Connect with OpenSandbox SDK (`execd`)](docs/content/en/guide/connect/opensandbox.md) for full walkthroughs.
 
 <details>
 <summary>OpenSandbox SDK (<code>execd</code>) TypeScript snippet</summary>
@@ -258,7 +258,7 @@ const res = await sandbox.commands.run('cat /workspace/hello.txt')
 
 </details>
 
-See [Sandbox Data Plane Gateway & SPIFFE mTLS](docs/guides/operations/sandbox-gateway.md) for authentication, mTLS certificates, signed file URLs, and operator setup.
+See [Sandbox Data Plane Gateway & SPIFFE mTLS](docs/content/en/guide/operate/security/sandbox-gateway.md) for authentication, mTLS certificates, signed file URLs, and operator setup.
 
 ## Agent Skills
 
@@ -299,7 +299,7 @@ Legend: ✅ supported · 🚧 not yet supported on this platform · ❌ not supp
 | Logs while suspended | ✅ | ✅ | 🚧 |
 | Worktree hot-mount without restart | ✅ | ❌ | 🚧 |
 
-See the [Windows](docs/guides/deployment/targets/for-windows-11-cluster.md), [macOS](docs/guides/deployment/targets/for-macos-cluster.md), [GUI](docs/guides/use-cases/run-gui-apps.md), and [LXCFS](docs/guides/deployment/features/lxcfs.md) guides for setup and current limits.
+See the [Windows](docs/content/en/guide/deploy/targets/for-windows-11-cluster.md), [macOS](docs/content/en/guide/deploy/targets/for-macos-cluster.md), [GUI](docs/content/en/use-cases/run-gui-apps.md), and [LXCFS](docs/content/en/guide/deploy/features/lxcfs.md) guides for setup and current limits.
 
 ## Resource model at a glance
 
@@ -335,15 +335,15 @@ spec:
 
 </details>
 
-See [Operations & custom images](docs/guides/operations/README.md) for image upgrades, controller-injected `rc-kube`, custom Linux images, and Pod scheduling.
+See [Operations & custom images](docs/content/en/guide/operate/README.md) for image upgrades, controller-injected `rc-kube`, custom Linux images, and Pod scheduling.
 
 ## Documentation
 
 Browse the full index in [docs/README.md](docs/README.md):
 
-- **Users**: [Installation](docs/guides/installation.md) · [Connect to Workspaces](docs/guides/connect/README.md) ([`rcctl`](docs/guides/connect/rcctl.md) · [E2B](docs/guides/connect/e2b.md) · [OpenSandbox](docs/guides/connect/opensandbox.md)) · [Workspace Environments](docs/guides/environments.md) · [Use Cases](docs/guides/use-cases/README.md) · [GUI applications](docs/guides/use-cases/run-gui-apps.md) · [Doctor](docs/doctor.md)
-- **Platform engineers & SDKs**: [Connect to Workspaces](docs/guides/connect/README.md) · [Sandbox Data Plane Gateway](docs/guides/operations/sandbox-gateway.md) · [Workspace lifetimes (ADR 0007)](docs/adr/0007-workspace-lifetimes.md) · [Terms and concepts](docs/TERMS_AND_CONCEPTS.md)
-- **Operators**: [Composable Deployment Guides](docs/guides/deployment/README.md) · [Operations](docs/guides/operations/README.md) ([Sandbox Gateway](docs/guides/operations/sandbox-gateway.md) · [Progressive Rollouts](docs/guides/operations/rollout.md)) · [LXCFS](docs/guides/deployment/features/lxcfs.md) · [Windows](docs/guides/deployment/targets/for-windows-11-cluster.md) · [macOS](docs/guides/deployment/targets/for-macos-cluster.md) · [Experimental Windows 11 worker](docs/guides/deployment/targets/for-windows-11-worker.md)
+- **Users**: [Installation](docs/content/en/guide/deploy/installation.md) · [Connect to Workspaces](docs/content/en/guide/connect/README.md) ([`rcctl`](docs/content/en/guide/cli/README.md) · [SSH](docs/content/en/guide/connect/ssh.md) · [E2B](docs/content/en/guide/connect/e2b.md) · [OpenSandbox](docs/content/en/guide/connect/opensandbox.md)) · [Workspace Environments](docs/content/en/guide/environments/README.md) · [Use Cases](docs/content/en/use-cases/README.md) · [GUI applications](docs/content/en/use-cases/run-gui-apps.md) · [Doctor](docs/content/en/guide/operate/doctor.md)
+- **Platform engineers & SDKs**: [Connect to Workspaces](docs/content/en/guide/connect/README.md) · [Sandbox Data Plane Gateway](docs/content/en/guide/operate/security/sandbox-gateway.md) · [Workspace lifetimes (ADR 0007)](docs/adr/0007-workspace-lifetimes.md) · [Terms and concepts](docs/TERMS_AND_CONCEPTS.md)
+- **Operators**: [Composable Deployment Guides](docs/content/en/guide/deploy/README.md) · [Operations](docs/content/en/guide/operate/README.md) ([Sandbox Gateway](docs/content/en/guide/operate/security/sandbox-gateway.md) · [Progressive Rollouts](docs/content/en/configuration/rollouts.md)) · [LXCFS](docs/content/en/guide/deploy/features/lxcfs.md) · [Windows](docs/content/en/guide/deploy/targets/for-windows-11-cluster.md) · [macOS](docs/content/en/guide/deploy/targets/for-macos-cluster.md) · [Experimental Windows 11 worker](docs/content/en/guide/deploy/targets/for-windows-11-worker.md)
 - **Architecture**: [ADRs (`docs/adr/`)](docs/adr/) · [Design specs (`docs/design/`)](docs/design/)
 
 ## Contributing

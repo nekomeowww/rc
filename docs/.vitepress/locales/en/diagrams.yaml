@@ -1,0 +1,3 @@
+mermaid:
+  error: 'Could not render this diagram: {error}'
+  loading: Loading diagram

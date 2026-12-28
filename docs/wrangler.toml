@@ -1,0 +1,15 @@
+name = "rc-docs"
+compatibility_date = "2026-12-01"
+preview_urls = true
+# NOTICE(dashboard-managed-routes): the custom domain is attached in the Cloudflare
+# dashboard rather than in this file, the same as moeru-ai/auv and moeru-ai/injeca.
+# The workers.dev URL stays on so the site is reachable before a domain is attached.
+workers_dev = true
+
+[assets]
+directory = "./.vitepress/dist"
+# `cleanUrls` builds `/guides/installation` as `guides/installation.html`; the default
+# `auto-trailing-slash` handling serves it without a rewrite rule.
+html_handling = "auto-trailing-slash"
+# A multi-page docs site: unknown paths get VitePress's own 404.html, not the home page.
+not_found_handling = "404-page"

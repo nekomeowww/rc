@@ -1,0 +1,613 @@
+/*
+ * rc brand overrides for `@proj-airi/vitepress-theme`.
+ *
+ * The theme hard-codes the Project AIRI blue (hsl 207) in `--primary` and builds its
+ * chromatic palette from `--chromatic-hue`. rc uses a neutral zinc palette with a faint
+ * cool tint, so docs pages stay calm: near-black on light, near-white on dark.
+ *
+ * The one brand colour is `--rc-accent`, the rc violet (`#7c3aed` / `#8b5cf6`, shared with
+ * the rc-docs deck). Use it sparingly: the landing
+ * hero, the primary call to action, active navigation, links on hover, and focus rings.
+ */
+:root {
+  /*
+   * `text-primary` and the `primary-N` shades come from `@proj-airi/unocss-preset-chromatic`
+   * (oklch from these variables), not from `--primary`. A low saturation keeps them grey, and
+   * the brightness factor scales the 62% base lightness to near-black here and near-white in dark.
+   */
+  --chromatic-hue: 260;
+  --chromatic-sat: 0.12;
+  --chromatic-bri: 0.4;
+
+  --foreground: 240 10% 4%;
+  --primary: 240 6% 12%;
+  --primary-foreground: 0 0% 98%;
+
+  --secondary: 240 5% 96%;
+  --muted: 240 5% 94%;
+  --muted-foreground: 240 4% 42%;
+  --border: 240 6% 90%;
+  --input: 240 6% 90%;
+
+  /*
+   * rc violet. `--rc-accent` fills surfaces (buttons, marks, the hero block) and takes
+   * white text (`--rc-accent-foreground`, 5.7:1 on `#7c3aed`). `--rc-accent-text` is the shade
+   * for accent-coloured text and icons on the page background (`#6d28d9`, 7:1 on white).
+   */
+  --rc-accent: 262 83% 58%;
+  --rc-accent-foreground: 0 0% 100%;
+  --rc-accent-text: 263 70% 50%;
+  --ring: var(--rc-accent);
+
+  --rc-grid: 240 6% 12%;
+}
+
+.dark {
+  --chromatic-bri: 1.5;
+
+  --background: 240 6% 5%;
+  --foreground: 0 0% 96%;
+  --card: 240 5% 8%;
+  --popover: 240 5% 7%;
+  --secondary: 240 4% 13%;
+  --muted: 240 4% 13%;
+  --muted-foreground: 240 5% 65%;
+  --border: 240 4% 16%;
+  --input: 240 4% 16%;
+
+  --primary: 0 0% 96%;
+  --primary-foreground: 240 6% 8%;
+
+  --rc-accent: 258 90% 66%;
+  --rc-accent-text: 255 92% 76%;
+
+  --rc-grid: 0 0% 100%;
+}
+
+/* Focus rings and selection carry the accent (the theme uses `--primary`). */
+html[data-input-modality='keyboard'] :focus-visible:not(input, textarea, [contenteditable='true'], [role='dialog']),
+html[data-input-modality='keyboard'] label:has(> .sr-only:focus-visible) {
+  outline-color: hsl(var(--rc-accent));
+}
+
+::selection {
+  background: hsl(var(--rc-accent) / 0.22);
+}
+
+/* Navigation: the active page and section tab are the accent. */
+aside .is-active,
+[role='dialog'] .is-active {
+  background-color: hsl(var(--rc-accent) / 0.09) !important;
+  color: hsl(var(--rc-accent-text)) !important;
+}
+
+/* The active section tab sets `!after:bg-primary` on itself; repaint its underline. */
+.\!after\:bg-primary::after {
+  background-color: hsl(var(--rc-accent)) !important;
+}
+
+/* ------------------------------------------------------------------------------------ */
+/* Docs article                                                                          */
+/* ------------------------------------------------------------------------------------ */
+
+.docs-article {
+  --rc-prose-body: hsl(var(--foreground) / 0.82);
+
+  color: var(--rc-prose-body);
+  font-size: 0.96875rem;
+  line-height: 1.75;
+}
+
+.docs-article :where(p, li) {
+  color: var(--rc-prose-body);
+}
+
+.docs-article :where(strong) {
+  color: hsl(var(--foreground));
+}
+
+.docs-article > div > :where(p) {
+  margin-top: 0.875rem;
+  margin-bottom: 0.875rem;
+}
+
+.docs-article :where(ul, ol) {
+  margin-top: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.docs-article :where(li + li) {
+  margin-top: 0.375rem;
+}
+
+/* Headings: more air above, a quiet rule above each section. */
+.docs-article :where(h1) {
+  font-size: 2.25rem;
+  line-height: 1.15;
+  letter-spacing: -0.025em;
+  color: hsl(var(--foreground));
+}
+
+.docs-article :where(h2) {
+  margin-top: 3.25rem;
+  margin-bottom: 1rem;
+  padding-top: 1.75rem;
+  border-top: 1px solid hsl(var(--border));
+  font-size: 1.5rem;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+  color: hsl(var(--foreground));
+}
+
+.docs-article :where(h1 + div > h2:first-child, h1 + h2) {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.docs-article :where(h3) {
+  margin-top: 2.25rem;
+  margin-bottom: 0.625rem;
+  font-size: 1.1875rem;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+  color: hsl(var(--foreground));
+}
+
+.docs-article :where(h4) {
+  margin-top: 1.75rem;
+  margin-bottom: 0.5rem;
+  font-size: 1rem;
+  color: hsl(var(--foreground));
+}
+
+/* Links: neutral with a soft underline, accent on hover. */
+.docs-article a:not(.header-anchor, .rc-card, [class*='not-prose'] a) {
+  color: hsl(var(--foreground));
+  font-weight: 500;
+  text-decoration-line: underline;
+  text-decoration-style: solid;
+  text-decoration-color: hsl(var(--foreground) / 0.22);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+  transition: color 0.15s ease, text-decoration-color 0.15s ease;
+}
+
+.docs-article a:not(.header-anchor, .rc-card, [class*='not-prose'] a):hover {
+  color: hsl(var(--rc-accent-text));
+  text-decoration-color: hsl(var(--rc-accent) / 0.6);
+}
+
+/* Inline code. */
+.docs-article :not(pre) > code {
+  padding: 0.125em 0.375em;
+  border: 1px solid hsl(var(--border));
+  border-radius: 0.375rem;
+  background: hsl(var(--secondary));
+  color: hsl(var(--foreground));
+  font-size: 0.84em;
+  font-weight: 450;
+  overflow-wrap: anywhere;
+}
+
+.docs-article a > code {
+  color: inherit;
+}
+
+/*
+ * Tables: a rounded frame, a tinted header, roomy cells, horizontal scroll when wide. The
+ * frame is the `.rc-table` wrapper that `markdown/tables.ts` puts around every Markdown
+ * table: it scrolls, so the table keeps `display: table` and fills the frame. (A table that
+ * scrolls by itself must be `display: block`, and its rows then stop at their content width,
+ * short of the frame.)
+ */
+.docs-article .rc-table {
+  margin: 1.5rem 0;
+  overflow-x: auto;
+  border: 1px solid hsl(var(--border));
+  border-radius: 0.75rem;
+}
+
+.docs-article table {
+  display: table;
+  width: 100%;
+  margin: 0;
+  border: 0;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.875rem;
+  line-height: 1.6;
+}
+
+.docs-article thead {
+  border: 0;
+}
+
+.docs-article thead th {
+  padding: 0.625rem 1rem;
+  border-bottom: 1px solid hsl(var(--border));
+  background: hsl(var(--secondary) / 0.7);
+  color: hsl(var(--foreground));
+  font-size: 0.8125rem;
+  font-weight: 600;
+  text-align: left;
+  vertical-align: bottom;
+  white-space: nowrap;
+}
+
+.docs-article tbody tr {
+  border: 0;
+}
+
+.docs-article tbody td {
+  padding: 0.75rem 1rem;
+  border-top: 1px solid hsl(var(--border));
+  vertical-align: top;
+}
+
+.docs-article tbody td {
+  min-width: 8rem;
+}
+
+/* Identifiers in cells break only where the browser may (after `-` or `/`), never mid-word. */
+.docs-article td code {
+  overflow-wrap: normal;
+}
+
+.docs-article tbody tr:first-child td {
+  border-top: 0;
+}
+
+.docs-article tbody tr:hover td {
+  background: hsl(var(--secondary) / 0.35);
+}
+
+.docs-article :where(th, td):first-child {
+  padding-left: 1rem;
+}
+
+/* Code blocks: Catppuccin Latte and Mocha from the theme, which also sets their backgrounds. */
+.docs-article div[class*='language-'] {
+  margin: 1.25rem 0 1.5rem;
+}
+
+/*
+ * `overflow-x` is set here, not left to the typography plugin: blocks inside `not-prose`
+ * components such as `<Steps>` do not get its `pre` styles and would push past the article.
+ */
+.docs-article div[class*='language-'] > pre.shiki,
+.docs-article pre.vp-code {
+  overflow-x: auto;
+  padding: 1rem 1.25rem;
+  border-radius: 0.75rem;
+  font-size: 0.84375rem;
+  line-height: 1.7;
+}
+
+.docs-article div[class*='language-'] > .lang {
+  position: absolute;
+  top: 0.5rem;
+  right: 3.25rem;
+  z-index: 1;
+  display: block;
+  font-family: 'DM Mono', ui-monospace, monospace;
+  font-size: 0.6875rem;
+  letter-spacing: 0.04em;
+  color: hsl(var(--muted-foreground) / 0.8);
+  line-height: 2.25rem;
+  transition: opacity 0.2s ease;
+}
+
+.docs-article div[class*='language-']:hover > .lang {
+  opacity: 0;
+}
+
+.docs-article div[class*='language-'] > .copy {
+  opacity: 0;
+  border: 1px solid transparent;
+}
+
+.docs-article div[class*='language-']:hover > .copy,
+.docs-article div[class*='language-'] > .copy:focus-visible {
+  opacity: 1;
+  border-color: hsl(var(--border));
+  background-color: hsl(var(--background));
+}
+
+/* Blockquotes. */
+.docs-article blockquote {
+  border-left: 3px solid hsl(var(--border));
+  color: hsl(var(--muted-foreground));
+  font-style: normal;
+}
+
+.docs-article blockquote p::before,
+.docs-article blockquote p::after {
+  content: none;
+}
+
+/* ------------------------------------------------------------------------------------ */
+/* Custom containers and GitHub alerts                                                   */
+/* ------------------------------------------------------------------------------------ */
+
+/*
+ * `::: info|tip|warning|danger` use the Project AIRI theme's own `.custom-block` styles
+ * (`@proj-airi/vitepress-theme/src/styles/theme-vitepress.css`). GitHub alerts render as
+ * `.custom-block.note|important|caution`, which the theme does not style, so map them onto
+ * the theme's kinds with the same utilities: note -> info, important -> tip, caution -> danger.
+ */
+.custom-block.note {
+  @apply bg-slate-200/20 dark:bg-slate-900/80 border-none text-sm;
+
+  &::before {
+    @apply bg-slate-500/20 dark:bg-slate-400/20;
+  }
+
+  & .custom-block-title {
+    @apply text-slate-800 dark:text-slate-300 font-semibold text-base;
+  }
+
+  & > :not(p:nth-child(1)) {
+    @apply text-slate-950 dark:text-slate-50 leading-normal;
+  }
+}
+
+.custom-block.important {
+  @apply bg-violet-50 dark:bg-violet-900/20 border-none text-sm;
+
+  &::before {
+    @apply bg-violet-500/20 dark:bg-violet-400/20;
+  }
+
+  & .custom-block-title {
+    @apply text-violet-800 dark:text-violet-300 font-semibold text-base;
+  }
+
+  & > :not(p:nth-child(1)) {
+    @apply text-violet-950 dark:text-violet-50 leading-normal;
+  }
+}
+
+.custom-block.caution {
+  @apply bg-red-100 dark:bg-red-900/20 border-none text-sm;
+
+  &::before {
+    @apply bg-red-500/20 dark:bg-red-400/20;
+  }
+
+  & .custom-block-title {
+    @apply text-red-800 dark:text-red-300 font-semibold text-base;
+  }
+
+  & > :not(p:nth-child(1)) {
+    @apply text-red-950 dark:text-red-50 leading-normal;
+  }
+}
+
+/* `::: details` */
+.docs-article details.custom-block {
+  padding: 0;
+  background: hsl(var(--card));
+}
+
+.docs-article details.custom-block > summary {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0.75rem 1.125rem;
+  color: hsl(var(--foreground));
+  font-weight: 600;
+  list-style: none;
+}
+
+.docs-article details.custom-block > summary::-webkit-details-marker {
+  display: none;
+}
+
+.docs-article details.custom-block > summary::before {
+  content: '';
+  flex: none;
+  @apply i-lucide-chevron-right;
+  width: 1rem;
+  height: 1rem;
+  color: hsl(var(--muted-foreground));
+  transition: transform 0.2s ease;
+}
+
+.docs-article details.custom-block[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.docs-article details.custom-block > :not(summary) {
+  margin-left: 1.125rem;
+  margin-right: 1.125rem;
+}
+
+.docs-article details.custom-block[open] > :last-child {
+  margin-bottom: 1rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .docs-article details.custom-block > summary::before {
+    transition: none;
+  }
+}
+
+/* Sidebar badges (`badges()` in `.vitepress/config.ts`), for example "Experimental". */
+.rc-sidebar-badges {
+  display: flex;
+  gap: 0.25rem;
+  margin-top: 0.25rem;
+}
+
+.rc-sidebar-badge {
+  padding: 0 0.375rem;
+  border-radius: 999px;
+  background: hsl(var(--rc-accent) / 0.12);
+  color: hsl(var(--rc-accent-text));
+  font-size: 0.625rem;
+  font-weight: 600;
+  line-height: 1.125rem;
+}
+
+.rc-sidebar-badge + .rc-sidebar-badge {
+  background: hsl(var(--muted));
+  color: hsl(var(--muted-foreground));
+}
+
+/*
+ * `::: code-group` tabs. VitePress switches the `.active` block in its client code, but the
+ * tab styles live in its default theme, which `@proj-airi/vitepress-theme` does not include.
+ * Source: vitepress 2.0.0-alpha.21 `dist/client/theme-default/styles/components/vp-code-group.css`,
+ * adapted to the rc tokens.
+ */
+.vp-code-group {
+  margin: 1.25rem 0 1.5rem;
+}
+
+.vp-code-group .tabs {
+  position: relative;
+  display: flex;
+  padding: 0 0.5rem;
+  border-radius: 0.75rem 0.75rem 0 0;
+  background-color: #eef2fb;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-bottom: 1px solid hsl(var(--border));
+}
+
+.dark .vp-code-group .tabs {
+  background-color: #181825;
+}
+
+.vp-code-group .tabs input {
+  position: fixed;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.vp-code-group .tabs label {
+  position: relative;
+  display: inline-block;
+  padding: 0 0.75rem;
+  line-height: 2.75rem;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: hsl(var(--muted-foreground));
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.2s ease;
+}
+
+.vp-code-group .tabs label::after {
+  position: absolute;
+  inset-inline: 0.5rem;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px;
+  content: '';
+  background-color: transparent;
+  transition: background-color 0.2s ease;
+}
+
+.vp-code-group .tabs label:hover {
+  color: hsl(var(--foreground));
+}
+
+.vp-code-group .tabs input:checked + label {
+  color: hsl(var(--rc-accent-text));
+}
+
+.vp-code-group .tabs input:checked + label::after {
+  background-color: hsl(var(--rc-accent));
+}
+
+.vp-code-group .tabs input:focus-visible + label {
+  outline: 2px solid hsl(var(--rc-accent));
+  outline-offset: -4px;
+  border-radius: 0.5rem;
+}
+
+.docs-article .vp-code-group div[class*='language-'] {
+  display: none;
+  margin: 0;
+}
+
+.docs-article .vp-code-group div[class*='language-'] > pre.shiki {
+  margin: 0;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+.docs-article .vp-code-group div[class*='language-'].active {
+  display: block;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vp-code-group .tabs label,
+  .vp-code-group .tabs label::after {
+    transition: none;
+  }
+}
+
+/* The theme's targeted-heading highlight follows `--primary`, which is neutral on rc; use the accent. */
+:root {
+  --airi-targeted-heading-bg: hsl(var(--rc-accent) / 0.16);
+}
+
+.dark {
+  --airi-targeted-heading-bg: hsl(var(--rc-accent) / 0.26);
+}
+
+/*
+ * NOTICE: VitePress 2.0.0-alpha.21 scrolls to a heading with `scrollIntoView({ block: 'start' })`
+ * and no longer applies a `scrollOffset`, so the jump target is placed under the sticky header
+ * (68px) and the section tab bar (3rem) unless the page reserves that space itself.
+ * Source: vitepress/dist/client/app/router.js `scrollTo` in 2.0.0-alpha.21
+ */
+html {
+  scroll-padding-top: calc(68px + 3rem + 1.5rem);
+}
+
+/*
+ * Elevation and hover. Box shadows are kept for floating surfaces only: tooltips, popovers,
+ * dialogs, and drawers. A surface that sits in the page marks hover with a 2px outline offset
+ * by 2px, in the same shape as the keyboard focus ring but lighter, so the two stay distinct.
+ * A component that has its own tone (the Components grid) sets its own hover outline.
+ */
+:root {
+  --rc-hover-outline: hsl(var(--rc-accent) / 0.4);
+  /*
+   * NOTICE: only the colour and the offset of the outline animate, from transparent at 0 to
+   * the target colour at 2px. A surface without a resting outline would start from
+   * `currentColor` (black text) and fade through it, so every hover surface rests on a
+   * transparent outline below. Components append this to their own `transition` list.
+   */
+  --rc-outline-transition: outline-color 0.15s ease, outline-offset 0.15s ease;
+}
+
+.dark {
+  --rc-hover-outline: hsl(var(--rc-accent) / 0.55);
+}
+
+/* The resting state every hover surface animates from. */
+.rc-card.is-link,
+.rc-feature.is-link,
+.rc-home-card,
+.rc-wizard-option,
+.rc-chooser-option,
+.rc-cmap-chip,
+.rc-cl-card {
+  outline: 2px solid transparent;
+  outline-offset: 0;
+}
+
+.rc-card.is-link:hover,
+.rc-feature.is-link:hover,
+.rc-home-card:hover,
+.rc-wizard-option:hover,
+.rc-chooser-option:hover,
+.rc-cmap-chip:hover {
+  outline: 2px solid var(--rc-hover-outline);
+  outline-offset: 2px;
+}

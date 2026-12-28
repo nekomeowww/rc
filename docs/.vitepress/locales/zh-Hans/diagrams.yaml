@@ -1,0 +1,3 @@
+mermaid:
+  error: 无法渲染此图：{error}
+  loading: 正在加载图表

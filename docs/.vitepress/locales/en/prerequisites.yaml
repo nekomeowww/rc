@@ -1,0 +1,3 @@
+# Text of `components/prerequisites/*`.
+check-all: Check everything
+copy-command: Copy command

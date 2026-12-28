@@ -1,10 +1,31 @@
 allowBuilds:
   esbuild: true
+  # NOTICE: vue-demi's postinstall only switches its entry between Vue 2 and Vue 3; the published
+  # entry already targets Vue 3, which the docs site uses, so the script is not needed.
+  # Reference: https://github.com/vueuse/vue-demi/blob/v0.14.10/scripts/postinstall.js
+  vue-demi: false
 
 minimumReleaseAgeExclude:
   - e2b@2.66.0
+  # NOTICE: 0.1.1 was published from moeru-ai/airi-docs just before the docs site locked it, so it
+  # is younger than pnpm's minimum release age. Remove this entry once the release is older than that.
+  - '@proj-airi/vitepress-theme@0.1.1'
+
+# NOTICE: `vitepress` 2 alphas depend on a fixed `vite` major, while the docs site, UnoCSS, and
+# `@proj-airi/vitepress-theme` build with `vite@^8`. Declaring `vite` (and `vue`) as peers makes
+# VitePress use the workspace copies, so there is one Vite and its plugin types line up.
+# Reference: moeru-ai/airi-docs declares the same `packageExtensions` in its `pnpm-workspace.yaml`.
+packageExtensions:
+  '@intlify/unplugin-vue-i18n':
+    peerDependencies:
+      vite: '*'
+  vitepress:
+    peerDependencies:
+      vite: '*'
+      vue: '*'
 
 packages:
+  - docs
   - 'test/e2e/dataplane/sdk'
 
 catalog:
@@ -16,5 +37,36 @@ catalog:
   ws: ^8.18.0
 
 catalogs:
+  docs:
+    '@iconify-json/devicon': ^1.2.95
+    '@iconify-json/lucide': ^1.2.125
+    '@iconify-json/mingcute': ^1.2.10
+    # NOTICE: '@moeru/std', '@vueuse/core', and 'vue-i18n' follow the ranges of '@proj-airi/vitepress-theme',
+    # so the site and the theme share one copy of each.
+    '@moeru/std': 0.1.0-beta.17
+    '@proj-airi/font-lxgw-975yuan': ^0.17.0
+    '@proj-airi/vitepress-theme': ^0.1.1
+    '@types/markdown-it': ^14.1.2
+    '@vue/tsconfig': ^0.9.1
+    '@vueuse/core': ^14.4.0
+    animejs: ^5.1.0
+    es-toolkit: ^1.45.0
+    mermaid: ^13.0.0
+    oxc-minify: ^0.146.0
+    reka-ui: ^2.13.1
+    subset-font: ^2.10.0
+    unocss: 66.7.5
+    # NOTICE: the same YAML plugin as `themeVitePlugins()`, so vitest loads `locales/*.yaml` as the site does.
+    unplugin-yaml: ^4.2.1
+    vaul-vue: ^0.4.1
+    vite: ^8.2.2
+    # NOTICE: `typescript` is pinned below 7 for this site because `vue-tsc` (Volar 2.4) peers on `typescript@<7`.
+    typescript: ~5.9.3
+    # NOTICE: VitePress 2 is still in alpha and alphas may break between releases, so the
+    # version is exact. `@proj-airi/vitepress-theme` peers on `vitepress@^2.0.0-alpha.17`.
+    vitepress: 2.0.0-alpha.21
+    vue: ^3.5.41
+    vue-i18n: ^11.4.9
+    vue-tsc: ^3.3.11
   vitest:
     vitest: ^5.0.0

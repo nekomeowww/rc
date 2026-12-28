@@ -1,0 +1,12 @@
+# The words around a glossary term's summary in its preview card and diagram popover
+# (`components/glossary/TermDetails.vue`).
+term-details:
+  kinds:
+    rc: rc term
+    kubernetes: Kubernetes
+    tech: Technology
+  links:
+    concept: Concept
+    guide: Guide
+    reference: Reference
+  proposed: Proposed

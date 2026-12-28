@@ -1,0 +1,43 @@
+{
+  "name": "@rc-js/docs",
+  "type": "module",
+  "private": true,
+  "description": "Documentation and landing site of rc",
+  "scripts": {
+    "dev": "vitepress dev",
+    "build": "vitepress build",
+    "preview": "vitepress preview",
+    "typecheck": "vue-tsc --noEmit",
+    "test": "vitest"
+  },
+  "dependencies": {
+    "@moeru/std": "catalog:docs",
+    "@proj-airi/vitepress-theme": "catalog:docs",
+    "@vueuse/core": "catalog:docs",
+    "animejs": "catalog:docs",
+    "es-toolkit": "catalog:docs",
+    "mermaid": "catalog:docs",
+    "reka-ui": "catalog:docs",
+    "vaul-vue": "catalog:docs",
+    "vue": "catalog:docs",
+    "vue-i18n": "catalog:docs"
+  },
+  "devDependencies": {
+    "@iconify-json/devicon": "catalog:docs",
+    "@iconify-json/lucide": "catalog:docs",
+    "@iconify-json/mingcute": "catalog:docs",
+    "@proj-airi/font-lxgw-975yuan": "catalog:docs",
+    "@types/markdown-it": "catalog:docs",
+    "@types/node": "catalog:",
+    "@vue/tsconfig": "catalog:docs",
+    "oxc-minify": "catalog:docs",
+    "subset-font": "catalog:docs",
+    "typescript": "catalog:docs",
+    "unocss": "catalog:docs",
+    "unplugin-yaml": "catalog:docs",
+    "vite": "catalog:docs",
+    "vitepress": "catalog:docs",
+    "vitest": "catalog:vitest",
+    "vue-tsc": "catalog:docs"
+  }
+}

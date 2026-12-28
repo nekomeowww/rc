@@ -1,0 +1,40 @@
+/*
+ * The tones of `./tones.ts` as CSS variables, for components that paint more than text with
+ * a term's colour: the Concepts map chips and the component cards (`.rc-tone-<tone>`).
+ *
+ *   --rc-tone       the Tailwind 500 shade, for tints, outlines, and icons on a tint
+ *   --rc-tone-text  the text shade of `./tones.ts`: 700 on light pages, 300 on dark pages
+ *
+ * NOTICE: keep these hues equal to the classes in `./tones.ts`, so a term in prose, a chip,
+ * and a card of the same term have one colour. Hex values are the Tailwind v3 palette.
+ * Source: https://github.com/tailwindlabs/tailwindcss/blob/v3.4.17/src/public/colors.js
+ */
+.rc-tone-repo { --rc-tone: #f59e0b; --rc-tone-text: #b45309; }
+.rc-tone-worktree { --rc-tone: #10b981; --rc-tone-text: #047857; }
+.rc-tone-workspace { --rc-tone: #8b5cf6; --rc-tone-text: #6d28d9; }
+.rc-tone-env { --rc-tone: #06b6d4; --rc-tone-text: #0e7490; }
+.rc-tone-storage { --rc-tone: #3b82f6; --rc-tone-text: #1d4ed8; }
+.rc-tone-gateway { --rc-tone: #f43f5e; --rc-tone-text: #be123c; }
+.rc-tone-client { --rc-tone: #d946ef; --rc-tone-text: #a21caf; }
+.rc-tone-device { --rc-tone: #84cc16; --rc-tone-text: #4d7c0f; }
+.rc-tone-exec { --rc-tone: #ef4444; --rc-tone-text: #b91c1c; }
+.rc-tone-credential { --rc-tone: #ec4899; --rc-tone-text: #be185d; }
+.rc-tone-runtime { --rc-tone: #6366f1; --rc-tone-text: #4338ca; }
+.rc-tone-component { --rc-tone: #14b8a6; --rc-tone-text: #0f766e; }
+.rc-tone-kubernetes { --rc-tone: #326ce5; --rc-tone-text: #2557c4; }
+.rc-tone-tech { --rc-tone: #737373; --rc-tone-text: #404040; }
+
+.dark .rc-tone-repo { --rc-tone-text: #fcd34d; }
+.dark .rc-tone-worktree { --rc-tone-text: #6ee7b7; }
+.dark .rc-tone-workspace { --rc-tone-text: #c4b5fd; }
+.dark .rc-tone-env { --rc-tone-text: #67e8f9; }
+.dark .rc-tone-storage { --rc-tone-text: #93c5fd; }
+.dark .rc-tone-gateway { --rc-tone-text: #fda4af; }
+.dark .rc-tone-client { --rc-tone-text: #f0abfc; }
+.dark .rc-tone-device { --rc-tone-text: #bef264; }
+.dark .rc-tone-exec { --rc-tone-text: #fca5a5; }
+.dark .rc-tone-credential { --rc-tone-text: #f9a8d4; }
+.dark .rc-tone-runtime { --rc-tone-text: #a5b4fc; }
+.dark .rc-tone-component { --rc-tone-text: #5eead4; }
+.dark .rc-tone-kubernetes { --rc-tone-text: #9bbcf7; }
+.dark .rc-tone-tech { --rc-tone-text: #d4d4d4; }

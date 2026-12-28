@@ -1,0 +1,58 @@
+name: Cloudflare Workers
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - docs/**
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - .github/workflows/deploy-cloudflare-workers.yml
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    name: Deploy - docs
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      deployments: write
+    environment:
+      name: Docs Production
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The page changelogs and contributors come from `git log`, which needs the full history.
+          fetch-depth: 0
+          persist-credentials: false
+      # NOTICE: the root package.json has no `packageManager` field, so the pnpm major is given here.
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12
+          run_install: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: pnpm
+      # NOTICE(wrangler-workspace-install): Keep Wrangler outside the workspace
+      # graph so wrangler-action can reuse it without changing the lockfile
+      # (otherwise it fails with ERR_PNPM_ADDING_TO_ROOT).
+      - name: Install Wrangler
+        run: pnpm install --global wrangler@4
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build site
+        run: pnpm --filter @rc-js/docs build
+      - name: Deploy site
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy -c ./docs/wrangler.toml
+          gitHubToken: ${{ secrets.GITHUB_TOKEN }}

@@ -53,7 +53,7 @@ DeviceSpec defines the desired state of a managed virtual or physical Device.
 | `gpu` | [object](#device-spec-gpu) | No | — | — | GPU optionally overrides GPU acceleration settings (aligned with WorkspaceGPU). |
 | `idleTimeout` | string | No | — | — | IdleTimeout suspends the Device after this duration with no observed activity. Zero disables automatic idle suspension. |
 | `image` | string | No | — | — | Image optionally overrides the runtime container image from DeviceDefinition. |
-| `imagePullSecrets` | [][object](#device-spec-imagepullsecrets-items) | No | — | — | ImagePullSecrets lists Secrets used to pull runtime and ImageVolume assets. |
+| `imagePullSecrets` | [][object](#device-spec-imagepullsecrets-items) | No | — | Each item: Map type: `atomic` | ImagePullSecrets lists Secrets used to pull runtime and ImageVolume assets. |
 | `maxRunDuration` | string | No | — | — | MaxRunDuration suspends the Device this long after starting, even while active. |
 | `pod` | [object](#device-spec-pod) | No | — | — | Pod describes per-Device Pod security and scheduling overlays (hostUsers, nodeSelector, affinity, tolerations) applied on top of DeviceDefinition defaults and matching RuntimeDefinitions. Devices with pod overrides bypass DeviceWarmPool. |
 | `resourceClaims` | [][PodResourceClaim](https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/pod-v1/#resources) | No | — | — | ResourceClaims attaches arbitrary Kubernetes DRA PodResourceClaims to the Device Pod. Devices with resourceClaims bypass DeviceWarmPool. |

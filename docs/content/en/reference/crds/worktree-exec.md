@@ -44,7 +44,7 @@ Validation rules:
 
 | Field | Type | Required | Default | Validation | Description |
 | --- | --- | --- | --- | --- | --- |
-| `command` | []string | Yes | — | Min items: 1<br>Max items: 256 | command is the exact argv executed in the Worktree. The first item is the executable and remaining items are its arguments. No shell is added. |
+| `command` | []string | Yes | — | Min items: 1<br>Max items: 256<br>Each item: Min length: 1 | command is the exact argv executed in the Worktree. The first item is the executable and remaining items are its arguments. No shell is added. |
 | `worktreeRef` | [object](#worktreeexec-spec-worktreeref) | Yes | — | — | worktreeRef selects the Worktree whose child volume receives the command. |
 
 ### `spec.worktreeRef` {#worktreeexec-spec-worktreeref}

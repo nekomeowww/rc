@@ -332,7 +332,7 @@ func (r *sectionRenderer) typeOf(path string, schema *apiextensionsv1.JSONSchema
 			return "[]" + r.typeOf(path+"[]", schema.Items.Schema)
 		}
 
-		return "array"
+		return schema.Type
 	case "":
 		if schema.XPreserveUnknownFields != nil && *schema.XPreserveUnknownFields {
 			return "any"
@@ -395,6 +395,10 @@ func ruleText(rule apiextensionsv1.ValidationRule, inTable bool) string {
 }
 
 func validation(schema *apiextensionsv1.JSONSchemaProps) string {
+	return strings.Join(validationParts(schema), "<br>")
+}
+
+func validationParts(schema *apiextensionsv1.JSONSchemaProps) []string {
 	var parts []string
 
 	if len(schema.Enum) > 0 {
@@ -466,7 +470,13 @@ func validation(schema *apiextensionsv1.JSONSchemaProps) string {
 		}
 	}
 
-	return strings.Join(parts, "<br>")
+	if schema.Type == "array" && schema.Items != nil && schema.Items.Schema != nil {
+		for _, rule := range validationParts(schema.Items.Schema) {
+			parts = append(parts, "Each item: "+rule)
+		}
+	}
+
+	return parts
 }
 
 func topLevelRank(name string) int {

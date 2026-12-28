@@ -77,7 +77,7 @@ Defaults provides default compute, GPU, storage, and placement settings.
 | `env` | [][EnvVar](https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/pod-v1/#environment-variables) | No | — | — | Env specifies additional environment variables injected into the runtime container. |
 | `gpu` | [object](#devicedefinition-spec-defaults-gpu) | No | — | — | GPU specifies default GPU acceleration settings (aligned with WorkspaceGPU). |
 | `idleTimeout` | string | No | — | — | IdleTimeout specifies the default inactivity duration before automatic suspension. |
-| `imagePullSecrets` | [][object](#devicedefinition-spec-defaults-imagepullsecrets-items) | No | — | — | ImagePullSecrets specifies default image pull secrets for the runtime image and OCI ImageVolume assets declared on this DeviceDefinition. |
+| `imagePullSecrets` | [][object](#devicedefinition-spec-defaults-imagepullsecrets-items) | No | — | Each item: Map type: `atomic` | ImagePullSecrets specifies default image pull secrets for the runtime image and OCI ImageVolume assets declared on this DeviceDefinition. |
 | `pod` | [object](#devicedefinition-spec-defaults-pod) | No | — | — | Pod describes default Pod-level security and scheduling overlays using native Kubernetes corev1 fields (hostUsers, nodeSelector, affinity, tolerations), matching RuntimeDefinitionSpec.Pod. |
 | `resourceClaims` | [][PodResourceClaim](https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/pod-v1/#resources) | No | — | — | ResourceClaims attaches arbitrary Kubernetes DRA PodResourceClaims to the Device Pod. |
 | `resources` | [ResourceRequirements](https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/pod-v1/#resources) | No | — | — | Resources specifies default CPU, memory, and extended device requests/limits. |
@@ -195,7 +195,7 @@ FormFactor describes physical dimensions and hardware buttons for UI clients.
 
 | Field | Type | Required | Default | Validation | Description |
 | --- | --- | --- | --- | --- | --- |
-| `buttons` | []string | No | — | — | Buttons lists physical hardware buttons supported by this device. |
+| `buttons` | []string | No | — | Each item: Enum: `side`, `lock`, `home`, `volup`, `voldown`, `action`, `mute`, `back` | Buttons lists physical hardware buttons supported by this device. |
 | `category` | string | Yes | — | Enum: `Phone`, `FoldablePhone`, `Tablet`, `Watch`, `Desktop`, `SBC`, `Headless` | Category identifies the device silhouette. |
 | `foldable` | boolean | No | — | — | Foldable indicates whether the device supports fold/unfold posture changes. |
 | `hingeMaxAngle` | integer (int32) | No | — | Minimum: 0<br>Maximum: 360 | HingeMaxAngle is the maximum supported hinge angle in degrees. |

@@ -805,7 +805,7 @@ func TestGatewaySPIFFEMTLSProxyAndPeerVerification(t *testing.T) {
 	const accessToken = "0123456789abcdef0123456789abcdef"
 
 	resolver := staticResolver(map[string]gateway.Target{
-		"team-a/dev-1": {
+		testWorkspaceKey: {
 			Namespace:   testNamespace,
 			Name:        testWorkspaceName,
 			Ready:       true,
@@ -864,9 +864,9 @@ func TestGatewaySPIFFEMTLSProxyAndPeerVerification(t *testing.T) {
 			peerDone <- peerResult{bytesRead: n, err: copyErr}
 		}()
 
-		target := resolver["team-a/dev-1"]
+		target := resolver[testWorkspaceKey]
 		target.Address = ln.Addr().String()
-		server := gateway.NewServer(staticResolver{"team-a/dev-1": target}, gwSrc)
+		server := gateway.NewServer(staticResolver{testWorkspaceKey: target}, gwSrc)
 
 		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 		defer cancel()
@@ -999,7 +999,7 @@ func TestGatewaySPIFFEMTLSWebSocketUpgrade(t *testing.T) {
 	const accessToken = "0123456789abcdef0123456789abcdef"
 
 	resolver := staticResolver(map[string]gateway.Target{
-		"team-a/dev-1": {
+		testWorkspaceKey: {
 			Namespace:    testNamespace,
 			Name:         testWorkspaceName,
 			Ready:        true,

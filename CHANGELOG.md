@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.65.3](https://github.com/nekomeowww/rc/compare/v0.65.2...v0.65.3) (2026-12-28)
+
+
+### Bug Fixes
+
+* **chart:** raise kata-clh-runtime-rs podFixed memory overhead to 1536Mi ([#687](https://github.com/nekomeowww/rc/issues/687)) ([2df1053](https://github.com/nekomeowww/rc/commit/2df1053608b5c1ca659ed52c435ca1f58bd266e5))
+* **supervisor:** rebuild truncated bbolt history databases before writable open ([#686](https://github.com/nekomeowww/rc/issues/686)) ([6555f99](https://github.com/nekomeowww/rc/commit/6555f99717dc81e99075222fcc3b618b178d3671))
+
 ## [0.65.2](https://github.com/nekomeowww/rc/compare/v0.65.1...v0.65.2) (2026-12-27)
 
 

@@ -24,12 +24,18 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/internal/models/dockerpvcs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
 	"github.com/nekomeowww/rc/internal/testutil/k8stest"
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
@@ -118,4 +124,327 @@ dataPlane:
 			}
 		})
 	}
+}
+
+func TestSyncDocker(t *testing.T) {
+	t.Parallel()
+
+	const baseConfig = `
+runtime:
+  runnerImage: registry.example.com/rc/runner:test
+  rcKubeImage: registry.example.com/rc/rc-kube:test
+docker:
+  runtimeClass: kata-clh
+  storageClass: fast-iscsi
+  storageVolumeMode: block
+  defaultStorage: 20Gi
+  dindImage: docker:29-dind
+`
+
+	resolve := func(t *testing.T, configYAML string, raw *workspacesv1alpha1.Workspace) *workspaceobj.ResolvedWorkspace {
+		t.Helper()
+
+		store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, []byte(configYAML), "test")
+		require.NoError(t, err)
+
+		target, err := store.ResolveForWorkspace(t.Context(), raw, nil)
+		require.NoError(t, err)
+
+		resolved, err := workspaceobj.PlanPlatform(raw, workspaceobj.ReconcileHomeConfig(target, archiveobj.Config{}))
+		require.NoError(t, err)
+		require.NoError(t, workspaceobj.PlanBlankWorkspace(raw, resolved))
+		require.NoError(t, resolved.ResolveRuntime(raw, nil, nil, false))
+
+		return resolved
+	}
+
+	t.Run("persistent docker volume honors explicit Block volumeMode and mounts mount-docker-data", func(t *testing.T) {
+		t.Parallel()
+
+		raw := &workspacesv1alpha1.Workspace{
+			Name:      "ws-docker-block",
+			Namespace: testObjNamespace,
+			UID:       "00000000-0000-0000-0000-000000000010",
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				RuntimeClassName: ptr.To("kata-clh"),
+				Storage:          &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("10Gi")},
+				Docker: &workspacesv1alpha1.WorkspaceDockerSpec{
+					Enabled: true,
+					Volume: &workspacesv1alpha1.PersistentStorageSpec{
+						Size:       resource.MustParse("50Gi"),
+						VolumeMode: ptr.To(corev1.PersistentVolumeBlock),
+					},
+				},
+			},
+		}
+
+		kube := k8stest.NewFakeClient(t, raw)
+
+		resolved := resolve(t, baseConfig, raw)
+		ws := New(raw)
+		ws.Plan = resolved
+
+		err := ws.SyncDocker(t.Context(), kube)
+		blocked, ok := conditions.AsBlockedError(err)
+		require.True(t, ok, "first pass blocks while PVC provisions")
+		assert.Equal(t, string(workspacesv1alpha1.WorkspaceReasonDockerVolumeProvisioning), blocked.Reason)
+
+		claim := new(corev1.PersistentVolumeClaim)
+		require.NoError(t, kube.Get(t.Context(), types.NamespacedName{
+			Namespace: testObjNamespace,
+			Name:      dockerpvcs.PersistentName(raw),
+		}, claim))
+		assert.True(t, dockerpvcs.IsBlockVolume(claim), "persistent Docker PVC must be Block mode")
+		assert.Equal(t, "fast-iscsi", ptr.Deref(claim.Spec.StorageClassName, ""))
+
+		claim.Status.Phase = corev1.ClaimBound
+		require.NoError(t, kube.Status().Update(t.Context(), claim))
+
+		resolved = resolve(t, baseConfig, raw)
+		ws = New(raw)
+		ws.Plan = resolved
+		require.NoError(t, ws.SyncDocker(t.Context(), kube))
+		require.NotNil(t, resolved.Docker)
+		assert.True(t, resolved.Docker.BlockVolume)
+		assert.Equal(t, claim.Name, resolved.Docker.DataClaimName)
+
+		resolved.HomeClaimName = volumeclaim.Name(volumeclaim.WorkspaceHome, raw.Name, 0)
+		pod, err := workspaceobj.BuildRuntimePod(raw, resolved)
+		require.NoError(t, err)
+
+		_, hasMountSidecar := lo.Find(pod.Spec.InitContainers, func(c corev1.Container) bool {
+			return c.Name == podspec.DockerMountContainerName
+		})
+		assert.True(t, hasMountSidecar, "Block persistent Docker PVC must attach mount-docker-data sidecar")
+	})
+
+	t.Run("persistent docker volume inherits cluster block default when volumeMode is omitted", func(t *testing.T) {
+		t.Parallel()
+
+		raw := &workspacesv1alpha1.Workspace{
+			Name:      "ws-docker-inherit-block",
+			Namespace: testObjNamespace,
+			UID:       "00000000-0000-0000-0000-000000000011",
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				RuntimeClassName: ptr.To("kata-clh"),
+				Storage:          &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("10Gi")},
+				Docker: &workspacesv1alpha1.WorkspaceDockerSpec{
+					Enabled: true,
+					Volume: &workspacesv1alpha1.PersistentStorageSpec{
+						Size: resource.MustParse("40Gi"),
+					},
+				},
+			},
+		}
+
+		kube := k8stest.NewFakeClient(t, raw)
+		resolved := resolve(t, baseConfig, raw)
+		ws := New(raw)
+		ws.Plan = resolved
+
+		err := ws.SyncDocker(t.Context(), kube)
+		_, ok := conditions.AsBlockedError(err)
+		require.True(t, ok)
+
+		claim := new(corev1.PersistentVolumeClaim)
+		require.NoError(t, kube.Get(t.Context(), types.NamespacedName{
+			Namespace: testObjNamespace,
+			Name:      dockerpvcs.PersistentName(raw),
+		}, claim))
+		assert.True(t, dockerpvcs.IsBlockVolume(claim))
+	})
+
+	t.Run("existing Filesystem persistent docker PVC stays Filesystem when volumeMode is omitted", func(t *testing.T) {
+		t.Parallel()
+
+		raw := &workspacesv1alpha1.Workspace{
+			Name:      "ws-docker-existing-fs",
+			Namespace: testObjNamespace,
+			UID:       "00000000-0000-0000-0000-000000000012",
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				RuntimeClassName: ptr.To("kata-clh"),
+				Storage:          &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("10Gi")},
+				Docker: &workspacesv1alpha1.WorkspaceDockerSpec{
+					Enabled: true,
+					Volume: &workspacesv1alpha1.PersistentStorageSpec{
+						Size: resource.MustParse("30Gi"),
+					},
+				},
+			},
+		}
+		existing := &corev1.PersistentVolumeClaim{
+			Name:            dockerpvcs.PersistentName(raw),
+			Namespace:       testObjNamespace,
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(raw, workspacesv1alpha1.GroupVersion.WithKind("Workspace"))},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				Resources: corev1.VolumeResourceRequirements{
+					Requests: corev1.ResourceList{
+						corev1.ResourceStorage: resource.MustParse("30Gi"),
+					},
+				},
+			},
+			Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+		}
+
+		kube := k8stest.NewFakeClient(t, raw, existing)
+		resolved := resolve(t, baseConfig, raw)
+		ws := New(raw)
+		ws.Plan = resolved
+
+		require.NoError(t, ws.SyncDocker(t.Context(), kube))
+		require.NotNil(t, resolved.Docker)
+		assert.False(t, resolved.Docker.BlockVolume)
+	})
+
+	t.Run("explicit Block volumeMode rejects conflicting Filesystem PVC and unsupported runtime", func(t *testing.T) {
+		t.Parallel()
+
+		raw := &workspacesv1alpha1.Workspace{
+			Name:      "ws-docker-conflict",
+			Namespace: testObjNamespace,
+			UID:       "00000000-0000-0000-0000-000000000013",
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				RuntimeClassName: ptr.To("kata-clh"),
+				Storage:          &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("10Gi")},
+				Docker: &workspacesv1alpha1.WorkspaceDockerSpec{
+					Enabled: true,
+					Volume: &workspacesv1alpha1.PersistentStorageSpec{
+						Size:       resource.MustParse("30Gi"),
+						VolumeMode: ptr.To(corev1.PersistentVolumeBlock),
+					},
+				},
+			},
+		}
+		existing := &corev1.PersistentVolumeClaim{
+			Name:            dockerpvcs.PersistentName(raw),
+			Namespace:       testObjNamespace,
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(raw, workspacesv1alpha1.GroupVersion.WithKind("Workspace"))},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				Resources: corev1.VolumeResourceRequirements{
+					Requests: corev1.ResourceList{
+						corev1.ResourceStorage: resource.MustParse("30Gi"),
+					},
+				},
+			},
+			Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+		}
+
+		kube := k8stest.NewFakeClient(t, raw, existing)
+		resolved := resolve(t, baseConfig, raw)
+		ws := New(raw)
+		ws.Plan = resolved
+
+		err := ws.SyncDocker(t.Context(), kube)
+		blocked, ok := conditions.AsBlockedError(err)
+		require.True(t, ok)
+		assert.Equal(t, workspaceobj.ReasonIncompatibleRuntimeCapabilities, blocked.Reason)
+
+		sysboxWS := &workspacesv1alpha1.Workspace{
+			Name:      "ws-docker-sysbox-block",
+			Namespace: testObjNamespace,
+			UID:       "00000000-0000-0000-0000-000000000014",
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				RuntimeClassName: ptr.To("sysbox-runc"),
+				Storage:          &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("10Gi")},
+				Docker: &workspacesv1alpha1.WorkspaceDockerSpec{
+					Enabled: true,
+					Volume: &workspacesv1alpha1.PersistentStorageSpec{
+						Size:       resource.MustParse("30Gi"),
+						VolumeMode: ptr.To(corev1.PersistentVolumeBlock),
+					},
+				},
+			},
+		}
+		sysboxKube := k8stest.NewFakeClient(t, sysboxWS)
+		sysboxResolved := resolve(t, baseConfig, sysboxWS)
+		sysboxObj := New(sysboxWS)
+		sysboxObj.Plan = sysboxResolved
+
+		err = sysboxObj.SyncDocker(t.Context(), sysboxKube)
+		blocked, ok = conditions.AsBlockedError(err)
+		require.True(t, ok)
+		assert.Equal(t, workspaceobj.ReasonIncompatibleRuntimeCapabilities, blocked.Reason)
+	})
+
+	t.Run("spec.docker.tmpfs bypasses cluster StorageClass and mounts guest memory emptyDir", func(t *testing.T) {
+		t.Parallel()
+
+		cases := []struct {
+			name      string
+			tmpfs     *workspacesv1alpha1.WorkspaceDockerTmpfsSpec
+			wantLimit string
+		}{
+			{
+				name:      "defaults sizeLimit to docker.defaultStorage",
+				tmpfs:     &workspacesv1alpha1.WorkspaceDockerTmpfsSpec{},
+				wantLimit: "20Gi",
+			},
+			{
+				name: "honors explicit sizeLimit",
+				tmpfs: &workspacesv1alpha1.WorkspaceDockerTmpfsSpec{
+					SizeLimit: ptr.To(resource.MustParse("12Gi")),
+				},
+				wantLimit: "12Gi",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				raw := &workspacesv1alpha1.Workspace{
+					Name:      "ws-docker-tmpfs",
+					Namespace: testObjNamespace,
+					UID:       "00000000-0000-0000-0000-000000000015",
+					Spec: workspacesv1alpha1.WorkspaceSpec{
+						RuntimeClassName: ptr.To("kata-clh"),
+						Storage:          &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("10Gi")},
+						Docker: &workspacesv1alpha1.WorkspaceDockerSpec{
+							Enabled: true,
+							Tmpfs:   tc.tmpfs,
+						},
+					},
+				}
+
+				kube := k8stest.NewFakeClient(t, raw)
+				resolved := resolve(t, baseConfig, raw)
+				ws := New(raw)
+				ws.Plan = resolved
+
+				require.NoError(t, ws.SyncDocker(t.Context(), kube))
+				require.NotNil(t, resolved.Docker)
+				assert.Empty(t, resolved.Docker.DataClaimName)
+				assert.Empty(t, resolved.Docker.StorageClassName)
+				assert.False(t, resolved.Docker.BlockVolume)
+				require.NotNil(t, resolved.Docker.EphemeralStorage)
+				assert.Equal(t, resource.MustParse(tc.wantLimit), *resolved.Docker.EphemeralStorage)
+
+				pvcs := new(corev1.PersistentVolumeClaimList)
+				require.NoError(t, kube.List(t.Context(), pvcs))
+				assert.Empty(t, pvcs.Items, "tmpfs mode must not create any Docker PVC")
+
+				assert.False(t, workspaceobj.WorkspaceEligibleForWarmPool(raw, resolved, "pool-default"))
+
+				resolved.HomeClaimName = volumeclaim.Name(volumeclaim.WorkspaceHome, raw.Name, 0)
+				pod, err := workspaceobj.BuildRuntimePod(raw, resolved)
+				require.NoError(t, err)
+
+				_, hasMountSidecar := lo.Find(pod.Spec.InitContainers, func(c corev1.Container) bool {
+					return c.Name == podspec.DockerMountContainerName
+				})
+				assert.False(t, hasMountSidecar, "tmpfs mode must not attach mount-docker-data")
+
+				vol, ok := lo.Find(pod.Spec.Volumes, func(v corev1.Volume) bool {
+					return v.Name == podspec.DockerDataVolumeName
+				})
+				require.True(t, ok)
+				require.NotNil(t, vol.EmptyDir)
+				assert.Equal(t, corev1.StorageMediumMemory, vol.EmptyDir.Medium)
+				require.NotNil(t, vol.EmptyDir.SizeLimit)
+				assert.Equal(t, resource.MustParse(tc.wantLimit), *vol.EmptyDir.SizeLimit)
+			})
+		}
+	})
 }

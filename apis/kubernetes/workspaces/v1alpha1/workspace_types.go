@@ -527,6 +527,7 @@ type WorkspaceSpec struct {
 }
 
 // WorkspaceDockerSpec configures the per-Workspace Docker daemon.
+// +kubebuilder:validation:XValidation:rule="!(has(self.volume) && has(self.tmpfs))",message="volume and tmpfs are mutually exclusive"
 type WorkspaceDockerSpec struct {
 	// NOTICE: omit `omitempty` so Go clients and controllers serializing
 	// &WorkspaceDockerSpec{Enabled: false} emit `"enabled":false` on the wire
@@ -539,11 +540,29 @@ type WorkspaceDockerSpec struct {
 
 	// volume configures persistent /var/lib/docker storage. When set, the
 	// controller provisions a Workspace-owned PersistentVolumeClaim retained
-	// across runtime suspension and restarts. When omitted, ephemeral storage
-	// is used (a Generic Ephemeral Volume when a Docker StorageClass is
-	// configured, or guest tmpfs otherwise).
+	// across runtime suspension and restarts. Mutually exclusive with tmpfs.
+	// When both volume and tmpfs are omitted, ephemeral storage is used (an
+	// ephemeral PVC when a Docker StorageClass is configured, or guest tmpfs
+	// otherwise).
 	// +optional
 	Volume *PersistentStorageSpec `json:"volume,omitempty"`
+
+	// tmpfs stores /var/lib/docker in guest memory (emptyDir with medium Memory)
+	// instead of provisioning a PersistentVolumeClaim, even when the cluster
+	// configures docker.storageClass. Data is discarded when the runtime Pod
+	// stops, and usage counts against the Pod memory limit. Mutually exclusive
+	// with volume.
+	// +optional
+	Tmpfs *WorkspaceDockerTmpfsSpec `json:"tmpfs,omitempty"`
+}
+
+// WorkspaceDockerTmpfsSpec configures memory-backed ephemeral /var/lib/docker storage.
+type WorkspaceDockerTmpfsSpec struct {
+	// sizeLimit caps the /var/lib/docker tmpfs mount. When omitted, the
+	// manager's docker.defaultStorage size is used.
+	// +kubebuilder:validation:XValidation:rule="quantity(self).isGreaterThan(quantity('0'))",message="sizeLimit must be greater than zero"
+	// +optional
+	SizeLimit *resource.Quantity `json:"sizeLimit,omitempty"`
 }
 
 // WorkspaceDataPlaneSpec configures the E2B envd-compatible Workspace Data Plane.

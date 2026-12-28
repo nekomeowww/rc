@@ -219,6 +219,10 @@ func NewPersistent(
 		sc := spec.StorageClassName
 		pvcSpec.StorageClassName = &sc
 	}
+	if spec.VolumeMode != nil {
+		mode := *spec.VolumeMode
+		pvcSpec.VolumeMode = &mode
+	}
 
 	return &corev1.PersistentVolumeClaim{
 		Name:      name,

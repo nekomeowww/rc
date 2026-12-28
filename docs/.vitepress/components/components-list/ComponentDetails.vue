@@ -23,101 +23,59 @@ function href(link: string) {
   return resolveLink(link, page.value.relativePath)
 }
 
+const labelClasses = ['block', 'text-[0.75rem] font-semibold', 'text-muted-foreground']
+const codeClasses = ['!text-[0.75rem]']
+const linkClasses = [
+  'inline-flex items-center gap-1.5',
+  'text-[hsl(var(--rc-accent-text))]',
+  'no-underline hover:underline hover:underline-offset-2',
+]
+const linkIconClasses = ['flex-none', 'text-[0.875rem]']
+
 function sourceURL(path: string) {
   return `${props.sourceBase}/${path.replace(/\/$/, '')}`
 }
 </script>
 
+<!--
+  NOTICE: `!` marks the utilities that must beat the `.docs-article` list and inline code rules
+  in `theme/rc.css`, which have the same or higher specificity and load after UnoCSS.
+-->
 <template>
-  <div class="rc-cl-details">
-    <dl class="rc-cl-facts">
+  <div>
+    <dl :class="['flex flex-col gap-2.5', 'mt-1 mb-0 mx-0']">
       <div>
-        <dt>{{ labels.does }}</dt>
-        <dd><component :is="segment.code ? 'code' : 'span'" v-for="(segment, index) in splitCode(item.does)" :key="index">{{ segment.part }}</component></dd>
+        <dt :class="labelClasses">
+          {{ labels.does }}
+        </dt>
+        <dd :class="['mt-0.5 mb-0 mx-0', 'text-foreground/85']"><component :is="segment.code ? 'code' : 'span'" v-for="(segment, index) in splitCode(item.does)" :key="index" :class="segment.code ? codeClasses : undefined">{{ segment.part }}</component></dd>
       </div>
       <div>
-        <dt>{{ labels.talks }}</dt>
-        <dd><component :is="segment.code ? 'code' : 'span'" v-for="(segment, index) in splitCode(item.talks)" :key="index">{{ segment.part }}</component></dd>
+        <dt :class="labelClasses">
+          {{ labels.talks }}
+        </dt>
+        <dd :class="['mt-0.5 mb-0 mx-0', 'text-foreground/85']"><component :is="segment.code ? 'code' : 'span'" v-for="(segment, index) in splitCode(item.talks)" :key="index" :class="segment.code ? codeClasses : undefined">{{ segment.part }}</component></dd>
       </div>
     </dl>
-    <div class="rc-cl-links">
-      <span class="rc-cl-label">{{ labels.readMore }}</span>
-      <ul>
+    <div :class="['mt-3 pt-3', 'border-t border-border']">
+      <span :class="labelClasses">{{ labels.readMore }}</span>
+      <ul :class="['!mt-1 !mb-0 mx-0', 'p-0', 'list-none', '[&>li+li]:!mt-0.5']">
         <li v-for="entry in item.links" :key="entry.link">
           <a
+            :class="linkClasses"
             :href="href(entry.link)"
             :target="isExternalLink(entry.link) ? '_blank' : undefined"
             :rel="isExternalLink(entry.link) ? 'noreferrer' : undefined"
           >
-            <span class="i-lucide-arrow-right" aria-hidden="true" />{{ entry.text }}
+            <span :class="['i-lucide-arrow-right', ...linkIconClasses]" aria-hidden="true" />{{ entry.text }}
           </a>
         </li>
         <li>
-          <a :href="sourceURL(item.path)" target="_blank" rel="noreferrer">
-            <span class="i-mingcute-github-line" aria-hidden="true" />{{ labels.source }}: <code>{{ item.path }}</code>
+          <a :class="linkClasses" :href="sourceURL(item.path)" target="_blank" rel="noreferrer">
+            <span :class="['i-mingcute-github-line', ...linkIconClasses]" aria-hidden="true" />{{ labels.source }}: <code :class="codeClasses">{{ item.path }}</code>
           </a>
         </li>
       </ul>
     </div>
   </div>
 </template>
-
-<style scoped>
-.rc-cl-facts {
-  display: flex;
-  flex-direction: column;
-  gap: 0.625rem;
-  margin: 0.25rem 0 0;
-}
-
-.rc-cl-facts dt,
-.rc-cl-label {
-  display: block;
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: hsl(var(--muted-foreground));
-}
-
-.rc-cl-facts dd {
-  margin: 0.125rem 0 0;
-  color: hsl(var(--foreground) / 0.85);
-}
-
-.rc-cl-links {
-  margin-top: 0.75rem;
-  padding-top: 0.75rem;
-  border-top: 1px solid hsl(var(--border));
-}
-
-.rc-cl-links ul {
-  margin: 0.25rem 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.rc-cl-links li + li {
-  margin-top: 0.125rem;
-}
-
-.rc-cl-links a {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  color: hsl(var(--rc-accent-text));
-  text-decoration: none;
-}
-
-.rc-cl-links a:hover {
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.rc-cl-links a > span[aria-hidden] {
-  flex: none;
-  font-size: 0.875rem;
-}
-
-.rc-cl-details code {
-  font-size: 0.75rem;
-}
-</style>

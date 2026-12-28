@@ -12,117 +12,79 @@ defineProps<{
 }>()
 </script>
 
+<!--
+  NOTICE: `!` marks the utilities that must beat the `.docs-article` rules for lists,
+  paragraphs, and inline code in `theme/rc.css`, which have the same or higher specificity
+  and load after UnoCSS.
+-->
 <template>
-  <ol class="rc-loop not-prose" :aria-label="label">
-    <li v-for="(step, index) in steps" :key="step.title" class="rc-loop-step">
-      <div class="rc-loop-head">
-        <span class="rc-loop-index">{{ index + 1 }}</span>
-        <span class="rc-loop-icon" :class="step.icon" aria-hidden="true" />
+  <ol
+    :class="[
+      'not-prose',
+      'grid grid-cols-[repeat(auto-fit,minmax(10.5rem,1fr))] gap-3',
+      '!mt-6 !mb-8',
+      'p-0',
+      'list-none',
+    ]"
+    :aria-label="label"
+  >
+    <li
+      v-for="(step, index) in steps"
+      :key="step.title"
+      :class="[
+        'relative',
+        'flex flex-col gap-1.5',
+        '!m-0',
+        'pt-3.5 px-3.5 pb-4',
+        'rounded-[0.875rem]',
+        // No border: a soft surface like `Card.vue`, with the accent tint on hover.
+        'bg-secondary/85 dark:[&:not(:hover)]:bg-secondary/55',
+        'hover:bg-[hsl(var(--rc-accent)/0.08)]',
+        '[transition:background-color_0.2s_ease]',
+        'motion-reduce:transition-none',
+      ]"
+    >
+      <div :class="['flex items-center justify-between', 'mb-1']">
+        <span
+          :class="[
+            'inline-flex items-center justify-center',
+            'size-6',
+            'rounded-full',
+            'bg-[hsl(var(--rc-accent)/0.14)]',
+            'text-[hsl(var(--rc-accent-text))]',
+            'text-[0.75rem] font-bold',
+            '[font-variant-numeric:tabular-nums]',
+          ]"
+        >{{ index + 1 }}</span>
+        <span :class="[step.icon, 'size-5', 'text-[hsl(var(--rc-accent-text))]']" aria-hidden="true" />
       </div>
-      <div class="rc-loop-title">
+      <div :class="['font-semibold text-[0.9375rem]', 'text-foreground']">
         {{ step.title }}
       </div>
-      <code v-if="step.command" class="rc-loop-command">{{ step.command }}</code>
-      <p v-if="step.desc" class="rc-loop-desc">
+      <code
+        v-if="step.command"
+        :class="[
+          'self-start',
+          'max-w-full',
+          '!py-0.5 !px-1.5',
+          '!border-0',
+          '!rounded-md',
+          '!bg-[hsl(var(--rc-accent)/0.08)]',
+          '!text-[hsl(var(--rc-accent-text))]',
+          '!text-[0.75rem]',
+          '[overflow-wrap:anywhere]',
+        ]"
+      >{{ step.command }}</code>
+      <p
+        v-if="step.desc"
+        :class="[
+          '!m-0',
+          'text-[0.8125rem] leading-[1.5]',
+          '!text-muted-foreground',
+        ]"
+      >
         {{ step.desc }}
       </p>
     </li>
   </ol>
 </template>
-
-<style scoped>
-.rc-loop {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
-  gap: 0.75rem;
-  margin: 1.5rem 0 2rem;
-  padding: 0;
-  list-style: none;
-}
-
-.rc-loop-step {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 0.375rem;
-  margin: 0;
-  padding: 0.875rem 0.875rem 1rem;
-  border-radius: 0.875rem;
-  /* No border: a soft surface like `Card.vue`, with the accent tint on hover. */
-  background: hsl(var(--secondary) / 0.85);
-  transition: background-color 0.2s ease;
-}
-
-.rc-loop-step:hover {
-  background: hsl(var(--rc-accent) / 0.08);
-}
-
-.rc-loop-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 0.25rem;
-}
-
-.rc-loop-index {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 1.5rem;
-  height: 1.5rem;
-  border-radius: 999px;
-  background: hsl(var(--rc-accent) / 0.14);
-  color: hsl(var(--rc-accent-text));
-  font-size: 0.75rem;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
-
-.rc-loop-icon {
-  width: 1.25rem;
-  height: 1.25rem;
-  color: hsl(var(--rc-accent-text));
-}
-
-.rc-loop-title {
-  font-weight: 600;
-  font-size: 0.9375rem;
-  color: hsl(var(--foreground));
-}
-
-.rc-loop-command {
-  align-self: flex-start;
-  max-width: 100%;
-  padding: 0.125rem 0.375rem;
-  border: 0;
-  border-radius: 0.375rem;
-  background: hsl(var(--rc-accent) / 0.08);
-  color: hsl(var(--rc-accent-text));
-  font-size: 0.75rem;
-  overflow-wrap: anywhere;
-}
-
-.rc-loop-desc {
-  margin: 0;
-  font-size: 0.8125rem;
-  line-height: 1.5;
-  color: hsl(var(--muted-foreground));
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .rc-loop-step {
-    transition: none;
-  }
-
-  .rc-loop-step:hover {
-    transform: none;
-  }
-}
-</style>
-
-<style>
-/* Unscoped: dark mode is a class on `<html>`. */
-.dark .rc-loop-step:not(:hover) {
-  background: hsl(var(--secondary) / 0.55);
-}
-</style>

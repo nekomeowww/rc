@@ -1,14 +1,15 @@
 <script setup lang="ts">
-import type { RuntimeLogoName } from '../logos/RuntimeLogo.vue'
 import type { Combination } from './CombinationGrid.vue'
 import type { NeedId, ReadingId, RoleId } from './plan'
 
-import { useData, withBase } from 'vitepress'
-import { computed, nextTick, ref, useId } from 'vue'
+import { CheckboxGroupRoot, CheckboxRoot, RadioGroupItem, RadioGroupRoot } from 'reka-ui'
+import { computed, nextTick, ref } from 'vue'
 
+import { useLinkResolver } from '../../composables/use-page-link'
 import RuntimeLogo from '../logos/RuntimeLogo.vue'
+import { segments } from '../shared/marks'
 import MarkIcon from '../shared/MarkIcon.vue'
-import { combinationSpecs, planDeployment } from './plan'
+import { combinationSpecs, planDeployment, runtimeChips } from './plan'
 
 /** Every word the wizard shows. The page supplies them, so each locale has its own. */
 export interface WizardLabels {
@@ -45,6 +46,7 @@ export interface ReadingItem {
   description?: string
 }
 
+
 const props = defineProps<{
   labels: WizardLabels
   roles: WizardChoice<RoleId>[]
@@ -56,8 +58,9 @@ const props = defineProps<{
   notes: Record<'unsafeDocker' | 'kataPodCertificate', string>
 }>()
 
-const id = useId()
-const step = ref<1 | 2 | 3>(1)
+type Step = 1 | 2 | 3
+
+const step = ref<Step>(1)
 const role = ref<RoleId>()
 const selected = ref<NeedId[]>([])
 const panel = ref<HTMLElement>()
@@ -66,17 +69,11 @@ const plan = computed(() => planDeployment(role.value, selected.value))
 const combination = computed(() => props.combinations.find(item => item.id === plan.value.combination))
 const runtimes = computed(() => combinationSpecs[plan.value.combination].runtimes)
 
-const runtimeLabels: Record<'runc' | 'gvisor' | 'kata', { logo: RuntimeLogoName, label: string }> = {
-  runc: { logo: 'runc', label: 'runc' },
-  gvisor: { logo: 'gvisor', label: 'gVisor' },
-  kata: { logo: 'kata-containers', label: 'Kata CLH' },
-}
-
-function canVisit(target: 1 | 2 | 3) {
+function canVisit(target: Step) {
   return target === 1 || role.value !== undefined
 }
 
-async function go(target: 1 | 2 | 3) {
+async function go(target: Step) {
   if (!canVisit(target))
     return
   step.value = target
@@ -91,178 +88,384 @@ function reset() {
   void go(1)
 }
 
-const { page } = useData()
+const resolveLink = useLinkResolver()
 
-const schemePattern = /^[a-z][a-z\d+.-]*:/i
-
-/** Turns a relative Markdown link into the clean URL of the page, like `Card.vue` does. */
-function resolveLink(link: string) {
-  if (schemePattern.test(link) || link.startsWith('#'))
-    return link
-  if (link.startsWith('/'))
-    return withBase(link)
-
-  const [path = '', hash] = link.split('#', 2)
-  const segments = page.value.relativePath.split('/').slice(0, -1)
-  for (const segment of path.split('/')) {
-    if (segment === '..')
-      segments.pop()
-    else if (segment !== '.' && segment !== '')
-      segments.push(segment)
-  }
-
-  const url = `/${segments.join('/')}`.replace(/(?:README|index)\.md$/, '').replace(/\.md$/, '')
-  return withBase(hash ? `${url}#${hash}` : url)
+function stepClasses(index: number) {
+  const current = step.value === index
+  const done = step.value > index
+  return [
+    'flex',
+    'items-center',
+    'gap-2',
+    'w-full',
+    'px-[0.625rem]',
+    'py-2',
+    'border-0',
+    'rounded-[999px]',
+    'text-[0.8125rem]',
+    'text-left',
+    'cursor-pointer',
+    'transition-[color,background-color]',
+    'duration-200',
+    'ease-[ease]',
+    'motion-reduce:transition-none',
+    'disabled:cursor-not-allowed',
+    'disabled:opacity-55',
+    'max-[640px]:justify-center',
+    current ? 'bg-[hsl(var(--rc-accent)/0.14)]' : 'bg-[hsl(var(--background)/0.8)]',
+    current
+      ? 'text-[hsl(var(--foreground))]'
+      : done ? 'text-[hsl(var(--foreground)/0.85)]' : 'text-[hsl(var(--muted-foreground))]',
+  ]
 }
 
-/** Splits text on backticks so that odd segments render as `<code>`. */
-function segments(text: string) {
-  return text.split('`').map((part, index) => ({ part, code: index % 2 === 1 }))
+function stepNumberClasses(index: number) {
+  return [
+    'inline-flex',
+    'flex-none',
+    'items-center',
+    'justify-center',
+    'w-[1.375rem]',
+    'h-[1.375rem]',
+    'rounded-[999px]',
+    'text-[0.75rem]',
+    'font-semibold',
+    ...step.value >= index
+      ? ['bg-[hsl(var(--rc-accent))]', 'text-[hsl(var(--rc-accent-foreground))]']
+      : ['bg-[hsl(var(--muted))]'],
+  ]
+}
+
+// NOTICE: `rc-wizard-option` stays as a hook: `theme/rc.css` gives every hover surface its
+// resting and hover outline by class name.
+function optionClasses(isSelected: boolean) {
+  return [
+    'rc-wizard-option',
+    'relative',
+    'flex',
+    'items-start',
+    'gap-[0.625rem]',
+    'w-full',
+    'p-3',
+    'rounded-[0.75rem]',
+    'text-left',
+    'cursor-pointer',
+    '[transition:background-color_0.2s_ease,var(--rc-outline-transition)]',
+    'motion-reduce:transition-none',
+    'focus-visible:outline-2',
+    'focus-visible:outline-solid',
+    'focus-visible:outline-[hsl(var(--rc-accent))]',
+    'focus-visible:outline-offset-2',
+    ...isSelected
+      ? ['bg-[hsl(var(--rc-accent)/0.16)]']
+      : ['bg-[hsl(var(--background)/0.8)]', 'hover:bg-[hsl(var(--rc-accent)/0.08)]'],
+  ]
+}
+
+const optionIcon = [
+  'inline-flex',
+  'flex-none',
+  'items-center',
+  'justify-center',
+  'w-5',
+  'h-5',
+  'text-[1.125rem]',
+  'text-[hsl(var(--rc-accent-text))]',
+]
+
+function checkClasses(isSelected: boolean) {
+  return [
+    'absolute',
+    'top-[0.625rem]',
+    'right-[0.625rem]',
+    'text-[0.875rem]',
+    'text-[hsl(var(--rc-accent-text))]',
+    'transition-opacity',
+    'duration-200',
+    'ease-[ease]',
+    'motion-reduce:transition-none',
+    isSelected ? 'opacity-100' : 'opacity-0',
+  ]
+}
+
+function runtimeClasses(small: boolean) {
+  return [
+    'inline-flex',
+    'items-center',
+    'gap-[0.375rem]',
+    'rounded-[999px]',
+    'bg-[hsl(var(--background)/0.8)]',
+    'text-[hsl(var(--foreground))]',
+    'font-semibold',
+    ...small
+      ? ['px-2', 'py-[0.0625rem]', 'text-[0.75rem]']
+      : ['pl-[0.4375rem]', 'pr-[0.625rem]', 'py-1', 'text-[0.8125rem]'],
+  ]
+}
+
+type ButtonVariant = 'default' | 'quiet' | 'primary'
+
+const buttonVariants: Record<ButtonVariant, string[]> = {
+  default: ['bg-[hsl(var(--background)/0.8)]', 'text-[hsl(var(--foreground))]', 'hover:enabled:bg-[hsl(var(--rc-accent)/0.12)]'],
+  quiet: ['bg-transparent', 'text-[hsl(var(--muted-foreground))]', 'hover:enabled:bg-[hsl(var(--rc-accent)/0.12)]'],
+  primary: ['bg-[hsl(var(--rc-accent))]', 'text-[hsl(var(--rc-accent-foreground))]'],
+}
+
+function buttonClasses(variant: ButtonVariant) {
+  return [
+    'inline-flex',
+    'items-center',
+    'gap-[0.375rem]',
+    'px-[0.875rem]',
+    'py-[0.4375rem]',
+    'border-0',
+    'rounded-[999px]',
+    'text-[0.8125rem]',
+    'font-medium',
+    'cursor-pointer',
+    '[transition:background-color_0.2s_ease,var(--rc-outline-transition)]',
+    'motion-reduce:transition-none',
+    'focus-visible:outline-2',
+    'focus-visible:outline-solid',
+    'focus-visible:outline-[hsl(var(--rc-accent))]',
+    'focus-visible:outline-offset-2',
+    'disabled:cursor-not-allowed',
+    'disabled:opacity-50',
+    ...buttonVariants[variant],
+  ]
+}
+
+const legend = ['p-0', 'text-[1rem]', 'font-semibold', 'text-[hsl(var(--foreground))]']
+
+// NOTICE: `!` on paragraph colours and list margins because `.docs-article :where(p, li)`,
+// `:where(ul, ol)`, and `:where(li + li)` in `theme/rc.css` load after the utilities and
+// match with the same specificity. The same holds for inline code below.
+const hint = ['mt-1', 'mb-3.5', 'text-[0.8125rem]', 'text-[hsl(var(--muted-foreground))]!']
+
+const chip = [
+  'inline-block',
+  'px-2',
+  'py-0.5',
+  'rounded-[0.375rem]',
+  'bg-[hsl(var(--background)/0.8)]',
+  'text-[0.8125rem]',
+  'leading-[1.5]',
+  'text-[hsl(var(--foreground)/0.85)]',
+]
+
+// The chip is the surface; the inline-code frame of the theme would double it.
+const chipCode = ['p-0!', 'border-0!', 'bg-transparent!', 'text-[0.75rem]!']
+
+const blockTitle = ['text-[0.875rem]', 'font-semibold', 'text-[hsl(var(--foreground))]']
+
+const codeBlock = [
+  'm-0',
+  'px-[0.875rem]',
+  'py-3',
+  'overflow-x-auto',
+  'rounded-[0.625rem]',
+  'bg-[hsl(var(--background)/0.8)]',
+  'text-[0.8125rem]',
+  'leading-[1.55]',
+]
+
+const readingDescription = ['text-[hsl(var(--muted-foreground))]', 'before:content-["_—_"]']
+
+const facts = {
+  dt: ['mb-1', 'text-[0.75rem]', 'font-semibold', 'text-[hsl(var(--muted-foreground)/0.85)]'],
+  dd: ['flex', 'flex-wrap', 'gap-[0.375rem]', 'm-0'],
 }
 </script>
 
+<!--
+  No borders anywhere: the wizard is one soft surface like `Card.vue`, the controls on it
+  are raised to the page colour, and hover and selection show as an accent tint.
+-->
 <template>
-  <section class="rc-wizard not-prose">
+  <section :class="['not-prose', 'mt-6', 'mb-10', 'p-5', 'rounded-[1.125rem]', 'bg-[hsl(var(--secondary)/0.85)]', 'dark:bg-[hsl(var(--secondary)/0.55)]']">
     <nav :aria-label="labels.progress">
-      <ol class="rc-wizard-progress">
-        <li v-for="(title, index) in labels.steps" :key="title">
+      <ol :class="['flex', 'gap-2', 'mt-0!', 'mb-5!', 'p-0', 'list-none']">
+        <li v-for="(title, index) in labels.steps" :key="title" :class="['flex-1', 'min-w-0', 'm-0!']">
           <button
             type="button"
-            class="rc-wizard-step"
-            :class="{ 'is-current': step === index + 1, 'is-done': step > index + 1 }"
-            :disabled="!canVisit((index + 1) as 1 | 2 | 3)"
+            :class="stepClasses(index + 1)"
+            :disabled="!canVisit((index + 1) as Step)"
             :aria-current="step === index + 1 ? 'step' : undefined"
             :aria-label="`${index + 1}. ${title}`"
-            @click="go((index + 1) as 1 | 2 | 3)"
+            @click="go((index + 1) as Step)"
           >
-            <span class="rc-wizard-step-number" aria-hidden="true">
+            <span :class="stepNumberClasses(index + 1)" aria-hidden="true">
               <span v-if="step > index + 1" class="i-lucide-check" />
               <template v-else>{{ index + 1 }}</template>
             </span>
-            <span class="rc-wizard-step-title">{{ title }}</span>
+            <span :class="['overflow-hidden', 'text-ellipsis', 'whitespace-nowrap', 'max-[640px]:hidden']">{{ title }}</span>
           </button>
         </li>
       </ol>
     </nav>
 
-    <Transition name="rc-wizard-fade" mode="out-in">
-      <div :key="step" ref="panel" class="rc-wizard-panel" tabindex="-1">
-        <!-- Step 1: one role. Native radios give arrow-key navigation. -->
-        <fieldset v-if="step === 1" class="rc-wizard-fieldset">
-          <legend class="rc-wizard-legend">
+    <Transition
+      mode="out-in"
+      enter-active-class="transition-[opacity,transform] duration-180 ease-[ease] motion-reduce:transition-none"
+      leave-active-class="transition-[opacity,transform] duration-180 ease-[ease] motion-reduce:transition-none"
+      enter-from-class="opacity-0 [transform:translateY(4px)] motion-reduce:[transform:none]"
+      leave-to-class="opacity-0"
+    >
+      <div :key="step" ref="panel" :class="['[outline:none]']" tabindex="-1">
+        <!-- Step 1: one role. The radio group gives arrow-key navigation. -->
+        <fieldset v-if="step === 1" :class="['m-0', 'p-0', 'border-0']">
+          <legend :class="legend">
             {{ labels.steps[0] }}
           </legend>
-          <p class="rc-wizard-hint">
+          <p :class="hint">
             {{ labels.roleHint }}
           </p>
-          <div class="rc-wizard-options">
-            <label
+          <RadioGroupRoot
+            v-model="role"
+            :class="['grid', 'grid-cols-[repeat(auto-fill,minmax(min(100%,15rem),1fr))]', 'gap-[0.625rem]']"
+          >
+            <RadioGroupItem
               v-for="choice in roles"
               :key="choice.id"
-              class="rc-wizard-option"
-              :class="{ 'is-selected': role === choice.id }"
+              :value="choice.id"
+              :class="optionClasses(role === choice.id)"
             >
-              <input v-model="role" class="sr-only" type="radio" :name="`${id}-role`" :value="choice.id">
-              <span class="rc-wizard-option-icon" aria-hidden="true"><span :class="choice.icon" /></span>
-              <span class="rc-wizard-option-text">
-                <span class="rc-wizard-option-title">{{ choice.title }}</span>
-                <span v-if="choice.description" class="rc-wizard-option-description">{{ choice.description }}</span>
+              <span :class="optionIcon" aria-hidden="true"><span :class="choice.icon" /></span>
+              <span :class="['flex', 'flex-col', 'gap-0.5', 'min-w-0']">
+                <span :class="['text-[0.875rem]', 'font-semibold', 'leading-[1.35]', 'text-[hsl(var(--foreground))]']">{{ choice.title }}</span>
+                <span v-if="choice.description" :class="['text-[0.8125rem]', 'leading-[1.45]', 'text-[hsl(var(--muted-foreground))]']">{{ choice.description }}</span>
               </span>
-            </label>
-          </div>
+            </RadioGroupItem>
+          </RadioGroupRoot>
         </fieldset>
 
-        <!-- Step 2: any number of needs. -->
-        <fieldset v-else-if="step === 2" class="rc-wizard-fieldset">
-          <legend class="rc-wizard-legend">
+        <!-- Step 2: any number of needs. Each is a checkbox and its own Tab stop. -->
+        <fieldset v-else-if="step === 2" :class="['m-0', 'p-0', 'border-0']">
+          <legend :class="legend">
             {{ labels.steps[1] }}
           </legend>
-          <p class="rc-wizard-hint">
+          <p :class="hint">
             {{ labels.needsHint }}
           </p>
-          <div class="rc-wizard-options is-chips">
-            <label
+          <CheckboxGroupRoot
+            v-model="selected"
+            :roving-focus="false"
+            :class="['grid', 'grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),1fr))]', 'gap-[0.625rem]']"
+          >
+            <CheckboxRoot
               v-for="choice in needs"
               :key="choice.id"
-              class="rc-wizard-option"
-              :class="{ 'is-selected': selected.includes(choice.id) }"
+              :value="choice.id"
+              :class="optionClasses(selected.includes(choice.id))"
             >
-              <input v-model="selected" class="sr-only" type="checkbox" :value="choice.id">
-              <span class="rc-wizard-option-icon" aria-hidden="true"><span :class="choice.icon" /></span>
-              <span class="rc-wizard-option-text">
-                <span class="rc-wizard-option-title">{{ choice.title }}</span>
-                <span v-if="choice.description" class="rc-wizard-option-description">{{ choice.description }}</span>
+              <span :class="optionIcon" aria-hidden="true"><span :class="choice.icon" /></span>
+              <span :class="['flex', 'flex-col', 'gap-0.5', 'min-w-0']">
+                <span :class="['text-[0.875rem]', 'font-semibold', 'leading-[1.35]', 'text-[hsl(var(--foreground))]']">{{ choice.title }}</span>
+                <span v-if="choice.description" :class="['text-[0.8125rem]', 'leading-[1.45]', 'text-[hsl(var(--muted-foreground))]']">{{ choice.description }}</span>
               </span>
-              <span class="rc-wizard-check i-lucide-check" aria-hidden="true" />
-            </label>
-          </div>
+              <span :class="['i-lucide-check', ...checkClasses(selected.includes(choice.id))]" aria-hidden="true" />
+            </CheckboxRoot>
+          </CheckboxGroupRoot>
         </fieldset>
 
         <!-- Step 3: the plan. -->
-        <div v-else class="rc-wizard-result" aria-live="polite">
-          <div v-if="combination" class="rc-wizard-goal">
-            <span class="rc-wizard-option-icon" aria-hidden="true"><span :class="combination.icon" /></span>
+        <div v-else aria-live="polite">
+          <div v-if="combination" :class="['flex', 'items-center', 'gap-[0.625rem]', 'mb-3.5', 'text-[1rem]', 'text-[hsl(var(--foreground))]']">
+            <span :class="optionIcon" aria-hidden="true"><span :class="combination.icon" /></span>
             <strong>{{ combination.goal }}</strong>
           </div>
 
-          <dl class="rc-wizard-facts">
+          <dl :class="['grid', 'grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),1fr))]', 'gap-[0.75rem_1rem]', 'm-0']">
             <div>
-              <dt>{{ labels.runtime }}</dt>
-              <dd>
-                <span v-for="runtime in runtimes" :key="runtime" class="rc-wizard-runtime">
-                  <RuntimeLogo :name="runtimeLabels[runtime].logo" :size="16" aria-hidden="true" />
-                  {{ runtimeLabels[runtime].label }}
+              <dt :class="facts.dt">
+                {{ labels.runtime }}
+              </dt>
+              <dd :class="facts.dd">
+                <span v-for="runtime in runtimes" :key="runtime" :class="runtimeClasses(false)">
+                  <RuntimeLogo :name="runtimeChips[runtime].logo" :size="16" aria-hidden="true" />
+                  {{ runtimeChips[runtime].label }}
                 </span>
               </dd>
             </div>
             <div v-for="setting in combination?.settings ?? []" :key="setting.label">
-              <dt>{{ setting.label }}</dt>
-              <dd>
-                <span v-for="value in (Array.isArray(setting.value) ? setting.value : [setting.value])" :key="value" class="rc-wizard-chip">
-                  <component :is="segment.code ? 'code' : 'span'" v-for="(segment, index) in segments(value)" :key="index">{{ segment.part }}</component>
+              <dt :class="facts.dt">
+                {{ setting.label }}
+              </dt>
+              <dd :class="facts.dd">
+                <span v-for="value in (Array.isArray(setting.value) ? setting.value : [setting.value])" :key="value" :class="chip">
+                  <component :is="segment.code ? 'code' : 'span'" v-for="(segment, index) in segments(value)" :key="index" :class="segment.code ? chipCode : undefined">{{ segment.part }}</component>
                 </span>
               </dd>
             </div>
             <div>
-              <dt>{{ labels.preset }}</dt>
-              <dd><span class="rc-wizard-chip"><code>charts/rc/examples/{{ plan.preset }}</code></span></dd>
+              <dt :class="facts.dt">
+                {{ labels.preset }}
+              </dt>
+              <dd :class="facts.dd">
+                <span :class="chip"><code :class="chipCode">charts/rc/examples/{{ plan.preset }}</code></span>
+              </dd>
             </div>
           </dl>
 
           <!-- Both plan notes warn about a condition, so they carry the caution mark. -->
-          <p v-for="note in plan.notes" :key="note" class="rc-wizard-note">
+          <p
+            v-for="note in plan.notes"
+            :key="note"
+            :class="[
+              'flex',
+              'gap-2',
+              'mt-3.5',
+              'mb-0',
+              'px-3',
+              'py-[0.625rem]',
+              'rounded-[0.625rem]',
+              'bg-[hsl(var(--rc-accent)/0.08)]',
+              'text-[0.8125rem]',
+              'leading-[1.5]',
+              'text-[hsl(var(--foreground)/0.9)]!',
+            ]"
+          >
             <MarkIcon mark="partial" />
-            <span><component :is="segment.code ? 'code' : 'span'" v-for="(segment, index) in segments(notes[note])" :key="index">{{ segment.part }}</component></span>
+            <span><component :is="segment.code ? 'code' : 'span'" v-for="(segment, index) in segments(notes[note])" :key="index" :class="segment.code ? 'text-[0.75rem]!' : undefined">{{ segment.part }}</component></span>
           </p>
 
-          <div class="rc-wizard-block">
-            <div class="rc-wizard-block-title">
+          <div :class="['mt-[1.125rem]']">
+            <div :class="blockTitle">
               {{ labels.install }}
             </div>
-            <pre class="rc-wizard-code"><code>helm upgrade --install rc oci://ghcr.io/nekomeowww/rc/charts/rc \
+            <pre :class="[...codeBlock, 'mt-2']"><code>helm upgrade --install rc oci://ghcr.io/nekomeowww/rc/charts/rc \
   --namespace rc-system --create-namespace \
   -f charts/rc/examples/{{ plan.preset }} \
   -f my-overrides.yaml</code></pre>
           </div>
 
-          <div v-if="plan.values" class="rc-wizard-block">
-            <div class="rc-wizard-block-title">
+          <div v-if="plan.values" :class="['mt-[1.125rem]']">
+            <div :class="blockTitle">
               {{ labels.values }}
             </div>
-            <p class="rc-wizard-hint">
+            <p :class="hint">
               {{ labels.valuesHint }}
             </p>
-            <pre class="rc-wizard-code"><code>{{ plan.values }}</code></pre>
+            <pre :class="codeBlock"><code>{{ plan.values }}</code></pre>
           </div>
 
-          <div class="rc-wizard-block">
-            <div class="rc-wizard-block-title">
+          <div :class="['mt-[1.125rem]']">
+            <div :class="blockTitle">
               {{ labels.reading }}
             </div>
-            <ol class="rc-wizard-reading">
-              <li v-for="item in plan.reading" :key="item">
-                <a :href="resolveLink(reading[item].link)">{{ reading[item].title }}</a>
-                <span v-if="reading[item].description" class="rc-wizard-reading-description">{{ reading[item].description }}</span>
+            <ol :class="['mt-2!', 'mb-0!', 'pl-[1.375rem]', 'text-[0.875rem]', 'leading-[1.6]']">
+              <li v-for="(item, index) in plan.reading" :key="item" :class="index > 0 ? 'mt-1!' : undefined">
+                <a
+                  :href="resolveLink(reading[item].link)"
+                  :class="[
+                    'font-medium',
+                    'text-[hsl(var(--rc-accent-text))]',
+                    'underline',
+                    'decoration-[hsl(var(--rc-accent)/0.35)]',
+                    'underline-offset-[0.2em]',
+                  ]"
+                >{{ reading[item].title }}</a>
+                <span v-if="reading[item].description" :class="readingDescription">{{ reading[item].description }}</span>
               </li>
             </ol>
           </div>
@@ -270,30 +473,30 @@ function segments(text: string) {
       </div>
     </Transition>
 
-    <footer class="rc-wizard-footer">
-      <p v-if="step < 3" class="rc-wizard-summary">
-        <span class="rc-wizard-summary-label">{{ labels.summary }}</span>
-        <span v-for="runtime in runtimes" :key="runtime" class="rc-wizard-runtime is-small">
-          <RuntimeLogo :name="runtimeLabels[runtime].logo" :size="14" aria-hidden="true" />
-          {{ runtimeLabels[runtime].label }}
+    <footer :class="['flex', 'flex-wrap', 'items-center', 'justify-between', 'gap-3', 'mt-5', 'pt-4', 'border-t', 'border-t-[hsl(var(--border))]']">
+      <p v-if="step < 3" :class="['flex', 'flex-wrap', 'items-center', 'gap-[0.375rem]', 'm-0', 'text-[0.8125rem]', 'text-[hsl(var(--muted-foreground))]!']">
+        <span>{{ labels.summary }}</span>
+        <span v-for="runtime in runtimes" :key="runtime" :class="runtimeClasses(true)">
+          <RuntimeLogo :name="runtimeChips[runtime].logo" :size="14" aria-hidden="true" />
+          {{ runtimeChips[runtime].label }}
         </span>
-        <code>{{ plan.preset }}</code>
+        <code :class="['text-[0.75rem]!']">{{ plan.preset }}</code>
       </p>
-      <div class="rc-wizard-actions">
-        <button v-if="step > 1" type="button" class="rc-wizard-button" @click="go((step - 1) as 1 | 2)">
+      <div :class="['flex', 'gap-2', 'ml-auto']">
+        <button v-if="step > 1" type="button" :class="buttonClasses('default')" @click="go((step - 1) as Step)">
           <span class="i-lucide-arrow-left" aria-hidden="true" />
           {{ labels.back }}
         </button>
-        <button v-if="role || selected.length" type="button" class="rc-wizard-button is-quiet" @click="reset">
+        <button v-if="role || selected.length" type="button" :class="buttonClasses('quiet')" @click="reset">
           <span class="i-lucide-rotate-ccw" aria-hidden="true" />
           {{ labels.reset }}
         </button>
         <button
           v-if="step < 3"
           type="button"
-          class="rc-wizard-button is-primary"
+          :class="buttonClasses('primary')"
           :disabled="!role"
-          @click="go((step + 1) as 2 | 3)"
+          @click="go((step + 1) as Step)"
         >
           {{ labels.next }}
           <span class="i-lucide-arrow-right" aria-hidden="true" />
@@ -302,457 +505,3 @@ function segments(text: string) {
     </footer>
   </section>
 </template>
-
-<style scoped>
-.rc-wizard {
-  margin: 1.5rem 0 2.5rem;
-  padding: 1.25rem;
-  border-radius: 1.125rem;
-  /*
-   * No borders anywhere: the wizard is one soft surface like `Card.vue`, the controls on it
-   * are raised to the page colour, and hover and selection show as an accent tint.
-   */
-  background: hsl(var(--secondary) / 0.85);
-}
-
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
-}
-
-/* Progress */
-.rc-wizard-progress {
-  display: flex;
-  gap: 0.5rem;
-  margin: 0 0 1.25rem;
-  padding: 0;
-  list-style: none;
-}
-
-/* `margin: 0` cancels the article's `li + li` spacing, which pushed steps 2 and 3 down. */
-.rc-wizard-progress li {
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-}
-
-.rc-wizard-step {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  width: 100%;
-  padding: 0.5rem 0.625rem;
-  border: 0;
-  border-radius: 999px;
-  background: hsl(var(--background) / 0.8);
-  color: hsl(var(--muted-foreground));
-  font-size: 0.8125rem;
-  text-align: left;
-  cursor: pointer;
-  transition: color 0.2s ease, background-color 0.2s ease;
-}
-
-.rc-wizard-step:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
-}
-
-.rc-wizard-step.is-current {
-  background: hsl(var(--rc-accent) / 0.14);
-  color: hsl(var(--foreground));
-}
-
-.rc-wizard-step.is-done {
-  color: hsl(var(--foreground) / 0.85);
-}
-
-.rc-wizard-step-number {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 1.375rem;
-  height: 1.375rem;
-  border-radius: 999px;
-  background: hsl(var(--muted));
-  font-size: 0.75rem;
-  font-weight: 600;
-}
-
-.rc-wizard-step.is-current .rc-wizard-step-number,
-.rc-wizard-step.is-done .rc-wizard-step-number {
-  background: hsl(var(--rc-accent));
-  color: hsl(var(--rc-accent-foreground));
-}
-
-.rc-wizard-step-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* Panels */
-.rc-wizard-panel {
-  outline: none;
-}
-
-.rc-wizard-fieldset {
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-
-.rc-wizard-legend {
-  padding: 0;
-  font-size: 1rem;
-  font-weight: 600;
-  color: hsl(var(--foreground));
-}
-
-.rc-wizard-hint {
-  margin: 0.25rem 0 0.875rem;
-  font-size: 0.8125rem;
-  color: hsl(var(--muted-foreground));
-}
-
-.rc-wizard-options {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr));
-  gap: 0.625rem;
-}
-
-.rc-wizard-options.is-chips {
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr));
-}
-
-.rc-wizard-option {
-  position: relative;
-  display: flex;
-  align-items: flex-start;
-  gap: 0.625rem;
-  padding: 0.75rem;
-  border-radius: 0.75rem;
-  background: hsl(var(--background) / 0.8);
-  cursor: pointer;
-  transition: background-color 0.2s ease, var(--rc-outline-transition);
-}
-
-.rc-wizard-option:hover {
-  background: hsl(var(--rc-accent) / 0.08);
-}
-
-.rc-wizard-option.is-selected {
-  background: hsl(var(--rc-accent) / 0.16);
-}
-
-.rc-wizard-option:has(input:focus-visible) {
-  outline: 2px solid hsl(var(--rc-accent));
-  outline-offset: 2px;
-}
-
-.rc-wizard-option-icon {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 1.25rem;
-  height: 1.25rem;
-  font-size: 1.125rem;
-  color: hsl(var(--rc-accent-text));
-}
-
-.rc-wizard-option-text {
-  display: flex;
-  flex-direction: column;
-  gap: 0.125rem;
-  min-width: 0;
-}
-
-.rc-wizard-option-title {
-  font-size: 0.875rem;
-  font-weight: 600;
-  line-height: 1.35;
-  color: hsl(var(--foreground));
-}
-
-.rc-wizard-option-description {
-  font-size: 0.8125rem;
-  line-height: 1.45;
-  color: hsl(var(--muted-foreground));
-}
-
-.rc-wizard-check {
-  position: absolute;
-  top: 0.625rem;
-  right: 0.625rem;
-  font-size: 0.875rem;
-  color: hsl(var(--rc-accent-text));
-  opacity: 0;
-  transition: opacity 0.2s ease;
-}
-
-.rc-wizard-option.is-selected .rc-wizard-check {
-  opacity: 1;
-}
-
-/* Result */
-.rc-wizard-goal {
-  display: flex;
-  align-items: center;
-  gap: 0.625rem;
-  margin-bottom: 0.875rem;
-  font-size: 1rem;
-  color: hsl(var(--foreground));
-}
-
-.rc-wizard-facts {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr));
-  gap: 0.75rem 1rem;
-  margin: 0;
-}
-
-.rc-wizard-facts dt {
-  margin-bottom: 0.25rem;
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: hsl(var(--muted-foreground) / 0.85);
-}
-
-.rc-wizard-facts dd {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.375rem;
-  margin: 0;
-}
-
-.rc-wizard-runtime {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  padding: 0.25rem 0.625rem 0.25rem 0.4375rem;
-  border-radius: 999px;
-  background: hsl(var(--background) / 0.8);
-  color: hsl(var(--foreground));
-  font-size: 0.8125rem;
-  font-weight: 600;
-}
-
-.rc-wizard-runtime.is-small {
-  padding: 0.0625rem 0.5rem;
-  font-size: 0.75rem;
-}
-
-.rc-wizard-chip {
-  display: inline-block;
-  padding: 0.125rem 0.5rem;
-  border-radius: 0.375rem;
-  background: hsl(var(--background) / 0.8);
-  font-size: 0.8125rem;
-  line-height: 1.5;
-  color: hsl(var(--foreground) / 0.85);
-}
-
-.rc-wizard-chip code,
-.rc-wizard-summary code,
-.rc-wizard-note code {
-  font-size: 0.75rem;
-}
-
-/* The chip is the surface; the inline-code frame of the theme would double it. */
-.rc-wizard-chip code {
-  padding: 0;
-  border: 0;
-  background: none;
-}
-
-.rc-wizard-note {
-  display: flex;
-  gap: 0.5rem;
-  margin: 0.875rem 0 0;
-  padding: 0.625rem 0.75rem;
-  border-radius: 0.625rem;
-  background: hsl(var(--rc-accent) / 0.08);
-  font-size: 0.8125rem;
-  line-height: 1.5;
-  color: hsl(var(--foreground) / 0.9);
-}
-
-.rc-wizard-note > span:first-child {
-  flex: none;
-  margin-top: 0.1875rem;
-}
-
-.rc-wizard-block {
-  margin-top: 1.125rem;
-}
-
-.rc-wizard-block-title {
-  font-size: 0.875rem;
-  font-weight: 600;
-  color: hsl(var(--foreground));
-}
-
-.rc-wizard-block-title + .rc-wizard-code {
-  margin-top: 0.5rem;
-}
-
-.rc-wizard-code {
-  margin: 0;
-  padding: 0.75rem 0.875rem;
-  overflow-x: auto;
-  border-radius: 0.625rem;
-  background: hsl(var(--background) / 0.8);
-  font-size: 0.8125rem;
-  line-height: 1.55;
-}
-
-.rc-wizard-reading {
-  margin: 0.5rem 0 0;
-  padding-left: 1.375rem;
-  font-size: 0.875rem;
-  line-height: 1.6;
-}
-
-.rc-wizard-reading li + li {
-  margin-top: 0.25rem;
-}
-
-.rc-wizard-reading a {
-  font-weight: 500;
-  color: hsl(var(--rc-accent-text));
-  text-decoration: underline;
-  text-decoration-color: hsl(var(--rc-accent) / 0.35);
-  text-underline-offset: 0.2em;
-}
-
-.rc-wizard-reading-description {
-  color: hsl(var(--muted-foreground));
-}
-
-.rc-wizard-reading-description::before {
-  content: ' — ';
-}
-
-/* Footer */
-.rc-wizard-footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  margin-top: 1.25rem;
-  padding-top: 1rem;
-  border-top: 1px solid hsl(var(--border));
-}
-
-.rc-wizard-summary {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.375rem;
-  margin: 0;
-  font-size: 0.8125rem;
-  color: hsl(var(--muted-foreground));
-}
-
-.rc-wizard-actions {
-  display: flex;
-  gap: 0.5rem;
-  margin-left: auto;
-}
-
-.rc-wizard-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  padding: 0.4375rem 0.875rem;
-  border: 0;
-  border-radius: 999px;
-  background: hsl(var(--background) / 0.8);
-  color: hsl(var(--foreground));
-  font-size: 0.8125rem;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 0.2s ease, var(--rc-outline-transition);
-}
-
-.rc-wizard-button:hover:not(:disabled) {
-  background: hsl(var(--rc-accent) / 0.12);
-}
-
-.rc-wizard-button:focus-visible {
-  outline: 2px solid hsl(var(--rc-accent));
-  outline-offset: 2px;
-}
-
-.rc-wizard-button.is-quiet {
-  background: transparent;
-  color: hsl(var(--muted-foreground));
-}
-
-.rc-wizard-button.is-primary,
-.rc-wizard-button.is-primary:hover:not(:disabled) {
-  background: hsl(var(--rc-accent));
-  color: hsl(var(--rc-accent-foreground));
-}
-
-.rc-wizard-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.5;
-}
-
-/* Step change */
-.rc-wizard-fade-enter-active,
-.rc-wizard-fade-leave-active {
-  transition: opacity 0.18s ease, transform 0.18s ease;
-}
-
-.rc-wizard-fade-enter-from {
-  opacity: 0;
-  transform: translateY(4px);
-}
-
-.rc-wizard-fade-leave-to {
-  opacity: 0;
-}
-
-@media (max-width: 640px) {
-  .rc-wizard-step-title {
-    display: none;
-  }
-
-  .rc-wizard-step {
-    justify-content: center;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .rc-wizard-step,
-  .rc-wizard-option,
-  .rc-wizard-check,
-  .rc-wizard-button,
-  .rc-wizard-fade-enter-active,
-  .rc-wizard-fade-leave-active {
-    transition: none;
-  }
-
-  .rc-wizard-fade-enter-from {
-    transform: none;
-  }
-}
-</style>
-
-<style>
-/* Unscoped: dark mode is a class on `<html>`. */
-.dark .rc-wizard {
-  background: hsl(var(--secondary) / 0.55);
-}
-</style>

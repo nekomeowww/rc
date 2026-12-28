@@ -74,6 +74,24 @@ export const groupTones = ['violet', 'teal', 'sky', 'amber'] as const
 
 export type GroupTone = typeof groupTones[number]
 
+/*
+ * The classes that set `--rc-tone` and `--rc-tone-text` for each group tone. NOTICE: written
+ * out in full, because UnoCSS finds class names in the source text, and the build only scans
+ * plain `.ts` modules that carry the `@unocss-include` marker below.
+ */
+// @unocss-include
+const groupToneClasses: Record<GroupTone, string> = {
+  violet: '[--rc-tone:#8b5cf6] [--rc-tone-text:#6d28d9] dark:[--rc-tone-text:#c4b5fd]',
+  teal: '[--rc-tone:#14b8a6] [--rc-tone-text:#0f766e] dark:[--rc-tone-text:#5eead4]',
+  sky: '[--rc-tone:#0ea5e9] [--rc-tone-text:#0369a1] dark:[--rc-tone-text:#7dd3fc]',
+  amber: '[--rc-tone:#f59e0b] [--rc-tone-text:#b45309] dark:[--rc-tone-text:#fcd34d]',
+}
+
+/** The tone class of the group at `groupIndex`, cycling through `groupTones`. */
+export function groupToneClass(groupIndex: number): string {
+  return groupToneClasses[groupTones[groupIndex % groupTones.length]]
+}
+
 /** The rc glossary term a component card stands for, found by its program name or name. */
 export function itemTerm(item: ComponentItem): GlossaryTerm | undefined {
   const term = findTerm(item.code ?? item.name)
@@ -86,7 +104,7 @@ export function itemTerm(item: ComponentItem): GlossaryTerm | undefined {
  */
 export function itemToneClass(item: ComponentItem, groupIndex: number): string {
   const term = itemTerm(item)
-  return term ? toneVarsClass(termTone(term)) : `rc-cl-tone-${groupTones[groupIndex % groupTones.length]}`
+  return term ? toneVarsClass(termTone(term)) : groupToneClass(groupIndex)
 }
 
 /**

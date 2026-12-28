@@ -1,4 +1,4 @@
-import type { GlossaryTerm, Locale, Localized, TermKind, TermLink, TermTone } from './types'
+import type { GlossaryTerm, Locale, TermLink, TermTone } from './types'
 
 import { kubernetesTerms } from './terms/kubernetes'
 import { rcTerms } from './terms/rc'
@@ -85,31 +85,4 @@ export function localizeTermLink(link: TermLink, locale: Locale): string {
 export function primaryTermLink(term: GlossaryTerm): TermLink | undefined {
   const candidates = [term.links.concept, term.links.guide, term.links.reference].filter((link): link is TermLink => !!link)
   return candidates.find(link => typeof link === 'string' && !/^[a-z][a-z\d+.-]*:/i.test(link)) ?? candidates[0]
-}
-
-/** Words that chips and diagram popovers show around the glossary data. */
-export const glossaryLabels: Localized<{
-  concept: string
-  guide: string
-  reference: string
-  kinds: Record<TermKind, string>
-  proposed: string
-  close: string
-}> = {
-  'en': {
-    concept: 'Concept',
-    guide: 'Guide',
-    reference: 'Reference',
-    kinds: { rc: 'rc term', kubernetes: 'Kubernetes', tech: 'Technology' },
-    proposed: 'Proposed',
-    close: 'Close',
-  },
-  'zh-Hans': {
-    concept: '概念',
-    guide: '指南',
-    reference: '参考',
-    kinds: { rc: 'rc 术语', kubernetes: 'Kubernetes', tech: '技术' },
-    proposed: '提议',
-    close: '关闭',
-  },
 }

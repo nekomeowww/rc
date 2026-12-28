@@ -10,30 +10,9 @@ defineProps<{
 </script>
 
 <template>
-  <span class="rc-term-icon" aria-hidden="true">
-    <RuntimeLogo v-if="term.logo" :name="term.logo" :size="16" />
-    <span v-else :class="term.icon" />
+  <span :class="['rc-term-icon', 'inline-flex', 'flex-none', 'items-center', 'justify-center', 'w-[1em]', 'h-[1em]']" aria-hidden="true">
+    <RuntimeLogo v-if="term.logo" :name="term.logo" :size="16" class="w-[1em] h-[1em]" />
+    <!-- NOTICE: the devicon SSH mark is solid black and vanishes on a dark page. -->
+    <span v-else :class="[term.icon, 'w-[1em]', 'h-[1em]', term.icon === 'i-devicon-ssh' && 'dark:[filter:invert(1)]']" />
   </span>
 </template>
-
-<style>
-.rc-term-icon {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 1em;
-  height: 1em;
-}
-
-.rc-term-icon > span,
-.rc-term-icon > .rc-runtime-logo {
-  width: 1em;
-  height: 1em;
-}
-
-/* NOTICE: the devicon SSH mark is solid black and vanishes on a dark page. */
-.dark .rc-term-icon > .i-devicon-ssh {
-  filter: invert(1);
-}
-</style>

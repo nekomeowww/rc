@@ -8,15 +8,13 @@ import { defineConfig, transformerDirectives, transformerVariantGroup } from 'un
 // site would ship without CSS. Safelist every `i-lucide-*` class that the config names.
 const sidebarIcons = [...new Set(readFileSync(new URL('./.vitepress/config.ts', import.meta.url), 'utf8').match(/i-lucide-[a-z0-9-]+/g) ?? [])]
 
-// NOTICE: glossary icons and colours are data in `components/glossary/`, and `<Term>` renders
-// them from a bound class, so safelist every class those files name. The files are read as
-// text so the UnoCSS config never imports Vue code.
-const glossaryDir = new URL('./.vitepress/components/glossary/', import.meta.url)
-const glossaryFiles = ['terms/rc.ts', 'terms/kubernetes.ts', 'terms/tech.ts', 'tones.ts'].map(file => readFileSync(new URL(file, glossaryDir), 'utf8'))
-const glossaryIcons = glossaryFiles.flatMap(text => text.match(/i-(?:mingcute|devicon|lucide)-[a-z0-9-]+/g) ?? [])
-// The values of `toneClasses`: every quoted string in tones.ts that holds `text-` classes.
-const glossaryTones = [...glossaryFiles[3].matchAll(/'([^']*\btext-[^']*)'/g)].flatMap(match => match[1].split(/\s+/))
-const glossaryClasses = [...new Set([...glossaryIcons, ...glossaryTones])]
+// NOTICE: glossary icons are data in `components/glossary/terms/`, and `<Term>` renders them
+// from a bound class, so safelist every icon those files name. The files are read as text so
+// the UnoCSS config never imports Vue code. (Tone colours are plain CSS in
+// `components/glossary/tones.css`, and their text class is written in the components.)
+const glossaryDir = new URL('./.vitepress/components/glossary/terms/', import.meta.url)
+const glossaryFiles = ['rc.ts', 'kubernetes.ts', 'tech.ts'].map(file => readFileSync(new URL(file, glossaryDir), 'utf8'))
+const glossaryClasses = [...new Set(glossaryFiles.flatMap(text => text.match(/i-(?:mingcute|devicon|lucide)-[a-z0-9-]+/g) ?? []))]
 
 // LXGW 975 Yuan, cut down by `.vitepress/plugins/cjk-font.ts`, sits right after each Latin
 // font, so Latin text keeps Allo and DM Mono and only Chinese characters fall through to it.

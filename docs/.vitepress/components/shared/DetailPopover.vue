@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import type { HTMLAttributes } from 'vue'
 
+import { useEventListener, useTimeoutFn } from '@vueuse/core'
 import { PopoverAnchor, PopoverArrow, PopoverContent, PopoverRoot } from 'reka-ui'
-import { DrawerClose, DrawerContent, DrawerHandle, DrawerOverlay, DrawerPortal, DrawerRoot, DrawerTitle } from 'vaul-vue'
+import { DrawerClose, DrawerTitle } from 'vaul-vue'
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 
-import { MEDIA_DESKTOP, useMediaQuery } from './useMediaQuery'
+import { useIsDesktop } from '../../composables/use-is-desktop'
+import BottomDrawer from './BottomDrawer.vue'
 
 /*
  * Shows details about one thing.
@@ -23,7 +26,7 @@ import { MEDIA_DESKTOP, useMediaQuery } from './useMediaQuery'
 const props = withDefaults(defineProps<{
   /** Names the popover and the drawer for assistive technology, and heads the drawer. */
   title: string
-  /** Accessible name of the close buttons. */
+  /** Accessible name of the close buttons. Defaults to the site's "Close". */
   closeLabel?: string
   /** Classes of the trigger button. */
   triggerClass?: HTMLAttributes['class']
@@ -34,7 +37,7 @@ const props = withDefaults(defineProps<{
   /** An element to anchor to instead of the built-in button. Open it with `v-model:open`. */
   reference?: HTMLElement | SVGElement | null
 }>(), {
-  closeLabel: 'Close',
+  closeLabel: undefined,
   triggerClass: undefined,
   hover: true,
   width: '22rem',
@@ -52,7 +55,10 @@ defineSlots<{
 
 const open = defineModel<boolean>('open', { default: false })
 
-const isDesktop = useMediaQuery(MEDIA_DESKTOP)
+const { t } = useI18n()
+const closeText = computed(() => props.closeLabel ?? t('rc.shared.close'))
+
+const isDesktop = useIsDesktop()
 
 // NOTICE: hover delays follow the transitions.dev intent-delay tokens: open after a short
 // pause so a pointer passing over a grid does not flash popovers, close a little later so
@@ -68,8 +74,14 @@ const pinned = ref(false)
 const trigger = ref<HTMLButtonElement>()
 const head = ref<HTMLElement>()
 const contentId = useId()
-let openTimer: ReturnType<typeof setTimeout> | undefined
-let closeTimer: ReturnType<typeof setTimeout> | undefined
+const openDelay = ref(OPEN_DELAY)
+const openTimer = useTimeoutFn(() => show(false), openDelay, { immediate: false })
+const closeTimer = useTimeoutFn(() => {
+  if (!pinned.value && !isPointerSafe())
+    hide()
+}, CLOSE_DELAY, { immediate: false })
+// While an unpinned popover is open, document pointer moves decide when it closes.
+const tracking = ref(false)
 let suppressFocusOpen = false
 let pointer: { x: number, y: number } | undefined
 
@@ -83,25 +95,20 @@ const self: ActivePopover = {
 }
 
 function clearTimers() {
-  clearTimeout(openTimer)
-  clearTimeout(closeTimer)
-  openTimer = undefined
-  closeTimer = undefined
+  openTimer.stop()
+  closeTimer.stop()
 }
 
 function show(pin: boolean) {
   clearTimers()
   pinned.value = pin
   open.value = true
-  if (pin)
-    stopTracking()
-  else
-    startTracking()
+  tracking.value = !pin
 }
 
 function hide() {
   clearTimers()
-  stopTracking()
+  tracking.value = false
   open.value = false
 }
 
@@ -146,44 +153,30 @@ function onDocumentPointerMove(event: PointerEvent) {
   if (event.pointerType !== 'mouse')
     return
   pointer = { x: event.clientX, y: event.clientY }
-  if (isPointerSafe()) {
-    clearTimeout(closeTimer)
-    closeTimer = undefined
-  }
-  else if (!closeTimer) {
-    closeTimer = setTimeout(() => {
-      closeTimer = undefined
-      if (!pinned.value && !isPointerSafe())
-        hide()
-    }, CLOSE_DELAY)
-  }
+  if (isPointerSafe())
+    closeTimer.stop()
+  else if (!closeTimer.isPending.value)
+    closeTimer.start()
 }
 
-function startTracking() {
-  document.addEventListener('pointermove', onDocumentPointerMove, { passive: true })
-}
-
-function stopTracking() {
-  if (typeof document !== 'undefined')
-    document.removeEventListener('pointermove', onDocumentPointerMove)
-}
+// The getter reads `document` only while tracking, which only client event handlers start.
+useEventListener(() => tracking.value ? document : undefined, 'pointermove', onDocumentPointerMove, { passive: true })
 
 function onPointerEnter(event: PointerEvent) {
   if (!props.hover || !isDesktop.value || event.pointerType !== 'mouse' || open.value)
     return
   pointer = { x: event.clientX, y: event.clientY }
-  clearTimeout(openTimer)
+  openTimer.stop()
   // Moving from one open, unpinned popover to the next switches at once.
   const switching = active !== undefined && !active.isPinned()
-  openTimer = setTimeout(() => show(false), switching ? 0 : OPEN_DELAY)
+  openDelay.value = switching ? 0 : OPEN_DELAY
+  openTimer.start()
 }
 
 function onPointerLeave(event: PointerEvent) {
   // Before the popover opens, leaving cancels it; once open, pointer tracking decides.
-  if (event.pointerType === 'mouse' && !open.value) {
-    clearTimeout(openTimer)
-    openTimer = undefined
-  }
+  if (event.pointerType === 'mouse' && !open.value)
+    openTimer.stop()
 }
 
 function onFocus(event: FocusEvent) {
@@ -256,6 +249,38 @@ function focusTrigger() {
 }
 
 onBeforeUnmount(hide)
+
+const headClasses = ['flex', 'items-center', 'gap-2']
+const titleClasses = [
+  'flex',
+  'flex-1',
+  'items-center',
+  'gap-2',
+  'min-w-0',
+  'm-0',
+  'font-semibold',
+  'leading-[1.35]',
+  'text-[hsl(var(--foreground))]',
+]
+const closeClasses = [
+  'inline-flex',
+  'flex-none',
+  'items-center',
+  'justify-center',
+  'w-7',
+  'h-7',
+  'rounded-lg',
+  'text-[hsl(var(--muted-foreground))]',
+  'cursor-pointer',
+  'transition-[background-color,color]',
+  'duration-150',
+  'ease-[ease]',
+  'hover:bg-[hsl(var(--muted))]',
+  'hover:text-[hsl(var(--foreground))]',
+  'focus-visible:[outline:2px_solid_hsl(var(--rc-accent))]',
+  'focus-visible:outline-offset-1',
+  'motion-reduce:transition-none',
+]
 </script>
 
 <script lang="ts">
@@ -270,7 +295,7 @@ let active: ActivePopover | undefined
 </script>
 
 <template>
-  <div class="rc-dp" @focusout="onFocusOut">
+  <div class="rc-dp contents" @focusout="onFocusOut">
     <PopoverRoot :open="popoverOpen" @update:open="onOpenChange">
       <PopoverAnchor v-if="reference" :reference="reference" />
       <PopoverAnchor v-else as-child>
@@ -291,9 +316,37 @@ let active: ActivePopover | undefined
         </button>
       </PopoverAnchor>
 
+      <!--
+        NOTICE: the popover is not portalled, so it inherits text styles from where it sits; a
+        support matrix cell sets `white-space: nowrap`, which ran the text past the card. Reset
+        them (`whitespace-normal`, `text-start`), and let long code words break so nothing
+        overflows the card's width.
+      -->
       <PopoverContent
         :id="contentId"
-        class="rc-dp-pop"
+        :class="[
+          'rc-dp-pop',
+          'z-30',
+          'max-h-[var(--reka-popover-content-available-height)]',
+          'overflow-y-auto',
+          'overscroll-contain',
+          'whitespace-normal',
+          '[overflow-wrap:anywhere]',
+          'text-start',
+          'pt-[0.875rem]',
+          'px-4',
+          'pb-4',
+          'rounded-[0.875rem]',
+          'bg-[hsl(var(--popover,var(--card)))]',
+          'text-[hsl(var(--popover-foreground,var(--foreground)))]',
+          '[box-shadow:0_0_0_1px_hsl(var(--foreground)/0.07),0_16px_36px_-14px_hsl(0_0%_0%/0.3),0_2px_6px_-2px_hsl(0_0%_0%/0.12)]',
+          'text-[0.8125rem]',
+          'leading-[1.6]',
+          'origin-[var(--reka-popover-content-transform-origin)]',
+          'data-[state=open]:animate-[rc-dp-in_0.16s_cubic-bezier(0.22,1,0.36,1)]',
+          'data-[state=closed]:animate-[rc-dp-out_0.1s_ease-in]',
+          'motion-reduce:animate-none!',
+        ]"
         role="dialog"
         side="right"
         align="start"
@@ -308,57 +361,74 @@ let active: ActivePopover | undefined
         @pointer-down-outside="onOutside"
         @focus-outside="onOutside"
       >
-        <div ref="head" class="rc-dp-head">
-          <div class="rc-dp-title">
+        <div ref="head" :class="[...headClasses, 'mb-2']">
+          <div :class="[...titleClasses, 'text-[0.9375rem]']">
             <slot name="header">
               {{ title }}
             </slot>
           </div>
-          <button type="button" class="rc-dp-close" :aria-label="closeLabel" @click="hide(); focusTrigger()">
+          <button type="button" :class="closeClasses" :aria-label="closeText" @click="hide(); focusTrigger()">
             <span class="i-lucide-x" aria-hidden="true" />
           </button>
         </div>
         <div class="rc-dp-body">
           <slot :close="hide" />
         </div>
-        <PopoverArrow class="rc-dp-arrow" :width="14" :height="7" />
+        <!--
+          The arrow continues the popover's 1px ring. Its path is only the two slanted sides; a
+          2px stroke painted under the fill (`paint-order`) leaves 1px outside, as the ring
+          does. The clip cuts the stroke's ends where they would poke into the popover past the
+          arrow's base.
+          NOTICE: `arrow-padding` keeps the arrow clear of the 0.875rem rounded corners, where
+          the ring curves away from it. floating-ui measures the arrow before reka-ui rotates it
+          for a side placement (7px long instead of 14px), so the padding is the corner radius
+          plus 6px.
+        -->
+        <PopoverArrow
+          :class="[
+            'fill-[hsl(var(--popover,var(--card)))]',
+            'stroke-[hsl(var(--foreground)/0.07)]',
+            '[stroke-width:2px]',
+            '[stroke-linejoin:miter]',
+            '[paint-order:stroke]',
+            'overflow-visible',
+            '[clip-path:inset(0_-2px_-2px_-2px)]',
+            '[&_path]:[vector-effect:non-scaling-stroke]',
+          ]"
+          :width="14"
+          :height="7"
+        />
       </PopoverContent>
     </PopoverRoot>
 
-    <DrawerRoot v-if="!isDesktop" :open="drawerOpen" handle-only @update:open="onOpenChange">
-      <DrawerPortal>
-        <DrawerOverlay class="rc-dp-overlay" />
-        <DrawerContent class="rc-dp-drawer" :aria-describedby="undefined">
-          <DrawerHandle class="rc-dp-handle" />
-          <div class="rc-dp-head rc-dp-drawer-head">
-            <DrawerTitle class="rc-dp-title">
-              <slot name="header">
-                {{ title }}
-              </slot>
-            </DrawerTitle>
-            <DrawerClose class="rc-dp-close" :aria-label="closeLabel">
-              <span class="i-lucide-x" aria-hidden="true" />
-            </DrawerClose>
-          </div>
-          <div class="rc-dp-body rc-dp-drawer-body">
-            <slot :close="hide" />
-          </div>
-        </DrawerContent>
-      </DrawerPortal>
-    </DrawerRoot>
+    <BottomDrawer
+      v-if="!isDesktop"
+      :open="drawerOpen"
+      surface-class="bg-[hsl(var(--popover,var(--card)))]"
+      @update:open="onOpenChange"
+    >
+      <div :class="[...headClasses, 'flex-none', 'mb-3']">
+        <DrawerTitle :class="[...titleClasses, 'text-[1.0625rem]']">
+          <slot name="header">
+            {{ title }}
+          </slot>
+        </DrawerTitle>
+        <DrawerClose :class="closeClasses" :aria-label="closeText">
+          <span class="i-lucide-x" aria-hidden="true" />
+        </DrawerClose>
+      </div>
+      <div :class="['rc-dp-body', 'overflow-y-auto', 'overscroll-contain']">
+        <slot :close="hide" />
+      </div>
+    </BottomDrawer>
   </div>
 </template>
 
 <!--
-  NOTICE: reka-ui wraps the popover in a positioning element of its own, and vaul-vue
-  teleports the drawer to <body>, so scoped attributes do not reach these elements. The
-  rules are global and prefixed with `rc-dp`.
+  Kept as CSS: the Popover API reset of reka-ui's positioning wrapper, which this component
+  does not render itself, the entrance keyframes, and the focus ring of links in the slot.
 -->
 <style>
-.rc-dp {
-  display: contents;
-}
-
 /*
  * The positioned wrapper in the top layer (see the `watch(head)` above): clear the popover
  * defaults (centred with `inset: 0` and `margin: auto`, a border, padding, and a canvas
@@ -375,40 +445,6 @@ let active: ActivePopover | undefined
   overflow: visible;
 }
 
-.rc-dp-pop {
-  z-index: 30;
-  max-height: var(--reka-popover-content-available-height);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  /*
-   * NOTICE: the popover is not portalled, so it inherits text styles from where it sits; a
-   * support matrix cell sets `white-space: nowrap`, which ran the text past the card. Reset
-   * them, and let long code words break so nothing overflows the card's width.
-   */
-  white-space: normal;
-  overflow-wrap: anywhere;
-  text-align: start;
-  padding: 0.875rem 1rem 1rem;
-  border-radius: 0.875rem;
-  background: hsl(var(--popover, var(--card)));
-  color: hsl(var(--popover-foreground, var(--foreground)));
-  box-shadow:
-    0 0 0 1px hsl(var(--foreground) / 0.07),
-    0 16px 36px -14px hsl(0 0% 0% / 0.3),
-    0 2px 6px -2px hsl(0 0% 0% / 0.12);
-  font-size: 0.8125rem;
-  line-height: 1.6;
-  transform-origin: var(--reka-popover-content-transform-origin);
-}
-
-.rc-dp-pop[data-state='open'] {
-  animation: rc-dp-in 0.16s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.rc-dp-pop[data-state='closed'] {
-  animation: rc-dp-out 0.1s ease-in;
-}
-
 @keyframes rc-dp-in {
   from {
     opacity: 0;
@@ -423,137 +459,9 @@ let active: ActivePopover | undefined
   }
 }
 
-/*
- * The arrow continues the popover's 1px ring. Its path is only the two slanted sides; a 2px
- * stroke painted under the fill (`paint-order`) leaves 1px outside, as the ring does. The clip
- * cuts the stroke's ends where they would poke into the popover past the arrow's base.
- * NOTICE: `arrow-padding` keeps the arrow clear of the 0.875rem rounded corners, where the ring
- * curves away from it. floating-ui measures the arrow before reka-ui rotates it for a side
- * placement (7px long instead of 14px), so the padding is the corner radius plus 6px.
- */
-.rc-dp-arrow {
-  fill: hsl(var(--popover, var(--card)));
-  stroke: hsl(var(--foreground) / 0.07);
-  stroke-width: 2px;
-  stroke-linejoin: miter;
-  paint-order: stroke;
-  overflow: visible;
-  clip-path: inset(0 -2px -2px -2px);
-}
-
-.rc-dp-arrow path {
-  vector-effect: non-scaling-stroke;
-}
-
-.rc-dp-head {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  margin-bottom: 0.5rem;
-}
-
-.rc-dp-title {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: 0.5rem;
-  min-width: 0;
-  margin: 0;
-  font-size: 0.9375rem;
-  font-weight: 600;
-  line-height: 1.35;
-  color: hsl(var(--foreground));
-}
-
-.rc-dp-close {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 1.75rem;
-  height: 1.75rem;
-  border-radius: 0.5rem;
-  color: hsl(var(--muted-foreground));
-  cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease;
-}
-
-.rc-dp-close:hover {
-  background: hsl(var(--muted));
-  color: hsl(var(--foreground));
-}
-
-.rc-dp-close:focus-visible {
-  outline: 2px solid hsl(var(--rc-accent));
-  outline-offset: 1px;
-}
-
 .rc-dp-body a:focus-visible {
   border-radius: 0.25rem;
   outline: 2px solid hsl(var(--rc-accent));
   outline-offset: 2px;
-}
-
-.rc-dp-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 200;
-  background: hsl(0 0% 0% / 0.4);
-}
-
-.rc-dp-drawer {
-  position: fixed;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  z-index: 201;
-  display: flex;
-  flex-direction: column;
-  max-height: 85dvh;
-  padding: 0.75rem 1.25rem max(1.25rem, env(safe-area-inset-bottom));
-  border-radius: 1.5rem 1.5rem 0 0;
-  background: hsl(var(--popover, var(--card)));
-  color: hsl(var(--foreground));
-  box-shadow: 0 -12px 36px -12px hsl(0 0% 0% / 0.35);
-  font-size: 0.875rem;
-  line-height: 1.6;
-  outline: none;
-}
-
-.rc-dp-drawer .rc-dp-handle {
-  flex: none;
-  margin-bottom: 1rem;
-  background: hsl(var(--muted-foreground) / 0.35);
-}
-
-.rc-dp-drawer-head {
-  flex: none;
-  margin-bottom: 0.75rem;
-}
-
-.rc-dp-drawer-head .rc-dp-title {
-  font-size: 1.0625rem;
-}
-
-.rc-dp-drawer-body {
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .rc-dp-pop[data-state='open'],
-  .rc-dp-pop[data-state='closed'] {
-    animation: none;
-  }
-
-  .rc-dp-close {
-    transition: none;
-  }
-
-  .rc-dp-drawer,
-  .rc-dp-overlay {
-    animation: none !important;
-    transition: none !important;
-  }
 }
 </style>

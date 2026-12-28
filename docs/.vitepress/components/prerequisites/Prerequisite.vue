@@ -1,8 +1,6 @@
 <script setup lang="ts">
-import { useData } from 'vitepress'
-import { computed } from 'vue'
-
-import { isExternalLink, resolveLink } from '../shared/resolveLink'
+import { usePageLink } from '../../composables/use-page-link'
+import { slottedLinkClasses } from '../card-classes'
 import CopyCommand from './CopyCommand.vue'
 
 const props = defineProps<{
@@ -20,107 +18,62 @@ const props = defineProps<{
   link?: string
 }>()
 
-const { page } = useData()
-
-const href = computed(() => props.link ? resolveLink(props.link, page.value.relativePath) : undefined)
-const isExternal = computed(() => !!props.link && isExternalLink(props.link))
+const { href, isExternal } = usePageLink(() => props.link)
 </script>
 
 <template>
-  <li class="rc-prereq">
-    <span class="rc-prereq-icon i-mingcute-check-circle-line" aria-hidden="true" />
-    <div class="rc-prereq-content">
-      <div class="rc-prereq-title">
+  <!-- NOTICE: `!` on the margin because the article's `li + li` rule in `theme/rc.css` outranks a utility. -->
+  <li :class="['flex', 'gap-3', 'm-0!', 'p-0']">
+    <span
+      :class="[
+        'i-mingcute-check-circle-line',
+        'flex-none',
+        // Centres the icon on the title's first line.
+        'mt-[0.1875rem]',
+        'text-[1.125rem]',
+        'text-[hsl(var(--rc-accent-text))]',
+      ]"
+      aria-hidden="true"
+    />
+    <div :class="['flex-1', 'min-w-0']">
+      <div :class="['font-semibold', 'text-[0.9375rem]', 'leading-6', 'text-foreground']">
         <a
           v-if="href"
           :href="href"
           :target="isExternal ? '_blank' : undefined"
           :rel="isExternal ? 'noreferrer' : undefined"
+          :class="[
+            'text-foreground',
+            'underline',
+            'decoration-[hsl(var(--rc-accent)/0.4)]',
+            'underline-offset-[3px]',
+            '[transition:color_0.2s_ease,text-decoration-color_0.2s_ease]',
+            'motion-reduce:transition-none',
+            'hover:text-[hsl(var(--rc-accent-text))]',
+            'hover:decoration-current',
+          ]"
         >{{ title }}</a>
         <template v-else>
           {{ title }}
         </template>
       </div>
       <!-- The slot holds one short line of Markdown: why it is needed, or a link to set it up. -->
-      <div v-if="$slots.default" class="rc-prereq-body">
+      <div
+        v-if="$slots.default"
+        :class="[
+          'mt-0.5',
+          'text-[0.875rem]',
+          'leading-[1.6]',
+          'text-muted-foreground',
+          '[&_p]:m-0',
+          '[&_p+p]:mt-1.5',
+          '[&_code]:text-[0.8125rem]',
+          ...slottedLinkClasses,
+        ]"
+      >
         <slot />
       </div>
       <CopyCommand v-if="command" :command="command" />
     </div>
   </li>
 </template>
-
-<style>
-/* Unscoped: the slot holds rendered Markdown, which scoped styles do not reach. */
-.rc-prereq {
-  display: flex;
-  gap: 0.75rem;
-  margin: 0;
-  padding: 0;
-}
-
-.rc-prereq-icon {
-  flex: none;
-  /* Centres the icon on the title's first line. */
-  margin-top: 0.1875rem;
-  font-size: 1.125rem;
-  color: hsl(var(--rc-accent-text));
-}
-
-.rc-prereq-content {
-  flex: 1;
-  min-width: 0;
-}
-
-.rc-prereq-title {
-  font-weight: 600;
-  font-size: 0.9375rem;
-  line-height: 1.5rem;
-  color: hsl(var(--foreground));
-}
-
-.rc-prereq-title a,
-.rc-prereq-body a {
-  color: hsl(var(--foreground));
-  text-decoration: underline;
-  text-decoration-color: hsl(var(--rc-accent) / 0.4);
-  text-underline-offset: 3px;
-  transition: color 0.2s ease, text-decoration-color 0.2s ease;
-}
-
-.rc-prereq-body a {
-  font-weight: 500;
-}
-
-.rc-prereq-title a:hover,
-.rc-prereq-body a:hover {
-  color: hsl(var(--rc-accent-text));
-  text-decoration-color: currentColor;
-}
-
-.rc-prereq-body {
-  margin-top: 0.125rem;
-  font-size: 0.875rem;
-  line-height: 1.6;
-  color: hsl(var(--muted-foreground));
-}
-
-.rc-prereq-body p {
-  margin: 0;
-}
-
-.rc-prereq-body p + p {
-  margin-top: 0.375rem;
-}
-
-.rc-prereq-body code {
-  font-size: 0.8125rem;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .rc-prereq-title a,
-  .rc-prereq-body a {
-    transition: none;
-  }
-}
-</style>

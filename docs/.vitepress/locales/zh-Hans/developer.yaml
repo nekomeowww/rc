@@ -1,0 +1,19 @@
+file-tree:
+  label: 文件树
+  expand-all: 全部展开
+  collapse-all: 全部折叠
+phase-table-demo:
+  phase: 阶段
+  observation: Observe 返回
+  act: Act
+  condition: 写入的 condition
+  healthy: 健康
+  unhealthy: 不健康
+  runs: 运行
+  blocked: 被阻塞
+  no-act: 无 Act 步骤
+  needs: 依赖
+  not-counted: 不计入 Ready
+  ready: 推导出的 Ready
+  reset: 重置
+  caption: 点击观察结果即可切换。reason 仅为示例。

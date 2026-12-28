@@ -1,0 +1,19 @@
+file-tree:
+  label: File tree
+  expand-all: Expand all
+  collapse-all: Collapse all
+phase-table-demo:
+  phase: Phase
+  observation: Observe returns
+  act: Act
+  condition: Condition written
+  healthy: Healthy
+  unhealthy: Unhealthy
+  runs: runs
+  blocked: blocked
+  no-act: no Act step
+  needs: needs
+  not-counted: does not count toward Ready
+  ready: Derived Ready
+  reset: Reset
+  caption: Click an observation to flip it. Reasons are examples.

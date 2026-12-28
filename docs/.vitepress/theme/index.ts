@@ -8,6 +8,7 @@ import { registerGlossary } from '../components/glossary/register'
 import Mermaid from '../components/Mermaid.vue'
 import Prerequisite from '../components/prerequisites/Prerequisite.vue'
 import Prerequisites from '../components/prerequisites/Prerequisites.vue'
+import { messages } from '../locales'
 import { installHashScroll } from './hash-scroll'
 
 import '../components/glossary/tones.css'
@@ -15,17 +16,8 @@ import './rc.css'
 
 export default createTheme({
   home: Home,
-  messages: {
-    en: {
-      docs: {
-        theme: {
-          home: {
-            subtitle: 'Persistent, Kubernetes-native development workspaces and agent sandboxes.',
-          },
-        },
-      },
-    },
-  },
+  // Component text lives in `locales/<locale>/<area>.yaml`, see `locales/index.ts`.
+  messages,
   enhanceApp({ app, router }) {
     // Lands links to a heading on another page on that heading (see `hash-scroll.ts`).
     installHashScroll(router)

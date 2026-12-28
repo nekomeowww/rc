@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { Mark, MarkItem } from '../shared/marks'
 
+import BacktickText from '../BacktickText.vue'
 import Card from '../Card.vue'
 import MarkList from '../shared/MarkList.vue'
 
@@ -34,15 +35,22 @@ defineProps<{
   /** Screen reader words of the marks, such as "Supported:". */
   markLabels?: Partial<Record<Mark, string>>
 }>()
-
-/** Splits text on backticks so that odd segments render as `<code>`. */
-function segments(text: string) {
-  return text.split('`').map((part, index) => ({ part, code: index % 2 === 1 }))
-}
 </script>
 
 <template>
-  <div class="rc-platforms not-prose" :style="min ? { '--rc-platform-min': min } : undefined">
+  <!-- `--rc-card-code` sizes the inline code inside the cards' bodies (see `Card.vue`). -->
+  <div
+    :class="[
+      'not-prose',
+      'grid',
+      'grid-cols-[repeat(auto-fill,minmax(min(100%,var(--rc-platform-min,16rem)),1fr))]',
+      'gap-3.5',
+      'mt-6',
+      'mb-8',
+      '[--rc-card-code:0.75rem]',
+    ]"
+    :style="min ? { '--rc-platform-min': min } : undefined"
+  >
     <Card
       v-for="platform in platforms"
       :key="platform.title"
@@ -51,82 +59,60 @@ function segments(text: string) {
       :link="platform.link"
       :badges="platform.badges"
     >
-      <div v-if="platform.tags?.length" class="rc-platforms-tags">
-        <code v-for="tag in platform.tags" :key="tag" class="rc-platforms-tag">{{ tag }}</code>
+      <div v-if="platform.tags?.length" :class="['flex', 'flex-wrap', 'gap-1.5', 'mb-2.5']">
+        <!--
+          A chip on the card's tinted surface: the page colour, no outline.
+          NOTICE: `!` because `theme/rc.css` styles inline code with a selector that outranks a utility.
+        -->
+        <code
+          v-for="tag in platform.tags"
+          :key="tag"
+          :class="[
+            'py-[0.0625rem]!',
+            'px-[0.4375rem]!',
+            'border-0!',
+            'rounded-md!',
+            'bg-background/80!',
+          ]"
+        >{{ tag }}</code>
       </div>
-      <p class="rc-platforms-summary">
-        <component :is="segment.code ? 'code' : 'span'" v-for="(segment, index) in segments(platform.summary)" :key="index">{{ segment.part }}</component>
+      <p>
+        <BacktickText :text="platform.summary" />
       </p>
-      <dl v-if="platform.facts?.length" class="rc-platforms-facts">
-        <div v-for="fact in platform.facts" :key="fact.label" class="rc-platforms-fact">
-          <dt>{{ fact.label }}</dt>
-          <dd>
-            <component :is="segment.code ? 'code' : 'span'" v-for="(segment, index) in segments(fact.value)" :key="index">{{ segment.part }}</component>
+      <dl
+        v-if="platform.facts?.length"
+        :class="[
+          'flex',
+          'flex-col',
+          'gap-2',
+          'mt-3',
+          'mb-0',
+          'mx-0',
+          'pt-3',
+          'border-t',
+          'border-border',
+        ]"
+      >
+        <div v-for="fact in platform.facts" :key="fact.label">
+          <dt :class="['text-[0.75rem]', 'font-semibold', 'text-muted-foreground/85']">
+            {{ fact.label }}
+          </dt>
+          <dd :class="['mx-0', 'mb-0', 'mt-0.5', 'text-[0.8125rem]', 'leading-[1.5]', 'text-foreground/85']">
+            <BacktickText :text="fact.value" />
           </dd>
         </div>
       </dl>
-      <MarkList v-if="platform.items?.length" class="rc-platforms-items" :items="platform.items" :labels="markLabels" />
+      <MarkList
+        v-if="platform.items?.length"
+        :class="[
+          'mt-3',
+          'pt-3',
+          'border-t',
+          'border-[hsl(var(--border)/0.7)]',
+        ]"
+        :items="platform.items"
+        :labels="markLabels"
+      />
     </Card>
   </div>
 </template>
-
-<style scoped>
-.rc-platforms {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--rc-platform-min, 16rem)), 1fr));
-  gap: 0.875rem;
-  margin: 1.5rem 0 2rem;
-}
-
-.rc-platforms-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.375rem;
-  margin-bottom: 0.625rem;
-}
-
-.rc-platforms-tag {
-  padding: 0.0625rem 0.4375rem;
-  border: 0;
-  border-radius: 0.375rem;
-  /* A chip on the card's tinted surface: the page colour, no outline. */
-  background: hsl(var(--background) / 0.8);
-  font-size: 0.75rem;
-}
-
-.rc-platforms-summary {
-  margin: 0;
-}
-
-.rc-platforms-facts {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  margin: 0.75rem 0 0;
-  padding-top: 0.75rem;
-  border-top: 1px solid hsl(var(--border));
-}
-
-.rc-platforms-fact dt {
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: hsl(var(--muted-foreground) / 0.85);
-}
-
-.rc-platforms-fact dd {
-  margin: 0.125rem 0 0;
-  font-size: 0.8125rem;
-  line-height: 1.5;
-  color: hsl(var(--foreground) / 0.85);
-}
-
-.rc-platforms-items {
-  margin-top: 0.75rem;
-  padding-top: 0.75rem;
-  border-top: 1px solid hsl(var(--border) / 0.7);
-}
-
-.rc-platforms code {
-  font-size: 0.75rem;
-}
-</style>

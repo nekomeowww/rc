@@ -20,11 +20,12 @@
  * span with the preview.
  */
 import { TooltipArrow, TooltipContent, TooltipPortal, TooltipProvider, TooltipRoot, TooltipTrigger } from 'reka-ui'
-import { DrawerContent, DrawerHandle, DrawerOverlay, DrawerPortal, DrawerRoot, DrawerTitle } from 'vaul-vue'
+import { DrawerTitle } from 'vaul-vue'
 import { computed, ref, useSlots } from 'vue'
 
+import { useIsDesktop } from '../../composables/use-is-desktop'
+import BottomDrawer from './BottomDrawer.vue'
 import { isExternalLink } from './resolveLink'
-import { MEDIA_DESKTOP, useMediaQuery } from './useMediaQuery'
 
 const props = defineProps<{
   /** Where a click goes. */
@@ -37,7 +38,7 @@ const slots = useSlots()
 const hasPeek = computed(() => !!slots.peek)
 const external = computed(() => !!props.href && isExternalLink(props.href))
 
-const isDesktop = useMediaQuery(MEDIA_DESKTOP)
+const isDesktop = useIsDesktop()
 const drawerOpen = ref(false)
 // The drawer mounts on the first tap, so a page of links does not render a drawer each.
 const drawerMounted = ref(false)
@@ -65,19 +66,51 @@ function onKeydown(event: KeyboardEvent) {
     openDrawer(event)
 }
 
+// The card and the drawer share a surface: the popover colour, and a fixed dark grey on dark
+// pages.
+const cardSurface = ['bg-[hsl(var(--popover,var(--background)))]', 'dark:bg-[hsl(240_6%_12%)]']
+
 const drawerTitle = computed(() => props.label ?? trigger.value?.textContent?.trim() ?? '')
 </script>
 
 <template>
-  <!-- `not-prose` keeps the theme's article link colour and underline off the link. -->
-  <span class="rc-peek not-prose">
+  <!--
+    `not-prose` keeps the theme's article link colour and underline off the link.
+    NOTICE: `inline`, not `inline-flex`. Browsers allow a line break after an atomic inline
+    box, so an inline-flex link could leave a following comma or full stop alone on the next
+    line. Only the icons are inline-flex boxes (see the style block).
+    The outline rests transparent at offset 0 and moves to 2px on hover; see
+    `--rc-outline-transition` in `theme/rc.css`.
+  -->
+  <span
+    :class="[
+      'rc-peek',
+      'not-prose',
+      'inline',
+      'pt-[0.0625em]',
+      'pr-[0.3em]',
+      'pb-[0.0625em]',
+      'pl-[0.25em]',
+      'rounded-[0.375em]',
+      '[--rc-peek-tint:10%]',
+      'dark:[--rc-peek-tint:14%]',
+      'bg-[color-mix(in_srgb,currentColor_var(--rc-peek-tint),transparent)]',
+      'font-medium',
+      'leading-[1.45]',
+      'whitespace-nowrap',
+      '[outline:2px_solid_transparent]',
+      'outline-offset-0',
+      '[transition:background-color_0.15s_ease,var(--rc-outline-transition)]',
+      'motion-reduce:transition-none',
+    ]"
+  >
     <TooltipProvider :delay-duration="250" :skip-delay-duration="300">
       <TooltipRoot :disabled="!isDesktop || !hasPeek">
         <TooltipTrigger as-child>
           <component
             :is="linkHref ? 'a' : 'span'"
             ref="trigger"
-            class="rc-peek-trigger"
+            :class="['rc-peek-trigger', 'inline', 'text-inherit', 'no-underline', '[outline:none]', 'cursor-pointer']"
             :href="linkHref"
             :target="linkHref && external ? '_blank' : undefined"
             :rel="linkHref && external ? 'noreferrer' : undefined"
@@ -91,56 +124,60 @@ const drawerTitle = computed(() => props.label ?? trigger.value?.textContent?.tr
           </component>
         </TooltipTrigger>
         <TooltipPortal>
-          <TooltipContent class="rc-peek-card" side="top" :side-offset="8" :collision-padding="12">
+          <!--
+            The preview card. A floating surface, so it is the one place with a shadow; it uses
+            the popover colours, so it is light on light pages and dark on dark ones. Its max
+            sizes are the space reka measures beside the trigger, so the card never runs past
+            the viewport.
+          -->
+          <TooltipContent
+            :class="[
+              'z-40',
+              'w-max',
+              'max-w-[min(20rem,calc(100vw-2rem),var(--reka-tooltip-content-available-width,100vw))]',
+              'max-h-[min(24rem,var(--reka-tooltip-content-available-height,100vh))]',
+              'overflow-y-auto',
+              'overscroll-contain',
+              '[overflow-wrap:anywhere]',
+              'py-[0.875rem]',
+              'px-4',
+              'rounded-[0.875rem]',
+              ...cardSurface,
+              'text-[hsl(var(--popover-foreground,var(--foreground)))]',
+              'text-[0.8125rem]',
+              'font-normal',
+              'leading-[1.55]',
+              'whitespace-normal',
+              '[box-shadow:0_12px_32px_-12px_hsl(0_0%_0%/0.25),0_0_0_1px_hsl(var(--foreground)/0.06)]',
+              'dark:[box-shadow:0_12px_32px_-12px_hsl(0_0%_0%/0.7),0_0_0_1px_hsl(0_0%_100%/0.08)]',
+              'origin-[var(--reka-tooltip-content-transform-origin)]',
+              'animate-[rc-peek-in_0.14s_cubic-bezier(0.22,1,0.36,1)]',
+              'motion-reduce:animate-none',
+            ]"
+            side="top"
+            :side-offset="8"
+            :collision-padding="12"
+          >
             <slot name="peek" />
-            <TooltipArrow class="rc-peek-arrow" :width="12" :height="6" />
+            <TooltipArrow :class="['fill-[hsl(var(--popover,var(--background)))]', 'dark:fill-[hsl(240_6%_12%)]']" :width="12" :height="6" />
           </TooltipContent>
         </TooltipPortal>
       </TooltipRoot>
     </TooltipProvider>
 
-    <DrawerRoot v-if="drawerMounted && opensDrawer" v-model:open="drawerOpen" handle-only>
-      <DrawerPortal>
-        <DrawerOverlay class="rc-peek-overlay" />
-        <DrawerContent class="rc-peek-drawer" :aria-describedby="undefined">
-          <DrawerHandle class="rc-peek-handle" />
-          <DrawerTitle class="sr-only">{{ drawerTitle }}</DrawerTitle>
-          <slot name="peek" :close="() => (drawerOpen = false)" />
-        </DrawerContent>
-      </DrawerPortal>
-    </DrawerRoot>
+    <BottomDrawer v-if="drawerMounted && opensDrawer" v-model:open="drawerOpen" :surface-class="cardSurface">
+      <DrawerTitle class="sr-only">{{ drawerTitle }}</DrawerTitle>
+      <slot name="peek" :close="() => (drawerOpen = false)" />
+    </BottomDrawer>
   </span>
 </template>
 
 <!--
-  NOTICE: the card and the drawer are teleported to <body>, so these rules are global and
-  prefixed `rc-peek`.
+  Kept as CSS: the hover, open, and focus states of the chip, whose order (focus over open
+  over hover) rests on the specificity of their `:has()` selectors; the icons, which come
+  from the slot; and the card's keyframes.
 -->
 <style>
-.rc-peek {
-  --rc-peek-tint: 10%;
-  /*
-   * NOTICE: inline, not inline-flex. Browsers allow a line break after an atomic inline box,
-   * so an inline-flex link could leave a following comma or full stop alone on the next
-   * line. Only the icons are inline-flex boxes (below).
-   */
-  display: inline;
-  padding: 0.0625em 0.3em 0.0625em 0.25em;
-  border-radius: 0.375em;
-  background: color-mix(in srgb, currentColor var(--rc-peek-tint), transparent);
-  font-weight: 500;
-  line-height: 1.45;
-  white-space: nowrap;
-  /* See `--rc-outline-transition` in `theme/rc.css`: rest transparent at 0, hover at 2px. */
-  outline: 2px solid transparent;
-  outline-offset: 0;
-  transition: background-color 0.15s ease, var(--rc-outline-transition);
-}
-
-.dark .rc-peek {
-  --rc-peek-tint: 14%;
-}
-
 .rc-peek:hover,
 .rc-peek:has(> .rc-peek-trigger[data-state$='open']) {
   --rc-peek-tint: 16%;
@@ -158,14 +195,6 @@ const drawerTitle = computed(() => props.label ?? trigger.value?.textContent?.tr
   outline-offset: 2px;
 }
 
-.rc-peek-trigger {
-  display: inline;
-  color: inherit;
-  text-decoration: none;
-  outline: none;
-  cursor: pointer;
-}
-
 /*
  * Icons are inline-flex boxes centred on the text: `-0.125em` puts the middle of a 1em icon
  * on the middle of lowercase letters.
@@ -178,105 +207,10 @@ const drawerTitle = computed(() => props.label ?? trigger.value?.textContent?.tr
   vertical-align: -0.125em;
 }
 
-/*
- * The preview card. A floating surface, so it is the one place with a shadow; it uses the
- * popover colours, so it is light on light pages and dark on dark ones.
- */
-.rc-peek-card {
-  z-index: 40;
-  width: max-content;
-  /* The space reka measures beside the trigger, so the card never runs past the viewport. */
-  max-width: min(20rem, calc(100vw - 2rem), var(--reka-tooltip-content-available-width, 100vw));
-  max-height: min(24rem, var(--reka-tooltip-content-available-height, 100vh));
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  overflow-wrap: anywhere;
-  padding: 0.875rem 1rem;
-  border-radius: 0.875rem;
-  background: hsl(var(--popover, var(--background)));
-  color: hsl(var(--popover-foreground, var(--foreground)));
-  font-size: 0.8125rem;
-  font-weight: 400;
-  line-height: 1.55;
-  white-space: normal;
-  box-shadow:
-    0 12px 32px -12px hsl(0 0% 0% / 0.25),
-    0 0 0 1px hsl(var(--foreground) / 0.06);
-  transform-origin: var(--reka-tooltip-content-transform-origin);
-  animation: rc-peek-in 0.14s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.dark .rc-peek-card {
-  background: hsl(240 6% 12%);
-  box-shadow:
-    0 12px 32px -12px hsl(0 0% 0% / 0.7),
-    0 0 0 1px hsl(0 0% 100% / 0.08);
-}
-
-.rc-peek-arrow {
-  fill: hsl(var(--popover, var(--background)));
-}
-
-.dark .rc-peek-arrow {
-  fill: hsl(240 6% 12%);
-}
-
 @keyframes rc-peek-in {
   from {
     opacity: 0;
     transform: scale(0.97);
-  }
-}
-
-.rc-peek-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 200;
-  background: hsl(0 0% 0% / 0.4);
-}
-
-.rc-peek-drawer {
-  position: fixed;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  z-index: 201;
-  display: flex;
-  flex-direction: column;
-  max-height: 85dvh;
-  padding: 0.75rem 1.25rem max(1.25rem, env(safe-area-inset-bottom));
-  border-radius: 1.5rem 1.5rem 0 0;
-  background: hsl(var(--popover, var(--background)));
-  color: hsl(var(--foreground));
-  box-shadow: 0 -12px 36px -12px hsl(0 0% 0% / 0.35);
-  font-size: 0.875rem;
-  line-height: 1.6;
-  outline: none;
-}
-
-.dark .rc-peek-drawer {
-  background: hsl(240 6% 12%);
-}
-
-.rc-peek-drawer .rc-peek-handle {
-  flex: none;
-  margin-bottom: 1rem;
-  background: hsl(var(--muted-foreground) / 0.35);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .rc-peek {
-    transition: none;
-  }
-
-  .rc-peek-card {
-    animation: none;
-  }
-
-  .rc-peek-drawer,
-  .rc-peek-overlay {
-    animation: none !important;
-    transition: none !important;
   }
 }
 </style>

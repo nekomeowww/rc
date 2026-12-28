@@ -4,16 +4,18 @@
 </script>
 
 <template>
-  <ol class="rc-steps not-prose">
+  <!-- NOTICE: `!` on the margins because the article's list rule in `theme/rc.css` outranks a utility. -->
+  <ol
+    :class="[
+      'not-prose',
+      '[counter-reset:rc-step]',
+      'mt-[1.75rem]!',
+      'mb-8!',
+      'mx-0',
+      'p-0',
+      'list-none',
+    ]"
+  >
     <slot />
   </ol>
 </template>
-
-<style>
-.rc-steps {
-  counter-reset: rc-step;
-  margin: 1.75rem 0 2rem;
-  padding: 0;
-  list-style: none;
-}
-</style>

@@ -3,7 +3,8 @@ import type { MermaidDetailsSet, MermaidNodeDetails } from '../shared/mermaidDet
 
 import { h } from 'vue'
 
-import { findTerm, glossaryLabels } from '.'
+import { messages } from '../../locales'
+import { findTerm } from '.'
 import { pageLocale } from './links'
 import TermDetails from './TermDetails.vue'
 import TermName from './TermName.vue'
@@ -93,7 +94,10 @@ export function glossaryNodeDetails(nodes: MermaidNodeLabel[], relativePath: str
       body: () => h(TermDetails, { term, relativePath }),
     }
   }
-  return { nodes: details, labels: { close: glossaryLabels[locale].close }, width: '20rem' }
+  // NOTICE: this runs outside component setup, so it reads the locale messages directly
+  // instead of through `useI18n`.
+  const { close } = messages[locale].rc.shared as { close: string }
+  return { nodes: details, labels: { close }, width: '20rem' }
 }
 
 /**

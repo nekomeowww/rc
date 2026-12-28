@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import type { RuntimeLogoName } from '../logos/RuntimeLogo.vue'
-import type { CombinationId, Runtime } from './plan'
+import type { CombinationId } from './plan'
 
 import { segments } from '../shared/marks'
 import SummaryCard from '../shared/SummaryCard.vue'
 import SummaryCardGrid from '../shared/SummaryCardGrid.vue'
-import { combinationSpecs } from './plan'
+import { combinationSpecs, runtimeChips } from './plan'
 
 /** One labelled setting of a combination. Several values render as separate chips. */
 export interface CombinationSetting {
@@ -31,15 +30,13 @@ defineProps<{
   combinations: Combination[]
 }>()
 
-const runtimes: Record<Runtime, { logo: RuntimeLogoName, label: string }> = {
-  runc: { logo: 'runc', label: 'runc' },
-  gvisor: { logo: 'gvisor', label: 'gVisor' },
-  kata: { logo: 'kata-containers', label: 'Kata CLH' },
-}
-
 function values(value: string | string[]) {
   return Array.isArray(value) ? value : [value]
 }
+
+// NOTICE: `!` because `.docs-article :not(pre) > code` in `theme/rc.css` outranks one class.
+// The chip is the surface; the inline-code frame of the theme would double it.
+const chipCode = ['p-0!', 'border-0!', 'bg-transparent!', 'text-[0.75rem]!']
 </script>
 
 <!--
@@ -55,15 +52,30 @@ function values(value: string | string[]) {
       :icon="combination.icon"
       :title="combination.goal"
       :subtitle="`${presetLabel} \`${combinationSpecs[combination.id].preset}\``"
-      :chips="combinationSpecs[combination.id].runtimes.map(runtime => runtimes[runtime])"
+      :chips="combinationSpecs[combination.id].runtimes.map(runtime => runtimeChips[runtime])"
       :chips-label="runtimeLabel"
     >
-      <dl class="rc-combo-settings">
+      <dl :class="['flex', 'flex-col', 'gap-[0.625rem]', 'm-0']">
         <div v-for="setting in combination.settings" :key="setting.label">
-          <dt>{{ setting.label }}</dt>
-          <dd>
-            <span v-for="value in values(setting.value)" :key="value" class="rc-combo-chip">
-              <component :is="segment.code ? 'code' : 'span'" v-for="(segment, index) in segments(value)" :key="index">{{ segment.part }}</component>
+          <dt :class="['mb-[0.3125rem]', 'text-[0.75rem]', 'font-semibold', 'text-[hsl(var(--muted-foreground)/0.85)]']">
+            {{ setting.label }}
+          </dt>
+          <dd :class="['flex', 'flex-wrap', 'gap-[0.375rem]', 'm-0']">
+            <span
+              v-for="value in values(setting.value)"
+              :key="value"
+              :class="[
+                'inline-block',
+                'px-2',
+                'py-0.5',
+                'rounded-[0.375rem]',
+                'bg-[hsl(var(--background)/0.8)]',
+                'text-[0.8125rem]',
+                'leading-[1.5]',
+                'text-[hsl(var(--foreground)/0.85)]',
+              ]"
+            >
+              <component :is="segment.code ? 'code' : 'span'" v-for="(segment, index) in segments(value)" :key="index" :class="segment.code ? chipCode : undefined">{{ segment.part }}</component>
             </span>
           </dd>
         </div>
@@ -71,44 +83,3 @@ function values(value: string | string[]) {
     </SummaryCard>
   </SummaryCardGrid>
 </template>
-
-<style scoped>
-.rc-combo-settings {
-  display: flex;
-  flex-direction: column;
-  gap: 0.625rem;
-  margin: 0;
-}
-
-.rc-combo-settings dt {
-  margin-bottom: 0.3125rem;
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: hsl(var(--muted-foreground) / 0.85);
-}
-
-.rc-combo-settings dd {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.375rem;
-  margin: 0;
-}
-
-.rc-combo-chip {
-  display: inline-block;
-  padding: 0.125rem 0.5rem;
-  border-radius: 0.375rem;
-  background: hsl(var(--background) / 0.8);
-  font-size: 0.8125rem;
-  line-height: 1.5;
-  color: hsl(var(--foreground) / 0.85);
-}
-
-/* The chip is the surface; the inline-code frame of the theme would double it. */
-.rc-combo-chip code {
-  padding: 0;
-  border: 0;
-  background: none;
-  font-size: 0.75rem;
-}
-</style>

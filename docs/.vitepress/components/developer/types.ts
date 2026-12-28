@@ -21,7 +21,7 @@ export interface LoopStep {
   desc?: string
 }
 
-/** Locale strings of `<PhaseTableDemo>`. Every field has an English default. */
+/** Locale strings of `<PhaseTableDemo>`. Every field defaults to `locales/<locale>/developer.yaml`. */
 export interface PhaseDemoLabels {
   phase: string
   observation: string

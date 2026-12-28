@@ -36,8 +36,10 @@
  */
 import type { FunctionalComponent, VNodeChild } from 'vue'
 
+import { useMediaQuery } from '@vueuse/core'
 import { useData } from 'vitepress'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 
 import type { MermaidDetailsSet } from './shared/mermaidDetails'
 
@@ -59,6 +61,7 @@ const glossaryDetails = shallowRef<MermaidDetailsSet>()
 const detailSet = computed(() => mergeMermaidDetails(explicitDetails, glossaryDetails.value))
 
 const { isDark, page } = useData()
+const { t } = useI18n()
 
 const source = computed(() => decodeURIComponent(props.code))
 const svg = ref('')
@@ -142,8 +145,7 @@ const palettes = {
   },
 }
 
-const reducedMotion = () => typeof window !== 'undefined'
-  && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
 
 let renders = 0
 // The entrance plays once per diagram; a re-render after a theme toggle shows it at rest.
@@ -369,7 +371,7 @@ async function decorate() {
   roundCorners(root)
   attachDetails(root)
 
-  if (reducedMotion()) {
+  if (reducedMotion.value) {
     root.pauseAnimations?.()
     return
   }
@@ -443,26 +445,60 @@ onBeforeUnmount(stopMotion)
 </script>
 
 <template>
-  <figure ref="figure" class="rc-mermaid not-prose" :class="{ 'has-details': detailSet }">
-    <div v-if="svg" ref="canvas" class="rc-mermaid-canvas" role="presentation" v-html="svg" />
-    <div v-else-if="error" class="rc-mermaid-error">
-      <p>
+  <figure
+    ref="figure"
+    :class="[
+      'rc-mermaid',
+      'not-prose',
+      'my-6',
+      'p-5',
+      'rounded-[0.875rem]',
+      // No frame: a faint violet wash and a dot grid set the canvas apart from the page.
+      '[background:radial-gradient(circle_at_1px_1px,hsl(var(--rc-accent)/0.1)_1px,transparent_0)_0_0/16px_16px,radial-gradient(120%_80%_at_0%_0%,hsl(var(--rc-accent)/0.035),transparent_60%),hsl(var(--rc-accent)/0.015)]',
+      'overflow-x-auto',
+      detailSet ? 'relative' : '',
+    ]"
+  >
+    <div
+      v-if="svg"
+      ref="canvas"
+      :class="['[&_svg]:block', '[&_svg]:mx-auto', '[&_svg]:h-auto']"
+      role="presentation"
+      v-html="svg"
+    />
+    <div v-else-if="error">
+      <p :class="['flex items-center gap-2', 'mt-0 mx-0 mb-3', 'text-[0.875rem]', '!text-muted-foreground']">
         <span class="i-lucide-triangle-alert" aria-hidden="true" />
-        Could not render this diagram: {{ error }}
+        {{ t('rc.diagrams.mermaid.error', { error }) }}
       </p>
-      <pre><code>{{ source }}</code></pre>
+      <pre :class="['m-0', 'text-[0.8125rem]', 'whitespace-pre']"><code>{{ source }}</code></pre>
     </div>
-    <div v-else class="rc-mermaid-loading" aria-busy="true">
+    <div
+      v-else
+      :class="['flex items-center justify-center', 'min-h-32', 'text-[1.5rem]', 'text-[hsl(var(--rc-accent-text)/0.5)]']"
+      aria-busy="true"
+    >
       <span class="i-lucide-workflow" aria-hidden="true" />
-      <span class="sr-only">Loading diagram</span>
+      <span class="sr-only">{{ t('rc.diagrams.mermaid.loading') }}</span>
     </div>
 
     <template v-if="detailSet">
       <div
         :id="tipId"
-        class="rc-mermaid-tip"
+        :class="[
+          'absolute z-5',
+          'max-w-64',
+          'py-1.5 px-2.5',
+          'rounded-lg',
+          'bg-foreground text-background',
+          'text-[0.75rem] leading-[1.45] text-center',
+          'pointer-events-none',
+          '[transform:translate(-50%,calc(-100%_-_6px))]',
+          '[transition:opacity_0.12s_ease]',
+          'motion-reduce:transition-none',
+          tip ? 'opacity-100' : 'opacity-0 invisible',
+        ]"
         role="tooltip"
-        :class="{ 'is-visible': tip }"
         :style="tip ? { left: `${tip.x}px`, top: `${tip.y}px` } : undefined"
       >
         {{ tip?.text }}
@@ -484,85 +520,11 @@ onBeforeUnmount(stopMotion)
   </figure>
 </template>
 
-<style scoped>
-.rc-mermaid {
-  margin: 1.5rem 0;
-  padding: 1.25rem;
-  border-radius: 0.875rem;
-  /* No frame: a faint violet wash and a dot grid set the canvas apart from the page. */
-  background:
-    radial-gradient(circle at 1px 1px, hsl(var(--rc-accent) / 0.1) 1px, transparent 0) 0 0 / 16px 16px,
-    radial-gradient(120% 80% at 0% 0%, hsl(var(--rc-accent) / 0.035), transparent 60%),
-    hsl(var(--rc-accent) / 0.015);
-  overflow-x: auto;
-}
-
-.rc-mermaid.has-details {
-  position: relative;
-}
-
-.rc-mermaid-tip {
-  position: absolute;
-  z-index: 5;
-  max-width: 16rem;
-  padding: 0.375rem 0.625rem;
-  border-radius: 0.5rem;
-  background: hsl(var(--foreground));
-  color: hsl(var(--background));
-  font-size: 0.75rem;
-  line-height: 1.45;
-  text-align: center;
-  pointer-events: none;
-  opacity: 0;
-  transform: translate(-50%, calc(-100% - 6px));
-  transition: opacity 0.12s ease;
-}
-
-.rc-mermaid-tip:not(.is-visible) {
-  visibility: hidden;
-}
-
-.rc-mermaid-tip.is-visible {
-  opacity: 1;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .rc-mermaid-tip {
-    transition: none;
-  }
-}
-
-.rc-mermaid-canvas :deep(svg) {
-  display: block;
-  margin: 0 auto;
-  height: auto;
-}
-
-.rc-mermaid-loading {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 8rem;
-  font-size: 1.5rem;
-  color: hsl(var(--rc-accent-text) / 0.5);
-}
-
-.rc-mermaid-error p {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  margin: 0 0 0.75rem;
-  font-size: 0.875rem;
-  color: hsl(var(--muted-foreground));
-}
-
-.rc-mermaid-error pre {
-  margin: 0;
-  font-size: 0.8125rem;
-  white-space: pre;
-}
-</style>
-
+<!--
+  NOTICE: unscoped, because these rules style the SVG that mermaid renders into `v-html` (no
+  scope attribute reaches it), dark mode is a class on `<html>`, and they need keyframes and
+  attribute selectors on mermaid's own markup.
+-->
 <style>
 /*
  * No outlines. Mermaid strokes a shape body with a theme border colour (`stroke="var(--_nb)"`

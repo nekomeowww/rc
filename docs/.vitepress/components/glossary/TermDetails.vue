@@ -2,14 +2,14 @@
 import type { GlossaryTerm } from '.'
 
 import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
 
-import { glossaryLabels } from '.'
 import { pageLocale, resolveTermLinks } from './links'
 
 /*
  * The body of a glossary term's popover or drawer: its summary and its concept, guide, and
- * reference links. The chip drawer (`Term.vue`) and the diagram popovers
- * (`mermaidGlossary.ts`) show the same body.
+ * reference links. The chip drawer (`Term.vue`) and the diagram popovers (`mermaid.ts`)
+ * show the same body.
  */
 const props = withDefaults(defineProps<{
   term: GlossaryTerm
@@ -26,8 +26,13 @@ const emit = defineEmits<{
   navigate: []
 }>()
 
+const { t } = useI18n()
+
+// NOTICE: the link items take `m-0!` because `.docs-article :where(li + li)` in
+// `theme/rc.css` loads after the utilities and wins at the same specificity, which matters in
+// a diagram popover, rendered in place inside the article.
+
 const locale = computed(() => pageLocale(props.relativePath))
-const labels = computed(() => glossaryLabels[locale.value])
 const resolved = computed(() => props.links ? resolveTermLinks(props.term, props.relativePath) : [])
 
 const linkIcons = {
@@ -38,91 +43,49 @@ const linkIcons = {
 </script>
 
 <template>
-  <div class="rc-term-details">
-    <p class="rc-term-details-kind">
-      {{ labels.kinds[term.kind] }}<template v-if="term.proposed">
-        · {{ labels.proposed }}
+  <div>
+    <p :class="['m-0', 'text-[0.75rem]', 'font-semibold', 'text-[hsl(var(--muted-foreground))]']">
+      {{ t(`rc.glossary.term-details.kinds.${term.kind}`) }}<template v-if="term.proposed">
+        · {{ t('rc.glossary.term-details.proposed') }}
       </template>
     </p>
-    <p class="rc-term-details-summary">
+    <p :class="['mt-1', 'mb-0', 'mx-0']">
       {{ term.summary[locale] }}
     </p>
-    <ul v-if="resolved.length" class="rc-term-details-links">
-      <li v-for="link in resolved" :key="link.kind">
+    <ul v-if="resolved.length" :class="['flex', 'flex-wrap', 'gap-1.5', 'mt-3', 'mb-0', 'mx-0', 'p-0', 'list-none']">
+      <li v-for="link in resolved" :key="link.kind" class="m-0!">
         <a
           :href="link.href"
           :target="link.external ? '_blank' : undefined"
           :rel="link.external ? 'noreferrer' : undefined"
+          :class="[
+            'inline-flex',
+            'items-center',
+            'gap-1.5',
+            'py-1',
+            'px-2.5',
+            'rounded-full',
+            'bg-[hsl(var(--muted))]',
+            'text-[hsl(var(--foreground))]',
+            'text-[0.8125rem]',
+            'font-medium',
+            'no-underline',
+            'transition-[background-color,color]',
+            'duration-150',
+            'ease-[ease]',
+            'hover:bg-[hsl(var(--rc-accent)/0.14)]',
+            'hover:text-[hsl(var(--rc-accent-text))]',
+            'focus-visible:[outline:2px_solid_hsl(var(--rc-accent))]',
+            'focus-visible:outline-offset-2',
+            'motion-reduce:transition-none',
+          ]"
           @click="emit('navigate')"
         >
           <span :class="linkIcons[link.kind]" aria-hidden="true" />
-          <span>{{ labels[link.kind] }}</span>
-          <span v-if="link.external" class="i-lucide-arrow-up-right rc-term-details-ext" aria-hidden="true" />
+          <span>{{ t(`rc.glossary.term-details.links.${link.kind}`) }}</span>
+          <span v-if="link.external" :class="['i-lucide-arrow-up-right', 'opacity-60']" aria-hidden="true" />
         </a>
       </li>
     </ul>
   </div>
 </template>
-
-<style>
-.rc-term-details p {
-  margin: 0;
-}
-
-.rc-term-details-kind {
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: hsl(var(--muted-foreground));
-}
-
-.rc-term-details-summary {
-  margin-top: 0.25rem !important;
-}
-
-.rc-term-details-links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.375rem;
-  margin: 0.75rem 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.rc-term-details-links li {
-  margin: 0;
-}
-
-.rc-term-details-links a {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  padding: 0.25rem 0.625rem;
-  border-radius: 999px;
-  background: hsl(var(--muted));
-  color: hsl(var(--foreground));
-  font-size: 0.8125rem;
-  font-weight: 500;
-  text-decoration: none;
-  transition: background-color 0.15s ease, color 0.15s ease;
-}
-
-.rc-term-details-links a:hover {
-  background: hsl(var(--rc-accent) / 0.14);
-  color: hsl(var(--rc-accent-text));
-}
-
-.rc-term-details-links a:focus-visible {
-  outline: 2px solid hsl(var(--rc-accent));
-  outline-offset: 2px;
-}
-
-.rc-term-details-ext {
-  opacity: 0.6;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .rc-term-details-links a {
-    transition: none;
-  }
-}
-</style>

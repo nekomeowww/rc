@@ -16,6 +16,13 @@ export interface SummaryChip {
  * A soft card with a head (an optional level meter or icon, and the title), a muted
  * subtitle, a row of chips, and a body under a divider, usually `MarkList`s. Put cards in a
  * `SummaryCardGrid`, which lines the four parts up across a row of cards.
+ *
+ * A soft surface like `Card.vue`, no border and no hover change. In a `SummaryCardGrid` the
+ * card takes four rows of the grid as a subgrid; anywhere else it is a plain column. Each
+ * `tint` step deepens the accent tint by `--rc-summary-step`, which is larger on dark pages.
+ *
+ * NOTICE: the card's `m-0` takes `!` because `.docs-article :where(li + li)` in
+ * `theme/rc.css` loads after the utilities and wins at the same specificity.
  */
 defineProps<{
   title: string
@@ -35,157 +42,79 @@ defineProps<{
 </script>
 
 <template>
-  <li class="rc-summary" :style="{ '--rc-summary-tint': tint ?? 0 }">
-    <div class="rc-summary-head">
-      <div v-if="level && levels" class="rc-summary-meter" aria-hidden="true">
-        <span v-for="step in levels" :key="step" class="rc-summary-meter-step" :class="{ 'is-on': step <= level }" />
+  <li
+    :class="[
+      'grid',
+      'grid-rows-[subgrid]',
+      '[grid-row:span_4]',
+      'gap-y-2',
+      'm-0!',
+      'pt-4',
+      'px-[1.125rem]',
+      'pb-[1.125rem]',
+      'rounded-2xl',
+      '[--rc-summary-step:0.03]',
+      'dark:[--rc-summary-step:0.05]',
+      '[--rc-summary-surface:0.85]',
+      'dark:[--rc-summary-surface:0.55]',
+      '[background:linear-gradient(hsl(var(--rc-accent)/calc(var(--rc-summary-step)*var(--rc-summary-tint))),hsl(var(--rc-accent)/calc(var(--rc-summary-step)*var(--rc-summary-tint)))),hsl(var(--secondary)/var(--rc-summary-surface))]',
+    ]"
+    :style="{ '--rc-summary-tint': tint ?? 0 }"
+  >
+    <div :class="['flex', 'flex-col', 'gap-2']">
+      <div v-if="level && levels" :class="['flex', 'gap-1']" aria-hidden="true">
+        <span
+          v-for="step in levels"
+          :key="step"
+          :class="[
+            'w-6',
+            'h-1',
+            'rounded-full',
+            step <= level ? 'bg-[hsl(var(--rc-accent))]' : 'bg-[hsl(var(--muted-foreground)/0.2)]',
+          ]"
+        />
       </div>
-      <div class="rc-summary-title">
-        <span v-if="icon" class="rc-summary-icon" aria-hidden="true"><span :class="icon" /></span>
+      <div :class="['flex', 'items-start', 'gap-2.5', 'text-[0.9375rem]', 'font-semibold', 'leading-[1.375rem]', 'text-[hsl(var(--foreground))]']">
+        <span
+          v-if="icon"
+          :class="['inline-flex', 'flex-none', 'items-center', 'justify-center', 'w-[1.375rem]', 'h-[1.375rem]', 'text-[1.1875rem]', 'text-[hsl(var(--rc-accent-text))]']"
+          aria-hidden="true"
+        ><span :class="icon" /></span>
         <span>{{ title }}</span>
       </div>
     </div>
-    <div class="rc-summary-subtitle">
+    <div :class="['text-[0.8125rem]', 'leading-[1.45]', 'text-[hsl(var(--muted-foreground))]']">
+      <!-- NOTICE: `!` because `.docs-article :not(pre) > code` in `theme/rc.css` outranks one class. -->
       <template v-if="subtitle">
-        <component :is="segment.code ? 'code' : 'span'" v-for="(segment, i) in segments(subtitle)" :key="i">{{ segment.part }}</component>
+        <component :is="segment.code ? 'code' : 'span'" v-for="(segment, i) in segments(subtitle)" :key="i" :class="segment.code ? 'text-[0.75rem]!' : undefined">{{ segment.part }}</component>
       </template>
     </div>
-    <div class="rc-summary-chips">
-      <span v-if="chipsLabel && chips?.length" class="rc-summary-sr">{{ chipsLabel }}</span>
-      <span v-for="chip in chips" :key="chip.label" class="rc-summary-chip">
+    <div :class="['flex', 'flex-wrap', 'content-start', 'gap-1.5']">
+      <span v-if="chipsLabel && chips?.length" class="sr-only">{{ chipsLabel }}</span>
+      <span
+        v-for="chip in chips"
+        :key="chip.label"
+        :class="[
+          'inline-flex',
+          'items-center',
+          'gap-1.5',
+          'py-[0.1875rem]',
+          'pr-2.5',
+          'pl-1.5',
+          'rounded-full',
+          'bg-[hsl(var(--background)/0.8)]',
+          'text-[0.8125rem]',
+          'font-semibold',
+          'text-[hsl(var(--foreground))]',
+        ]"
+      >
         <RuntimeLogo v-if="chip.logo" :name="chip.logo" :size="18" aria-hidden="true" />
-        <span v-else-if="chip.icon" :class="chip.icon" class="rc-summary-chip-icon" aria-hidden="true" />
+        <span v-else-if="chip.icon" :class="[chip.icon, 'text-[1rem]', 'text-[hsl(var(--rc-accent-text))]']" aria-hidden="true" />
         {{ chip.label }}
       </span>
     </div>
-    <div class="rc-summary-body">
+    <div :class="['flex', 'flex-col', 'gap-3', 'mt-1', 'pt-3', '[border-top:1px_solid_hsl(var(--border)/0.7)]']">
       <slot />
     </div>
   </li>
 </template>
-
-<style scoped>
-/*
- * A soft surface like `Card.vue`, no border and no hover change. In a `SummaryCardGrid` the
- * card takes four rows of the grid as a subgrid; anywhere else it is a plain column.
- */
-.rc-summary {
-  display: grid;
-  grid-template-rows: subgrid;
-  grid-row: span 4;
-  row-gap: 0.5rem;
-  margin: 0;
-  padding: 1rem 1.125rem 1.125rem;
-  border-radius: 1rem;
-  background:
-    linear-gradient(hsl(var(--rc-accent) / calc(0.03 * var(--rc-summary-tint))), hsl(var(--rc-accent) / calc(0.03 * var(--rc-summary-tint)))),
-    hsl(var(--secondary) / 0.85);
-}
-
-.rc-summary-head {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-}
-
-.rc-summary-meter {
-  display: flex;
-  gap: 0.25rem;
-}
-
-.rc-summary-meter-step {
-  width: 1.5rem;
-  height: 0.25rem;
-  border-radius: 999px;
-  background: hsl(var(--muted-foreground) / 0.2);
-}
-
-.rc-summary-meter-step.is-on {
-  background: hsl(var(--rc-accent));
-}
-
-.rc-summary-title {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.625rem;
-  font-size: 0.9375rem;
-  font-weight: 600;
-  line-height: 1.375rem;
-  color: hsl(var(--foreground));
-}
-
-.rc-summary-icon {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 1.375rem;
-  height: 1.375rem;
-  font-size: 1.1875rem;
-  color: hsl(var(--rc-accent-text));
-}
-
-.rc-summary-subtitle {
-  font-size: 0.8125rem;
-  line-height: 1.45;
-  color: hsl(var(--muted-foreground));
-}
-
-.rc-summary-chips {
-  display: flex;
-  flex-wrap: wrap;
-  align-content: flex-start;
-  gap: 0.375rem;
-}
-
-.rc-summary-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  padding: 0.1875rem 0.625rem 0.1875rem 0.375rem;
-  border-radius: 999px;
-  background: hsl(var(--background) / 0.8);
-  font-size: 0.8125rem;
-  font-weight: 600;
-  color: hsl(var(--foreground));
-}
-
-.rc-summary-chip-icon {
-  font-size: 1rem;
-  color: hsl(var(--rc-accent-text));
-}
-
-.rc-summary-body {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-  margin-top: 0.25rem;
-  padding-top: 0.75rem;
-  border-top: 1px solid hsl(var(--border) / 0.7);
-}
-
-.rc-summary-sr {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
-}
-
-.rc-summary code {
-  font-size: 0.75rem;
-}
-</style>
-
-<style>
-/* Unscoped: dark mode is a class on `<html>`. */
-.dark .rc-summary {
-  background:
-    linear-gradient(hsl(var(--rc-accent) / calc(0.05 * var(--rc-summary-tint))), hsl(var(--rc-accent) / calc(0.05 * var(--rc-summary-tint)))),
-    hsl(var(--secondary) / 0.55);
-}
-</style>

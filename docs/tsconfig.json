@@ -21,6 +21,7 @@
     ".vitepress/**/*.ts",
     ".vitepress/**/*.vue",
     "uno.config.ts",
+    "vitest.config.ts",
     "node_modules/@proj-airi/vitepress-theme/src/shims.d.ts"
   ],
   "vueCompilerOptions": {

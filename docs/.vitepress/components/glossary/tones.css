@@ -1,12 +1,13 @@
 /*
- * The tones of `./tones.ts` as CSS variables, for components that paint more than text with
- * a term's colour: the Concepts map chips and the component cards (`.rc-tone-<tone>`).
+ * The glossary tones (`TermTone`) as CSS variables. `toneVarsClass()` in `./tones.ts` adds
+ * `.rc-tone-<tone>` to terms in prose, the Concepts map chips, and the component cards, which
+ * read these variables, so a term has one colour everywhere.
  *
  *   --rc-tone       the Tailwind 500 shade, for tints, outlines, and icons on a tint
- *   --rc-tone-text  the text shade of `./tones.ts`: 700 on light pages, 300 on dark pages
+ *   --rc-tone-text  the text shade: 700 on light pages, 300 on dark pages
  *
- * NOTICE: keep these hues equal to the classes in `./tones.ts`, so a term in prose, a chip,
- * and a card of the same term have one colour. Hex values are the Tailwind v3 palette.
+ * NOTICE: keep these hues equal to the Mermaid node classes in `../Mermaid.vue`, so a term
+ * and its diagram node match. Hex values are the Tailwind v3 palette.
  * Source: https://github.com/tailwindlabs/tailwindcss/blob/v3.4.17/src/public/colors.js
  */
 .rc-tone-repo { --rc-tone: #f59e0b; --rc-tone-text: #b45309; }

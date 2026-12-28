@@ -137,3 +137,12 @@ export const capabilityCells: Record<CapabilityRowId, Record<RuntimePage, Capabi
     { mark: 'none' },
   ),
 }
+
+/**
+ * The support mark of a runtime's cell in a row, or `undefined` for a row that holds a value
+ * instead of a verdict (`none`).
+ */
+export function capabilityMark(row: CapabilityRowId, runtime: RuntimePage): Mark | undefined {
+  const { mark } = capabilityCells[row][runtime]
+  return mark === 'none' ? undefined : mark
+}

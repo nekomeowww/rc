@@ -1,13 +1,12 @@
-import type { GlossaryTerm } from '../types'
+import { defineTerms } from '../define'
 
 /** Third-party technologies: what each is and what rc uses it for. See `../index.ts` for what the fields mean and where summaries come from. */
-export const techTerms: GlossaryTerm[] = [
+export const techTerms = defineTerms({ kind: 'tech' }, [
   {
     id: 'docker',
     component: 'TechDocker',
-    kind: 'tech',
-    name: { 'en': 'Docker', 'zh-Hans': 'Docker' },
-    aliases: { 'en': ['dockerd', 'Docker-in-Docker', 'DinD'], 'zh-Hans': [] },
+    name: 'Docker',
+    aliases: { en: ['dockerd', 'Docker-in-Docker', 'DinD'] },
     icon: 'i-devicon-docker',
     summary: {
       'en': 'Container engine. rc can run dockerd in a sidecar next to a Workspace.',
@@ -21,9 +20,8 @@ export const techTerms: GlossaryTerm[] = [
   {
     id: 'git',
     component: 'TechGit',
-    kind: 'tech',
     iconOnly: true,
-    name: { 'en': 'Git', 'zh-Hans': 'Git' },
+    name: 'Git',
     icon: 'i-devicon-git',
     summary: {
       'en': 'Distributed version control. A Repository mirrors a Git remote, and each Worktree has its own Git repository.',
@@ -37,10 +35,9 @@ export const techTerms: GlossaryTerm[] = [
   {
     id: 'go',
     component: 'TechGo',
-    kind: 'tech',
     iconOnly: true,
-    name: { 'en': 'Go', 'zh-Hans': 'Go' },
-    aliases: { 'en': ['Golang'], 'zh-Hans': [] },
+    name: 'Go',
+    aliases: { en: ['Golang'] },
     icon: 'i-devicon-go',
     summary: {
       'en': 'Programming language. An environment can install a Go toolchain.',
@@ -54,9 +51,8 @@ export const techTerms: GlossaryTerm[] = [
   {
     id: 'nodejs',
     component: 'TechNodejs',
-    kind: 'tech',
     iconOnly: true,
-    name: { 'en': 'Node.js', 'zh-Hans': 'Node.js' },
+    name: 'Node.js',
     icon: 'i-devicon-nodejs',
     summary: {
       'en': 'JavaScript runtime. An environment can install a Node.js toolchain.',
@@ -70,9 +66,8 @@ export const techTerms: GlossaryTerm[] = [
   {
     id: 'python',
     component: 'TechPython',
-    kind: 'tech',
     iconOnly: true,
-    name: { 'en': 'Python', 'zh-Hans': 'Python' },
+    name: 'Python',
     icon: 'i-devicon-python',
     summary: {
       'en': 'Programming language. An environment can install a Python toolchain.',
@@ -86,9 +81,8 @@ export const techTerms: GlossaryTerm[] = [
   {
     id: 'pytorch',
     component: 'TechPyTorch',
-    kind: 'tech',
     iconOnly: true,
-    name: { 'en': 'PyTorch', 'zh-Hans': 'PyTorch' },
+    name: 'PyTorch',
     icon: 'i-devicon-pytorch',
     summary: {
       'en': 'Machine learning framework. The PyTorch example builds an environment for GPU Workspaces.',
@@ -102,9 +96,8 @@ export const techTerms: GlossaryTerm[] = [
   {
     id: 'gvisor',
     component: 'TechGvisor',
-    kind: 'tech',
-    name: { 'en': 'gVisor', 'zh-Hans': 'gVisor' },
-    aliases: { 'en': ['runsc'], 'zh-Hans': [] },
+    name: 'gVisor',
+    aliases: { en: ['runsc'] },
     icon: 'i-mingcute-shield-shape-line',
     logo: 'gvisor',
     summary: {
@@ -119,9 +112,8 @@ export const techTerms: GlossaryTerm[] = [
   {
     id: 'kata',
     component: 'TechKata',
-    kind: 'tech',
-    name: { 'en': 'Kata Containers', 'zh-Hans': 'Kata Containers' },
-    aliases: { 'en': ['Kata'], 'zh-Hans': [] },
+    name: 'Kata Containers',
+    aliases: { en: ['Kata'] },
     icon: 'i-mingcute-box-line',
     logo: 'kata-containers',
     summary: {
@@ -136,8 +128,7 @@ export const techTerms: GlossaryTerm[] = [
   {
     id: 'runc',
     component: 'TechRunc',
-    kind: 'tech',
-    name: { 'en': 'runc', 'zh-Hans': 'runc' },
+    name: 'runc',
     icon: 'i-mingcute-box-2-line',
     logo: 'runc',
     summary: {
@@ -152,8 +143,7 @@ export const techTerms: GlossaryTerm[] = [
   {
     id: 'sysbox',
     component: 'TechSysbox',
-    kind: 'tech',
-    name: { 'en': 'Sysbox', 'zh-Hans': 'Sysbox' },
+    name: 'Sysbox',
     icon: 'i-mingcute-box-3-line',
     logo: 'sysbox',
     summary: {
@@ -168,8 +158,7 @@ export const techTerms: GlossaryTerm[] = [
   {
     id: 'containerd',
     component: 'TechContainerd',
-    kind: 'tech',
-    name: { 'en': 'containerd', 'zh-Hans': 'containerd' },
+    name: 'containerd',
     icon: 'i-devicon-containerd',
     summary: {
       'en': 'The container runtime daemon that Kubernetes nodes commonly use to run containers.',
@@ -183,9 +172,8 @@ export const techTerms: GlossaryTerm[] = [
   {
     id: 'helm',
     component: 'TechHelm',
-    kind: 'tech',
-    name: { 'en': 'Helm', 'zh-Hans': 'Helm' },
-    aliases: { 'en': ['Helm chart'], 'zh-Hans': [] },
+    name: 'Helm',
+    aliases: { en: ['Helm chart'] },
     icon: 'i-devicon-helm',
     summary: {
       'en': 'The Kubernetes package manager. rc is installed with a Helm chart.',
@@ -199,9 +187,8 @@ export const techTerms: GlossaryTerm[] = [
   {
     id: 'kvm',
     component: 'TechKVM',
-    kind: 'tech',
-    name: { 'en': 'KVM', 'zh-Hans': 'KVM' },
-    aliases: { 'en': ['/dev/kvm'], 'zh-Hans': [] },
+    name: 'KVM',
+    aliases: { en: ['/dev/kvm'] },
     icon: 'i-devicon-linux',
     summary: {
       'en': 'The Linux kernel\'s virtual machine support. needy Actor runner Pods need /dev/kvm.',
@@ -215,8 +202,7 @@ export const techTerms: GlossaryTerm[] = [
   {
     id: 'lxcfs',
     component: 'TechLXCFS',
-    kind: 'tech',
-    name: { 'en': 'LXCFS', 'zh-Hans': 'LXCFS' },
+    name: 'LXCFS',
     icon: 'i-devicon-linux',
     summary: {
       'en': 'A FUSE file system that shows a container its own memory, CPUs, uptime, and load.',
@@ -230,8 +216,7 @@ export const techTerms: GlossaryTerm[] = [
   {
     id: 'firecracker',
     component: 'TechFirecracker',
-    kind: 'tech',
-    name: { 'en': 'Firecracker', 'zh-Hans': 'Firecracker' },
+    name: 'Firecracker',
     icon: 'i-devicon-linux',
     summary: {
       'en': 'A KVM-based microVM monitor. A needy Actor\'s driving program runs in a Firecracker VM.',
@@ -245,9 +230,8 @@ export const techTerms: GlossaryTerm[] = [
   {
     id: 'e2b',
     component: 'TechE2B',
-    kind: 'tech',
-    name: { 'en': 'E2B', 'zh-Hans': 'E2B' },
-    aliases: { 'en': ['E2B SDK', 'envd'], 'zh-Hans': [] },
+    name: 'E2B',
+    aliases: { en: ['E2B SDK', 'envd'] },
     icon: 'i-mingcute-code-line',
     summary: {
       'en': 'A sandbox SDK. rc-kube serves the E2B envd protocol, so E2B clients can use a Workspace.',
@@ -261,9 +245,8 @@ export const techTerms: GlossaryTerm[] = [
   {
     id: 'opensandbox',
     component: 'TechOpenSandbox',
-    kind: 'tech',
-    name: { 'en': 'OpenSandbox', 'zh-Hans': 'OpenSandbox' },
-    aliases: { 'en': ['OpenSandbox SDK', 'execd'], 'zh-Hans': [] },
+    name: 'OpenSandbox',
+    aliases: { en: ['OpenSandbox SDK', 'execd'] },
     icon: 'i-mingcute-code-line',
     summary: {
       'en': 'A sandbox SDK. rc-kube serves the OpenSandbox execd protocol, so OpenSandbox clients can use a Workspace.',
@@ -277,9 +260,8 @@ export const techTerms: GlossaryTerm[] = [
   {
     id: 'ssh',
     component: 'TechSSH',
-    kind: 'tech',
-    name: { 'en': 'SSH', 'zh-Hans': 'SSH' },
-    aliases: { 'en': ['OpenSSH'], 'zh-Hans': [] },
+    name: 'SSH',
+    aliases: { en: ['OpenSSH'] },
     icon: 'i-devicon-ssh',
     summary: {
       'en': 'The Secure Shell protocol. rc-kube serves SSH behind the Sandbox Gateway.',
@@ -293,9 +275,8 @@ export const techTerms: GlossaryTerm[] = [
   {
     id: 'dev-container',
     component: 'TechDevContainer',
-    kind: 'tech',
-    name: { 'en': 'Dev Container', 'zh-Hans': 'Dev Container' },
-    aliases: { 'en': ['Dev Containers', 'devcontainer.json', 'Dev Container Feature', 'Dev Container Features'], 'zh-Hans': [] },
+    name: 'Dev Container',
+    aliases: { en: ['Dev Containers', 'devcontainer.json', 'Dev Container Feature', 'Dev Container Features'] },
     icon: 'i-devicon-developmentcontainers',
     summary: {
       'en': 'The Development Container specification. An EnvSpec can be imported from devcontainer.json and reference Dev Container Features.',
@@ -309,9 +290,8 @@ export const techTerms: GlossaryTerm[] = [
   {
     id: 'opentelemetry',
     component: 'TechOpenTelemetry',
-    kind: 'tech',
-    name: { 'en': 'OpenTelemetry', 'zh-Hans': 'OpenTelemetry' },
-    aliases: { 'en': ['OTel'], 'zh-Hans': [] },
+    name: 'OpenTelemetry',
+    aliases: { en: ['OTel'] },
     icon: 'i-devicon-opentelemetry',
     summary: {
       'en': 'The observability standard for traces and metrics. The manager exports both through it.',
@@ -325,8 +305,7 @@ export const techTerms: GlossaryTerm[] = [
   {
     id: 'prometheus',
     component: 'TechPrometheus',
-    kind: 'tech',
-    name: { 'en': 'Prometheus', 'zh-Hans': 'Prometheus' },
+    name: 'Prometheus',
     icon: 'i-devicon-prometheus',
     summary: {
       'en': 'Monitoring system and time series database that can scrape rc metrics.',
@@ -340,8 +319,7 @@ export const techTerms: GlossaryTerm[] = [
   {
     id: 'linux',
     component: 'TechLinux',
-    kind: 'tech',
-    name: { 'en': 'Linux', 'zh-Hans': 'Linux' },
+    name: 'Linux',
     icon: 'i-devicon-linux',
     summary: {
       'en': 'The operating system of most Kubernetes nodes and Workspaces.',
@@ -355,8 +333,7 @@ export const techTerms: GlossaryTerm[] = [
   {
     id: 'macos',
     component: 'TechMacOS',
-    kind: 'tech',
-    name: { 'en': 'macOS', 'zh-Hans': 'macOS' },
+    name: 'macOS',
     icon: 'i-devicon-apple',
     summary: {
       'en': 'Apple\'s desktop operating system. rc has a guide for macOS cluster targets.',
@@ -370,8 +347,7 @@ export const techTerms: GlossaryTerm[] = [
   {
     id: 'windows',
     component: 'TechWindows',
-    kind: 'tech',
-    name: { 'en': 'Windows', 'zh-Hans': 'Windows' },
+    name: 'Windows',
     icon: 'i-devicon-windows11',
     summary: {
       'en': 'Microsoft\'s operating system. rc has guides for Windows 11 cluster and worker targets.',
@@ -385,8 +361,7 @@ export const techTerms: GlossaryTerm[] = [
   {
     id: 'android',
     component: 'TechAndroid',
-    kind: 'tech',
-    name: { 'en': 'Android', 'zh-Hans': 'Android' },
+    name: 'Android',
     icon: 'i-devicon-android',
     summary: {
       'en': 'Mobile operating system. Android emulator Devices are proposed: the API accepts the driver, but rc does not run it yet.',
@@ -401,8 +376,7 @@ export const techTerms: GlossaryTerm[] = [
   {
     id: 'raspberry-pi',
     component: 'TechRaspberryPi',
-    kind: 'tech',
-    name: { 'en': 'Raspberry Pi', 'zh-Hans': 'Raspberry Pi' },
+    name: 'Raspberry Pi',
     icon: 'i-devicon-raspberrypi',
     summary: {
       'en': 'Single-board computer. Raspberry Pi Device targets are proposed; rc does not run them yet.',
@@ -417,8 +391,7 @@ export const techTerms: GlossaryTerm[] = [
   {
     id: 'x86sim',
     component: 'TechX86sim',
-    kind: 'tech',
-    name: { 'en': 'x86sim', 'zh-Hans': 'x86sim' },
+    name: 'x86sim',
     icon: 'i-devicon-apple',
     summary: {
       'en': 'The rootless, KVM-free Apple simulator that the x86Sim Device driver runs for iOS simulators.',
@@ -432,9 +405,8 @@ export const techTerms: GlossaryTerm[] = [
   {
     id: 's3',
     component: 'TechS3',
-    kind: 'tech',
-    name: { 'en': 'S3', 'zh-Hans': 'S3' },
-    aliases: { 'en': ['Amazon S3'], 'zh-Hans': [] },
+    name: 'S3',
+    aliases: { en: ['Amazon S3'] },
     icon: 'i-devicon-amazonwebservices',
     summary: {
       'en': 'Object storage API. The storage archive can save Workspace homes to an S3 bucket.',
@@ -448,10 +420,9 @@ export const techTerms: GlossaryTerm[] = [
   {
     id: 'vscode',
     component: 'TechVSCode',
-    kind: 'tech',
     iconOnly: true,
-    name: { 'en': 'VS Code', 'zh-Hans': 'VS Code' },
-    aliases: { 'en': ['Visual Studio Code'], 'zh-Hans': [] },
+    name: 'VS Code',
+    aliases: { en: ['Visual Studio Code'] },
     icon: 'i-devicon-vscode',
     summary: {
       'en': 'Code editor. It can open a Workspace over SSH.',
@@ -462,4 +433,4 @@ export const techTerms: GlossaryTerm[] = [
       reference: 'https://code.visualstudio.com/',
     },
   },
-]
+])

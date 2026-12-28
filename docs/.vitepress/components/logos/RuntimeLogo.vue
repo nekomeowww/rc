@@ -34,8 +34,14 @@ const src = computed(() => withBase(`/logos/runtimes/${FILES[props.name]}`))
 
 <template>
   <img
-    class="rc-runtime-logo"
-    :class="`is-${name}`"
+    :class="[
+      'block',
+      'flex-none',
+      'object-contain',
+      // The OCI mark is grey on dark navy, and the navy disappears on a dark page. Inverting and
+      // turning the hue half a circle keeps the two tones apart and makes the navy a light blue.
+      name === 'runc' ? 'dark:[filter:invert(1)_hue-rotate(180deg)]' : '',
+    ]"
     :src="src"
     :width="size ?? 28"
     :height="size ?? 28"
@@ -44,19 +50,3 @@ const src = computed(() => withBase(`/logos/runtimes/${FILES[props.name]}`))
     decoding="async"
   >
 </template>
-
-<style>
-.rc-runtime-logo {
-  display: block;
-  flex: none;
-  object-fit: contain;
-}
-
-/*
- * The OCI mark is grey on dark navy, and the navy disappears on a dark page. Inverting and
- * turning the hue half a circle keeps the two tones apart and makes the navy a light blue.
- */
-.dark .rc-runtime-logo.is-runc {
-  filter: invert(1) hue-rotate(180deg);
-}
-</style>

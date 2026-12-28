@@ -10,7 +10,13 @@ defineProps<{
 </script>
 
 <template>
-  <TabsContent :value="label" class="rc-variant-panel">
+  <TabsContent
+    :value="label"
+    :class="[
+      '[&>:first-child]:mt-3',
+      '[&[hidden]]:hidden',
+    ]"
+  >
     <slot />
   </TabsContent>
 </template>

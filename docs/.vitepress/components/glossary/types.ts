@@ -5,9 +5,10 @@
  *
  * NOTICE: the glossary modules hold data only and import nothing but each other, because
  * three different loaders read them: the Vue components in the browser,
- * `markdown/glossary.ts` inside the VitePress config, and `uno.config.ts`, which reads the
- * term and tone files as text and safelists every class they name. Write every icon and
- * colour class as a literal string so that scan finds it.
+ * `markdown/glossary.ts` inside the VitePress config (Node, outside Vite, so no YAML or
+ * `import.meta.glob`), and `uno.config.ts`, which reads the term files as text and
+ * safelists every icon class they name. Write every icon class as a literal string so that
+ * scan finds it.
  */
 
 export type Locale = 'en' | 'zh-Hans'
@@ -34,7 +35,7 @@ export type TermFamily
     | 'components'
 
 /**
- * The colour of a term: the classes in `./tones.ts`, whose hues live in `./tones.css`. The first nine are the Mermaid node classes of `Mermaid.vue`, with
+ * The colour of a term: a `.rc-tone-<tone>` class of `./tones.css` (see `./tones.ts`). The first nine are the Mermaid node classes of `Mermaid.vue`, with
  * the same hues, so a chip and a diagram node of the same term look alike:
  *
  *   repo       amber    Repository and the other code terms

@@ -1,8 +1,8 @@
 /*
  * Locale-neutral deployment planning shared by `CombinationGrid.vue` and `DeployWizard.vue`, so
  * the "Common combinations" grid and the wizard on the Deployment Guide cannot disagree. Pages
- * supply every visible word; this module only holds identifiers, Helm preset file names, and
- * YAML that comes from the chart.
+ * supply every visible word; this module only holds identifiers, runtime product names and
+ * logos, Helm preset file names, and YAML that comes from the chart.
  *
  * Sources for the decisions below:
  * - Runtime per goal: "Common combinations" and question 1 of `content/en/guide/deploy/README.md`,
@@ -13,6 +13,8 @@
  * - YAML snippets: `charts/rc/values.yaml` (`dataPlaneGateway`), and the Kata fragment in
  *   `content/en/guide/deploy/runtimes/kata.md` ("Deploy Kata CLH with lazy Docker-in-Docker").
  */
+
+import type { RuntimeLogoName } from '../logos/RuntimeLogo.vue'
 
 /** Isolation runtimes that a combination can name. */
 export type Runtime = 'runc' | 'gvisor' | 'kata'
@@ -192,6 +194,24 @@ export function planDeployment(role: RoleId | undefined, needs: NeedId[]): Deplo
 
 /** Runtimes with a page under Deploy, Runtimes. Sysbox has no Helm combination of its own. */
 export type RuntimePage = Runtime | 'sysbox'
+
+/** The logo of each runtime page (see `logos/RuntimeLogo.vue`). */
+export const runtimeLogos: Record<RuntimePage, RuntimeLogoName> = {
+  runc: 'runc',
+  gvisor: 'gvisor',
+  kata: 'kata-containers',
+  sysbox: 'sysbox',
+}
+
+/**
+ * The runtime chip of a combination: its logo and product name. The names are the same in
+ * every language; Kata is named after the Cloud Hypervisor preset the chart installs.
+ */
+export const runtimeChips: Record<Runtime, { logo: RuntimeLogoName, label: string }> = {
+  runc: { logo: runtimeLogos.runc, label: 'runc' },
+  gvisor: { logo: runtimeLogos.gvisor, label: 'gVisor' },
+  kata: { logo: runtimeLogos.kata, label: 'Kata CLH' },
+}
 
 /** Questions of the runtime chooser on "Choose a Runtime". */
 export type RuntimeQuestionId = 'untrusted' | 'docker' | 'gpu' | 'noKvm' | 'dataPlane' | 'platforms'

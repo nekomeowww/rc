@@ -14,24 +14,27 @@ defineProps<{
 }>()
 </script>
 
+<!--
+  NOTICE: the margins take `!` because `.docs-article :where(ul, ol)` in `theme/rc.css` loads
+  after the utilities and wins at the same specificity.
+-->
 <template>
   <component
     :is="ordered ? 'ol' : 'ul'"
-    class="rc-summary-grid not-prose"
+    :class="[
+      'not-prose',
+      'grid',
+      'grid-cols-[repeat(auto-fit,minmax(min(100%,var(--rc-summary-min,14rem)),1fr))]',
+      'gap-[0.875rem]',
+      'mt-6!',
+      'mx-0!',
+      'mb-8!',
+      'p-0',
+      'list-none',
+    ]"
     :aria-label="label"
     :style="min ? { '--rc-summary-min': min } : undefined"
   >
     <slot />
   </component>
 </template>
-
-<style scoped>
-.rc-summary-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--rc-summary-min, 14rem)), 1fr));
-  gap: 0.875rem;
-  margin: 1.5rem 0 2rem;
-  padding: 0;
-  list-style: none;
-}
-</style>

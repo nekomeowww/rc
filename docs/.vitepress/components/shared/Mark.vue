@@ -13,18 +13,5 @@ defineProps<{
 </script>
 
 <template>
-  <span class="rc-mark-inline"><MarkIcon :mark="mark" /><span v-if="$slots.default"><slot /></span></span>
+  <span :class="['inline-flex', 'items-start', 'gap-1.5', 'text-left']"><MarkIcon :mark="mark" class="mt-[0.25em]" /><span v-if="$slots.default"><slot /></span></span>
 </template>
-
-<style scoped>
-.rc-mark-inline {
-  display: inline-flex;
-  align-items: flex-start;
-  gap: 0.375rem;
-  text-align: left;
-}
-
-.rc-mark-inline :deep(.rc-mark) {
-  margin-top: 0.25em;
-}
-</style>

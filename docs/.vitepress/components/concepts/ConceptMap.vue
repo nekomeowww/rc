@@ -53,6 +53,30 @@ function groupToneClass(group: ConceptGroup) {
   return group.terms.map(term => termToneClass(term.name)).find(Boolean)
 }
 
+// NOTICE: the chip keeps the `rc-cmap-chip` class: `theme/rc.css` gives it the resting
+// outline, the entrance animation finds it, and the state rules in `<style>` target it.
+const chipClasses = [
+  'rc-cmap-chip',
+  'inline-flex items-center gap-1.5',
+  'py-1 pr-2.5 pl-2',
+  'rounded-full',
+  'bg-background',
+  'text-[0.8125rem] leading-5',
+  'text-foreground/90',
+  'cursor-pointer',
+  '[transition:background-color_0.15s_ease,color_0.15s_ease,var(--rc-outline-transition)]',
+  'motion-reduce:transition-none',
+]
+
+const badgeClasses = [
+  'flex-none',
+  'px-[0.4375rem]',
+  'rounded-full',
+  'bg-[hsl(var(--rc-accent)/0.12)]',
+  'text-[0.6875rem] font-semibold leading-5',
+  'text-[hsl(var(--rc-accent-text))]',
+]
+
 function href(link: string) {
   return resolveLink(link, page.value.relativePath)
 }
@@ -93,49 +117,130 @@ onBeforeUnmount(() => {
 })
 </script>
 
+<!--
+  NOTICE: `!` marks the utilities that must beat the `.docs-article` list and paragraph rules
+  in `theme/rc.css`, which have the same specificity and load after UnoCSS.
+-->
 <template>
-  <section ref="root" class="rc-cmap not-prose">
-    <div class="rc-cmap-grid">
-      <div class="rc-cmap-summary">
-        <span class="rc-cmap-total">{{ totalTerms }}</span>
-        <span class="rc-cmap-total-label">{{ totalLabel }}</span>
-        <span class="rc-cmap-hint">{{ labels.hint }}</span>
+  <section
+    ref="root"
+    :class="[
+      'rc-cmap',
+      'not-prose',
+      // The accent, for groups and chips that name no glossary term.
+      '[--rc-tone:hsl(var(--rc-accent))] [--rc-tone-text:hsl(var(--rc-accent-text))]',
+      'mt-6 mb-8',
+    ]"
+  >
+    <div
+      :class="[
+        'grid grid-cols-[repeat(auto-fill,minmax(min(100%,14.5rem),1fr))] [grid-auto-flow:row_dense]',
+        'gap-3',
+      ]"
+    >
+      <div :class="['flex flex-col justify-center gap-1.5', 'py-3.5 px-1']">
+        <span
+          :class="[
+            'text-[3rem] font-bold leading-none',
+            '[font-variant-numeric:tabular-nums]',
+            'text-[hsl(var(--rc-accent-text))]',
+          ]"
+        >{{ totalTerms }}</span>
+        <span :class="['font-semibold leading-[1.35]', 'text-foreground']">{{ totalLabel }}</span>
+        <span :class="['text-[0.8125rem] leading-[1.45]', 'text-muted-foreground']">{{ labels.hint }}</span>
       </div>
 
       <div
         v-for="group in groups"
         :key="group.id"
-        class="rc-cmap-group"
-        :class="[groupToneClass(group), { 'is-proposed': group.proposed, 'is-wide': group.terms.length >= WIDE_GROUP_TERMS }]"
+        :class="[
+          // The entrance animation finds groups by this class.
+          'rc-cmap-group',
+          groupToneClass(group),
+          'flex flex-col gap-3',
+          'p-3.5',
+          'rounded-[0.875rem]',
+          // Three distinct levels: a faint neutral panel, a lighter resting chip, an accent open chip.
+          group.proposed
+            ? '[background:repeating-linear-gradient(-45deg,hsl(var(--muted)/0.4)_0_10px,hsl(var(--muted)/0.22)_10px_20px)]'
+            : 'bg-muted/45',
+          group.terms.length >= WIDE_GROUP_TERMS ? 'col-span-2 max-[520px]:col-auto' : '',
+        ]"
       >
-        <a class="rc-cmap-group-head" :href="href(group.anchor)">
-          <span class="rc-cmap-group-icon" aria-hidden="true"><span :class="group.icon" /></span>
-          <span class="rc-cmap-group-title">{{ group.title }}</span>
-          <span v-if="group.proposed" class="rc-cmap-badge">{{ labels.proposed }}</span>
-          <span class="rc-cmap-count" :aria-label="formatLabel(labels.count, { count: group.terms.length })">
+        <a
+          :class="[
+            'group/head',
+            'flex items-center gap-2.5',
+            'rounded-lg',
+            'text-foreground no-underline',
+            'focus-visible:[outline:2px_solid_var(--rc-tone)] focus-visible:outline-offset-3',
+          ]"
+          :href="href(group.anchor)"
+        >
+          <span
+            :class="[
+              'inline-flex flex-none items-center justify-center',
+              'size-8',
+              'rounded-lg',
+              'bg-[color-mix(in_srgb,var(--rc-tone)_16%,transparent)]',
+              'text-[1rem]',
+              'text-[var(--rc-tone-text)]',
+            ]"
+            aria-hidden="true"
+          ><span :class="group.icon" /></span>
+          <span
+            :class="[
+              'flex-1 min-w-0',
+              'font-semibold text-[0.9375rem]',
+              'group-hover/head:text-[var(--rc-tone-text)]',
+            ]"
+          >{{ group.title }}</span>
+          <span v-if="group.proposed" :class="badgeClasses">{{ labels.proposed }}</span>
+          <span
+            :class="[
+              'flex-none',
+              'min-w-6 px-1.5',
+              'rounded-full',
+              'bg-background/80',
+              'text-[0.75rem] font-semibold leading-6 text-center',
+              '[font-variant-numeric:tabular-nums]',
+              'text-muted-foreground',
+            ]"
+            :aria-label="formatLabel(labels.count, { count: group.terms.length })"
+          >
             {{ group.terms.length }}
           </span>
         </a>
 
-        <ul class="rc-cmap-terms">
-          <li v-for="term in group.terms" :key="term.name" class="rc-cmap-term" :class="termToneClass(term.name)">
-            <DetailPopover :title="term.name" :close-label="labels.close" trigger-class="rc-cmap-chip">
+        <ul :class="['flex flex-wrap gap-1.5', '!m-0 p-0', 'list-none']">
+          <li v-for="term in group.terms" :key="term.name" :class="[termToneClass(term.name), '!m-0']">
+            <DetailPopover :title="term.name" :close-label="labels.close" :trigger-class="chipClasses">
               <template #trigger>
-                <span class="rc-cmap-chip-icon" :class="chipIcon(term)" aria-hidden="true" />
+                <span :class="[chipIcon(term), 'text-[0.875rem]', 'text-[var(--rc-tone-text)]']" aria-hidden="true" />
                 {{ term.name }}
               </template>
 
               <template #header>
-                <span class="rc-cmap-pop-icon" :class="chipIcon(term)" aria-hidden="true" />
+                <span :class="[chipIcon(term), 'flex-none', 'text-[1rem]', 'text-[var(--rc-tone-text)]']" aria-hidden="true" />
                 <span>{{ term.name }}</span>
-                <span v-if="group.proposed" class="rc-cmap-badge">{{ labels.proposed }}</span>
+                <span v-if="group.proposed" :class="badgeClasses">{{ labels.proposed }}</span>
               </template>
 
               <template #default="{ close }">
-                <p class="rc-cmap-pop-body">
+                <p :class="['m-0', '!text-muted-foreground']">
                   {{ term.summary }}
                 </p>
-                <div class="rc-cmap-pop-links">
+                <div
+                  :class="[
+                    'flex flex-wrap gap-y-1 gap-x-3.5',
+                    'mt-3 pt-2.5',
+                    'border-t border-border',
+                    '[&_a]:inline-flex [&_a]:items-center [&_a]:gap-[0.3125rem]',
+                    '[&_a]:font-medium',
+                    '[&_a]:text-[hsl(var(--rc-accent-text))]',
+                    '[&_a]:no-underline [&_a:hover]:underline',
+                  ]"
+                >
                   <a :href="href(term.anchor)" @click="close">
                     <span class="i-lucide-arrow-down-right" aria-hidden="true" />{{ labels.onPage }}
                   </a>
@@ -155,241 +260,45 @@ onBeforeUnmount(() => {
   </section>
 </template>
 
+<!--
+  NOTICE: the chip states stay in CSS. They must outrank the shared `.rc-cmap-chip:hover`
+  outline in `theme/rc.css`, and their order matters (open after hover, focus after open),
+  which utilities of equal specificity cannot promise. The chip is DetailPopover's button,
+  hence `:deep`.
+-->
 <style scoped>
-.rc-cmap {
-  /* The accent, for groups and chips that name no glossary term. */
-  --rc-tone: hsl(var(--rc-accent));
-  --rc-tone-text: hsl(var(--rc-accent-text));
-  margin: 1.5rem 0 2rem;
-}
-
-.rc-cmap-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 14.5rem), 1fr));
-  grid-auto-flow: row dense;
-  gap: 0.75rem;
-}
-
-.rc-cmap-summary {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 0.375rem;
-  padding: 0.875rem 0.25rem;
-}
-
-.rc-cmap-total {
-  font-size: 3rem;
-  font-weight: 700;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-  color: hsl(var(--rc-accent-text));
-}
-
-.rc-cmap-total-label {
-  font-weight: 600;
-  line-height: 1.35;
-  color: hsl(var(--foreground));
-}
-
-.rc-cmap-hint {
-  font-size: 0.8125rem;
-  line-height: 1.45;
-  color: hsl(var(--muted-foreground));
-}
-
-.rc-cmap-group {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-  padding: 0.875rem;
-  border-radius: 0.875rem;
-  /* Three distinct levels: a faint neutral panel, a lighter resting chip, an accent open chip. */
-  background: hsl(var(--muted) / 0.45);
-}
-
-.rc-cmap-group.is-wide {
-  grid-column: span 2;
-}
-
-@media (max-width: 520px) {
-  .rc-cmap-group.is-wide {
-    grid-column: auto;
-  }
-}
-
-.rc-cmap-group.is-proposed {
-  background: repeating-linear-gradient(
-    -45deg,
-    hsl(var(--muted) / 0.4) 0 10px,
-    hsl(var(--muted) / 0.22) 10px 20px
-  );
-}
-
-.rc-cmap-group-head {
-  display: flex;
-  align-items: center;
-  gap: 0.625rem;
-  border-radius: 0.5rem;
-  color: hsl(var(--foreground));
-  text-decoration: none;
-}
-
-.rc-cmap-group-head:focus-visible {
-  outline: 2px solid var(--rc-tone);
-  outline-offset: 3px;
-}
-
-.rc-cmap-group-icon {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 2rem;
-  height: 2rem;
-  border-radius: 0.5rem;
-  background: color-mix(in srgb, var(--rc-tone) 16%, transparent);
-  font-size: 1rem;
-  color: var(--rc-tone-text);
-}
-
-.rc-cmap-group-title {
-  flex: 1;
-  min-width: 0;
-  font-weight: 600;
-  font-size: 0.9375rem;
-}
-
-.rc-cmap-group-head:hover .rc-cmap-group-title {
-  color: var(--rc-tone-text);
-}
-
-.rc-cmap-count {
-  flex: none;
-  min-width: 1.5rem;
-  padding: 0 0.375rem;
-  border-radius: 999px;
-  background: hsl(var(--background) / 0.8);
-  font-size: 0.75rem;
-  font-weight: 600;
-  line-height: 1.5rem;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-  color: hsl(var(--muted-foreground));
-}
-
-.rc-cmap-badge {
-  flex: none;
-  padding: 0 0.4375rem;
-  border-radius: 999px;
-  background: hsl(var(--rc-accent) / 0.12);
-  font-size: 0.6875rem;
-  font-weight: 600;
-  line-height: 1.25rem;
-  color: hsl(var(--rc-accent-text));
-}
-
-.rc-cmap-terms {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.375rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.rc-cmap-term {
-  margin: 0;
-}
-
-.rc-cmap-terms :deep(.rc-cmap-chip) {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  padding: 0.25rem 0.625rem 0.25rem 0.5rem;
-  border-radius: 999px;
-  background: hsl(var(--background));
-  font-size: 0.8125rem;
-  line-height: 1.25rem;
-  color: hsl(var(--foreground) / 0.9);
-  cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease, var(--rc-outline-transition);
-}
-
-:global(.dark) .rc-cmap-terms :deep(.rc-cmap-chip) {
-  background: hsl(var(--foreground) / 0.07);
-}
-
-.rc-cmap-chip-icon {
-  font-size: 0.875rem;
-  color: var(--rc-tone-text);
-}
-
-.rc-cmap-terms :deep(.rc-cmap-chip:hover) {
+/*
+ * REVIEW: Vue compiles `:global(.dark) <anything>` to a bare `.dark` rule, so the `.dark`
+ * rules below never reach the chip: they set the background of `<html class="dark">`, where
+ * `--rc-tone` is unset (the last one wins and leaves it transparent). In dark mode the chips
+ * keep their light backgrounds. Kept as they are for visual parity; writing them as
+ * `.dark .rc-... ` changes the dark look and the page background.
+ */
+.rc-cmap :deep(.rc-cmap-chip:hover) {
   background: color-mix(in srgb, var(--rc-tone) 10%, hsl(var(--background)));
   outline-color: color-mix(in srgb, var(--rc-tone) 50%, transparent);
   outline-offset: 2px;
   color: hsl(var(--foreground));
 }
 
-:global(.dark) .rc-cmap-terms :deep(.rc-cmap-chip:hover) {
+:global(.dark) .rc-cmap :deep(.rc-cmap-chip:hover) {
   background: color-mix(in srgb, var(--rc-tone) 16%, transparent);
 }
 
 /* The open chip: a stronger tint, a 2px outline offset by 2px, and text in the tone. */
-.rc-cmap-terms :deep(.rc-cmap-chip[data-state='open']) {
+.rc-cmap :deep(.rc-cmap-chip[data-state='open']) {
   background: color-mix(in srgb, var(--rc-tone) 16%, hsl(var(--background)));
   outline: 2px solid color-mix(in srgb, var(--rc-tone) 75%, transparent);
   outline-offset: 2px;
   color: var(--rc-tone-text);
 }
 
-:global(.dark) .rc-cmap-terms :deep(.rc-cmap-chip[data-state='open']) {
+:global(.dark) .rc-cmap :deep(.rc-cmap-chip[data-state='open']) {
   background: color-mix(in srgb, var(--rc-tone) 24%, transparent);
 }
 
-.rc-cmap-terms :deep(.rc-cmap-chip:focus-visible) {
+.rc-cmap :deep(.rc-cmap-chip:focus-visible) {
   outline: 2px solid var(--rc-tone);
   outline-offset: 2px;
-}
-
-.rc-cmap-pop-icon {
-  flex: none;
-  font-size: 1rem;
-  color: var(--rc-tone-text);
-}
-
-.rc-cmap-pop-body {
-  margin: 0;
-  color: hsl(var(--muted-foreground));
-}
-
-.rc-cmap-pop-links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem 0.875rem;
-  margin-top: 0.75rem;
-  padding-top: 0.625rem;
-  border-top: 1px solid hsl(var(--border));
-}
-
-.rc-cmap-pop-links a {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3125rem;
-  font-weight: 500;
-  color: hsl(var(--rc-accent-text));
-  text-decoration: none;
-}
-
-.rc-cmap-pop-links a:hover {
-  text-decoration: underline;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .rc-cmap-terms :deep(.rc-cmap-chip),
-  .rc-cmap-chip-icon {
-    transition: none;
-  }
 }
 </style>

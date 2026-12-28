@@ -6,16 +6,17 @@ defineProps<{
 </script>
 
 <template>
-  <div class="rc-cards not-prose" :style="min ? { '--rc-card-min': min } : undefined">
+  <div
+    :class="[
+      'not-prose',
+      'grid',
+      'grid-cols-[repeat(auto-fill,minmax(min(100%,var(--rc-card-min,15rem)),1fr))]',
+      'gap-3',
+      'mt-6',
+      'mb-8',
+    ]"
+    :style="min ? { '--rc-card-min': min } : undefined"
+  >
     <slot />
   </div>
 </template>
-
-<style scoped>
-.rc-cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--rc-card-min, 15rem)), 1fr));
-  gap: 0.75rem;
-  margin: 1.5rem 0 2rem;
-}
-</style>

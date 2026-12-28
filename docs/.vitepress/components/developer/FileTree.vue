@@ -1,306 +1,179 @@
 <script setup lang="ts">
+import type { TreeItemSelectEvent } from 'reka-ui'
+
+import type { TreeEntry } from './fileTree'
 import type { TreeNode } from './types'
 
-import { computed, ref } from 'vue'
+import { TreeItem, TreeRoot } from 'reka-ui'
+import { computed, ref, TransitionGroup } from 'vue'
+import { useI18n } from 'vue-i18n'
+
+import { collectDirKeys, toTreeEntries } from './fileTree'
 
 /*
- * An expandable file tree. The tree is flattened into the rows that are visible now, so
- * the markup stays one list and SSR renders the same rows as the first client render:
- * only directories marked `open` start expanded. Each directory row is a button with
- * `aria-expanded`, so Tab, Enter, and Space work without extra key handling.
+ * An expandable file tree on reka-ui's Tree: one list of the rows that are visible now, so
+ * SSR renders the same rows as the first client render: only directories marked `open`
+ * start expanded. The tree keeps one row in the Tab order; the arrow keys move between rows
+ * and open or close directories, and Enter, Space, or a click toggles a directory.
  */
-const props = withDefaults(defineProps<{
+const props = defineProps<{
   nodes: TreeNode[]
   /** Accessible name of the tree. */
   label?: string
   expandLabel?: string
   collapseLabel?: string
-}>(), {
-  label: 'File tree',
-  expandLabel: 'Expand all',
-  collapseLabel: 'Collapse all',
-})
+}>()
 
-interface Row {
-  key: string
-  node: TreeNode
-  depth: number
-  isDir: boolean
-  isOpen: boolean
-}
+const { t } = useI18n()
 
-function walk(nodes: TreeNode[], parent: string, visit: (node: TreeNode, key: string) => void) {
-  for (const node of nodes) {
-    const key = `${parent}/${node.name}`
-    visit(node, key)
-    if (node.children)
-      walk(node.children, key, visit)
-  }
-}
-
-function initialOpen() {
-  const keys = new Set<string>()
-  walk(props.nodes, '', (node, key) => {
-    if (node.open && node.children)
-      keys.add(key)
-  })
-
-  return keys
-}
-
-const openKeys = ref(initialOpen())
-
-const rows = computed(() => {
-  const out: Row[] = []
-  const add = (nodes: TreeNode[], parent: string, depth: number) => {
-    for (const node of nodes) {
-      const key = `${parent}/${node.name}`
-      const isDir = !!node.children?.length
-      const isOpen = isDir && openKeys.value.has(key)
-      out.push({ key, node, depth, isDir, isOpen })
-      if (isOpen)
-        add(node.children!, key, depth + 1)
-    }
-  }
-  add(props.nodes, '', 0)
-
-  return out
-})
+const entries = computed(() => toTreeEntries(props.nodes))
+const expanded = ref(collectDirKeys(entries.value, entry => !!entry.node.open))
 
 function toggle(key: string) {
-  const next = new Set(openKeys.value)
-  if (next.has(key))
-    next.delete(key)
-  else
-    next.add(key)
-  openKeys.value = next
+  expanded.value = expanded.value.includes(key)
+    ? expanded.value.filter(other => other !== key)
+    : [...expanded.value, key]
 }
 
-function expandAll() {
-  const keys = new Set<string>()
-  walk(props.nodes, '', (node, key) => {
-    if (node.children?.length)
-      keys.add(key)
-  })
-  openKeys.value = keys
+// The tree has no selection. A click toggles a directory through reka's own toggle; Enter
+// and Space only select, so they toggle here, as the directory buttons did before.
+function onSelect(event: TreeItemSelectEvent<TreeEntry>, entry: TreeEntry) {
+  event.preventDefault()
+  if (entry.children && event.detail.originalEvent.type === 'keydown')
+    toggle(entry.key)
 }
 
-function collapseAll() {
-  openKeys.value = new Set()
+function rowIcon(entry: TreeEntry, isExpanded: boolean) {
+  if (entry.children)
+    return isExpanded ? 'i-lucide-folder-open' : 'i-lucide-folder'
+
+  return entry.node.name.endsWith('/') ? 'i-lucide-folder' : 'i-lucide-file-code'
 }
+
+const actionClasses = [
+  'inline-flex items-center gap-1.5',
+  'py-1 px-2.5',
+  'border-0',
+  'rounded-full',
+  'bg-background/80',
+  'text-[0.8125rem]',
+  'text-muted-foreground',
+  'hover:bg-[hsl(var(--rc-accent)/0.12)] hover:text-[hsl(var(--rc-accent-text))]',
+  'focus-visible:bg-[hsl(var(--rc-accent)/0.12)] focus-visible:text-[hsl(var(--rc-accent-text))]',
+  'focus-visible:[outline:2px_solid_hsl(var(--rc-accent))] focus-visible:outline-offset-2',
+  '[transition:color_0.2s_ease,background-color_0.2s_ease]',
+  'motion-reduce:transition-none',
+]
 </script>
 
+<!--
+  NOTICE: `!` marks the utilities that must beat the `.docs-article` list rules in
+  `theme/rc.css`, which have the same specificity and load after UnoCSS.
+-->
 <template>
-  <div class="rc-tree not-prose">
-    <div class="rc-tree-toolbar">
-      <button type="button" class="rc-tree-action" @click="expandAll">
+  <div
+    :class="[
+      'not-prose',
+      'my-6',
+      'rounded-[0.875rem]',
+      // No border: a soft surface like `Card.vue`. The toolbar rule only divides it inside.
+      'bg-secondary/85 dark:bg-secondary/55',
+      'overflow-hidden',
+    ]"
+  >
+    <div :class="['flex justify-end gap-1.5', 'py-2 px-2.5', 'border-b border-border/80']">
+      <button type="button" :class="actionClasses" @click="expanded = collectDirKeys(entries)">
         <span class="i-lucide-chevrons-up-down" aria-hidden="true" />
-        {{ expandLabel }}
+        {{ expandLabel ?? t('rc.developer.file-tree.expand-all') }}
       </button>
-      <button type="button" class="rc-tree-action" @click="collapseAll">
+      <button type="button" :class="actionClasses" @click="expanded = []">
         <span class="i-lucide-chevrons-down-up" aria-hidden="true" />
-        {{ collapseLabel }}
+        {{ collapseLabel ?? t('rc.developer.file-tree.collapse-all') }}
       </button>
     </div>
-    <TransitionGroup tag="ul" name="rc-tree-row" class="rc-tree-list" :aria-label="label">
-      <li
-        v-for="row in rows"
-        :key="row.key"
-        class="rc-tree-item"
+    <TreeRoot
+      v-slot="{ flattenItems }"
+      v-model:expanded="expanded"
+      :items="entries"
+      :get-key="(entry: TreeEntry) => entry.key"
+      :get-children="(entry: TreeEntry) => entry.children"
+      :as="TransitionGroup"
+      tag="ul"
+      enter-active-class="[transition:opacity_0.18s_ease-out,transform_0.18s_ease-out] motion-reduce:transition-none"
+      enter-from-class="opacity-0 [transform:translateY(-3px)]"
+      :class="['!m-0', 'py-2 px-1.5', 'list-none', 'max-h-[36rem] overflow-y-auto']"
+      :aria-label="label ?? t('rc.developer.file-tree.label')"
+    >
+      <TreeItem
+        v-for="item in flattenItems"
+        :key="item._id"
+        v-slot="{ isExpanded }"
+        v-bind="item.bind"
+        :class="[
+          'flex items-center gap-1.5',
+          'w-full min-h-[1.875rem]',
+          '!m-0 py-0.5 px-2',
+          'rounded-lg',
+          'text-left text-[0.875rem] leading-[1.4]',
+          'max-[640px]:flex-wrap',
+          'focus-visible:[outline:2px_solid_hsl(var(--rc-accent)/0.6)] focus-visible:outline-offset-[-2px]',
+          ...(item.hasChildren
+            ? [
+                'cursor-pointer',
+                'hover:bg-[hsl(var(--rc-accent)/0.08)] focus-visible:bg-[hsl(var(--rc-accent)/0.08)]',
+                '[transition:background-color_0.15s_ease]',
+                'motion-reduce:transition-none',
+              ]
+            : []),
+        ]"
+        @select="(event: TreeItemSelectEvent<TreeEntry>) => onSelect(event, item.value)"
       >
-        <component
-          :is="row.isDir ? 'button' : 'div'"
-          :type="row.isDir ? 'button' : undefined"
-          class="rc-tree-row"
-          :class="{ 'is-dir': row.isDir, 'is-open': row.isOpen }"
-          :aria-expanded="row.isDir ? row.isOpen : undefined"
-          @click="row.isDir && toggle(row.key)"
-        >
-          <span v-for="level in row.depth" :key="level" class="rc-tree-guide" aria-hidden="true" />
-          <span
-            class="rc-tree-chevron"
-            :class="row.isDir ? 'i-lucide-chevron-right' : ''"
-            aria-hidden="true"
-          />
-          <span
-            class="rc-tree-icon"
-            :class="row.isDir ? (row.isOpen ? 'i-lucide-folder-open' : 'i-lucide-folder') : (row.node.name.endsWith('/') ? 'i-lucide-folder' : 'i-lucide-file-code')"
-            aria-hidden="true"
-          />
-          <span class="rc-tree-name">{{ row.node.name }}</span>
-          <span v-if="row.node.desc" class="rc-tree-desc">{{ row.node.desc }}</span>
-        </component>
-      </li>
-    </TransitionGroup>
+        <span
+          v-for="level in item.level - 1"
+          :key="level"
+          :class="['flex-none self-stretch', 'w-4 mr-0.5 ml-[0.4375rem]', 'border-l border-border']"
+          aria-hidden="true"
+        />
+        <span
+          :class="[
+            item.hasChildren ? 'i-lucide-chevron-right' : '',
+            'flex-none',
+            'size-[0.875rem]',
+            'text-muted-foreground',
+            isExpanded ? '[transform:rotate(90deg)]' : '',
+            '[transition:transform_0.2s_ease]',
+            'motion-reduce:transition-none',
+          ]"
+          aria-hidden="true"
+        />
+        <span
+          :class="[
+            rowIcon(item.value, isExpanded),
+            'flex-none',
+            'size-4',
+            item.hasChildren ? 'text-[hsl(var(--rc-accent-text))]' : 'text-muted-foreground',
+          ]"
+          aria-hidden="true"
+        />
+        <span
+          :class="[
+            'flex-none',
+            '[font-family:var(--vp-font-family-mono,ui-monospace,monospace)]',
+            'text-[0.8125rem] font-semibold',
+            'text-foreground',
+          ]"
+        >{{ item.value.node.name }}</span>
+        <span
+          v-if="item.value.node.desc"
+          :class="[
+            'min-w-0',
+            'ml-2',
+            'overflow-hidden text-ellipsis whitespace-nowrap',
+            'text-muted-foreground',
+            'max-[640px]:basis-full max-[640px]:ml-0 max-[640px]:pl-9 max-[640px]:whitespace-normal',
+          ]"
+        >{{ item.value.node.desc }}</span>
+      </TreeItem>
+    </TreeRoot>
   </div>
 </template>
-
-<style scoped>
-.rc-tree {
-  margin: 1.5rem 0;
-  border-radius: 0.875rem;
-  /* No border: a soft surface like `Card.vue`. The toolbar rule only divides it inside. */
-  background: hsl(var(--secondary) / 0.85);
-  overflow: hidden;
-}
-
-.rc-tree-toolbar {
-  display: flex;
-  justify-content: flex-end;
-  gap: 0.375rem;
-  padding: 0.5rem 0.625rem;
-  border-bottom: 1px solid hsl(var(--border) / 0.8);
-}
-
-.rc-tree-action {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  padding: 0.25rem 0.625rem;
-  border: 0;
-  border-radius: 999px;
-  background: hsl(var(--background) / 0.8);
-  font-size: 0.8125rem;
-  color: hsl(var(--muted-foreground));
-  transition: color 0.2s ease, background-color 0.2s ease;
-}
-
-.rc-tree-action:hover,
-.rc-tree-action:focus-visible {
-  background: hsl(var(--rc-accent) / 0.12);
-  color: hsl(var(--rc-accent-text));
-}
-
-.rc-tree-action:focus-visible {
-  outline: 2px solid hsl(var(--rc-accent));
-  outline-offset: 2px;
-}
-
-.rc-tree-list {
-  margin: 0;
-  padding: 0.5rem 0.375rem;
-  list-style: none;
-  max-height: 36rem;
-  overflow-y: auto;
-}
-
-.rc-tree-item {
-  margin: 0;
-  padding: 0;
-}
-
-.rc-tree-row {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-  width: 100%;
-  min-height: 1.875rem;
-  padding: 0.125rem 0.5rem;
-  border-radius: 0.5rem;
-  text-align: left;
-  font-size: 0.875rem;
-  line-height: 1.4;
-}
-
-.rc-tree-row.is-dir {
-  cursor: pointer;
-  transition: background-color 0.15s ease;
-}
-
-.rc-tree-row.is-dir:hover,
-.rc-tree-row.is-dir:focus-visible {
-  background: hsl(var(--rc-accent) / 0.08);
-}
-
-.rc-tree-row:focus-visible {
-  outline: 2px solid hsl(var(--rc-accent) / 0.6);
-  outline-offset: -2px;
-}
-
-.rc-tree-guide {
-  flex: none;
-  align-self: stretch;
-  width: 1rem;
-  margin-right: 0.125rem;
-  border-left: 1px solid hsl(var(--border));
-  margin-left: 0.4375rem;
-}
-
-.rc-tree-chevron {
-  flex: none;
-  width: 0.875rem;
-  height: 0.875rem;
-  color: hsl(var(--muted-foreground));
-  transition: transform 0.2s ease;
-}
-
-.rc-tree-row.is-open .rc-tree-chevron {
-  transform: rotate(90deg);
-}
-
-.rc-tree-icon {
-  flex: none;
-  width: 1rem;
-  height: 1rem;
-  color: hsl(var(--muted-foreground));
-}
-
-.rc-tree-row.is-dir .rc-tree-icon {
-  color: hsl(var(--rc-accent-text));
-}
-
-.rc-tree-name {
-  flex: none;
-  font-family: var(--vp-font-family-mono, ui-monospace, monospace);
-  font-size: 0.8125rem;
-  font-weight: 600;
-  color: hsl(var(--foreground));
-}
-
-.rc-tree-desc {
-  min-width: 0;
-  margin-left: 0.5rem;
-  overflow: hidden;
-  color: hsl(var(--muted-foreground));
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-@media (max-width: 640px) {
-  .rc-tree-row {
-    flex-wrap: wrap;
-  }
-
-  .rc-tree-desc {
-    flex-basis: 100%;
-    margin-left: 0;
-    padding-left: 2.25rem;
-    white-space: normal;
-  }
-}
-
-.rc-tree-row-enter-active {
-  transition: opacity 0.18s ease-out, transform 0.18s ease-out;
-}
-
-.rc-tree-row-enter-from {
-  opacity: 0;
-  transform: translateY(-3px);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .rc-tree-action,
-  .rc-tree-row.is-dir,
-  .rc-tree-chevron,
-  .rc-tree-row-enter-active {
-    transition: none;
-  }
-}
-</style>
-
-<style>
-/* Unscoped: dark mode is a class on `<html>`. */
-.dark .rc-tree {
-  background: hsl(var(--secondary) / 0.55);
-}
-</style>

@@ -1,13 +1,11 @@
 # Doctor
 
-本页帮助你用 `rcctl doctor` 找出损坏的存储、缺失的运行时 <KubernetesPod />、过期的状态、删除阻塞以及 <RcRuntimeDefinition /> 问题。
-
-`rcctl doctor` 是只读的：它从不删除、更新或 patch 任何对象。当 <RcWorkspace /> 迟迟没有就绪、对象无法删除时运行它，并在每次升级 `rc` 之前运行它。
+`rcctl doctor` 对单个<KubernetesNamespace>命名空间</KubernetesNamespace>或整个集群执行只读诊断，不删除、更新或 patch 任何对象，用于快速定位损坏的存储、缺失的运行时 <KubernetesPod />、过期状态、删除阻塞与 <RcRuntimeDefinition /> 冲突。在 <RcWorkspace /> 无法就绪、对象卡在删除阶段以及每次升级 `rc` 前均可运行。
 
 ## 前提条件 {#prerequisites}
 
-- 对要检查的<KubernetesNamespace>命名空间</KubernetesNamespace>有读取权限的 `rcctl`。见[安装 `rcctl`](../deploy/installation.md#install-rcctl)。
-- 升级之前：目标版本的 `rcctl`。
+- 具备目标<KubernetesNamespace>命名空间</KubernetesNamespace>读取权限的 <Rcctl />（[安装 `rcctl`](../deploy/installation.md#install-rcctl)）。
+- 升级前：目标版本对应的 `rcctl` 二进制文件。
 
 ## 运行 doctor {#run-doctor}
 
@@ -16,78 +14,78 @@ rcctl -n development doctor
 rcctl doctor -A -o json
 ```
 
-| 参数 | 含义 | 默认值 |
+| 参数 | 说明 | 默认值 |
 | --- | --- | --- |
-| `-n`、`-A`（`--all-namespaces`） | 一个命名空间，或所有命名空间。缺少权限的部分显示为 `unknown`。 | 当前命名空间 |
-| `-o`（`--output`） | `table`、`wide`、`json` 或 `yaml` | |
-| `--large-pvc` | 报告请求容量达到或超过该值的 <KubernetesPVC />（不是实际用量） | `100Gi` |
-| `--unhealthy-for` | 某个状况持续不健康多久之后才报告 | `30m` |
-| `--unused-for` | <RcWorktree /> 的最短存在时间和执行不活跃时间。这并不能证明数据可以安全删除。 | `168h` |
-| `--manager-namespace`、`--manager-configmap`、`--manager-configmap-key` | 从哪里读取管理器配置 | `rc-system`、`rc-manager-config`、`config.yaml` |
+| `-n`、`-A`（`--all-namespaces`） | 检查单个或全部命名空间；无权读取的资源类型报告 `unknown`。 | 当前命名空间 |
+| `-o`（`--output`） | 输出格式：`table`、`wide`、`json` 或 `yaml`。 | |
+| `--large-pvc` | 标记请求容量不低于该阈值的 <KubernetesPVC />（按请求值统计，非实际磁盘用量）。 | `100Gi` |
+| `--unhealthy-for` | 异常状态持续达到该时长后报告 `LongUnhealthy`。 | `30m` |
+| `--unused-for` | <RcWorktree /> 存续时长与执行不活跃阈值（仅供参考，不代表数据可安全删除）。 | `168h` |
+| `--manager-namespace`、`--manager-configmap`、`--manager-configmap-key` | 读取 `rc-manager-config` 的位置。 | `rc-system`、`rc-manager-config`、`config.yaml` |
 
-警告和提示输出到 stderr。结构化的 stdout 只包含一个文档。
+警告与提示输出至 stderr；结构化 stdout 仅输出单个文档。
 
 ## doctor 报告什么 {#what-doctor-reports}
 
-Doctor 报告运行时和存储故障、引用关系、属主身份、删除阻塞以及 <KubernetesPVC /> 请求。请求容量不等于实际用量，也不等于可回收的存储。缺少权限的部分保持为 `unknown`；但只要另一种资源能成功列出，仍然可以证明它所引用的依赖不存在。
+Doctor 检查运行时与存储故障、对象引用、属主关系、删除阻塞及 <KubernetesPVC /> 容量请求（请求容量不等于实际占用或可回收空间）。因 RBAC 缺失而无法列出的资源保持 `unknown`；若另一类资源可正常列出，仍可据此判定其所引用的依赖缺失。
 
-Doctor 读取控制器在 status 中发布的决策，不会在客户端重新推导：
+Doctor 直接采信控制器写入 status 的判定结论，不在客户端重复推导：
 
-| 发现 | 来源 |
+| 发现项 | 状态来源 |
 | --- | --- |
 | `MissingStorage`、`PVCConflict` | `StorageReady`（<RcWorkspace />、<RcWorkspaceEnvironment />、<RcRepository />）或 `VolumeReady`（<RcWorktree />），原因为 `VolumeClaimLost` 或 `VolumeClaimConflict` |
-| `MissingRuntime`、`TerminalRuntimePod` | Workspace 的 `RuntimeReady`，原因为 `RuntimeMissing` 或 `RuntimeTerminal`。消息说明运行时是已完成还是失败，以及原因。`Ready` 可能先列出别的状况，所以 doctor 读取 `RuntimeReady` |
-| `DeletionPending`、`DeletionBlocker` | `DeletionBlocked`（Workspace、Worktree、Repository）：原因、消息以及距上次转换的时间。其他资源类型，以及控制器写入该状况之前的这些类型，改为显示它们的 finalizer |
-| `StorageUnpublished` | status 中没有给出 PVC。Doctor 从不根据对象名称推测 PVC 名称 |
-| 执行完成时间 | <RcWorkspaceExec />、<RcWorktreeExec />、<RcRepositoryExec /> 和 <RcRepositorySync /> 上的 `status.completedAt` |
-| Workspace 证据 `idle-suspend-at`、`delete-at`、`active-executions` | `status.lifecycle`；`none` 表示没有安排自动操作 |
+| `MissingRuntime`、`TerminalRuntimePod` | Workspace 的 `RuntimeReady`，原因为 `RuntimeMissing` 或 `RuntimeTerminal`（消息区分正常退出与失败及具体原因；直接读取 `RuntimeReady` 以免被 `Ready` 中的其他条件遮蔽） |
+| `DeletionPending`、`DeletionBlocker` | `DeletionBlocked`（Workspace、Worktree、Repository）：原因、消息及距上次转换时长；其他资源类型（或控制器尚未写入该条件时）回退展示其 finalizer |
+| `StorageUnpublished` | status 未记录 PVC 名称；doctor 从不按对象名推测 PVC 名 |
+| 执行完成时间 | <RcWorkspaceExec />、<RcWorktreeExec />、<RcRepositoryExec /> 与 <RcRepositorySync /> 的 `status.completedAt` |
+| Workspace 生命周期证据（`idle-suspend-at`、`delete-at`、`active-executions`） | `status.lifecycle`（`none` 表示当前无计划自动动作） |
 
-以下检查保留在客户端，因为 status 无法报告它们：
+以下检查因控制器 status 无法覆盖而保留在客户端执行：
 
-- 对 status 中给出的 PVC 和 <KubernetesPod /> 做一次存在性检查。如果该对象不存在，即使 `Ready` 为 `True`，doctor 也会报告 `MissingStorage` 或 `MissingRuntime`：status 可能已过期，或者控制器可能已停止运行。
-- 当 `status.observedGeneration` 低于 generation 时报告 `StaleStatus`。
-- 没有属主引用的 PVC，以及能否从 rc 资源追溯到它们。
-- 对 RBAC 隐藏的资源类型报告 `VisibilityUnknown`、`RuntimeUnknown` 和 `StorageUnknown`。
-- 阈值类检查：`LongUnhealthy`、`LargeStorageRequest`，以及来自 PVC 事件的 `ProvisioningFailure`。
+- **存活校验：** 核验 status 中引用的 PVC 与 <KubernetesPod /> 是否实际存在；若对象缺失，即使 `Ready=True`（状态过期或控制器停机）仍报告 `MissingStorage` 或 `MissingRuntime`。
+- **Generation 滞后：** `status.observedGeneration < metadata.generation` 时报告 `StaleStatus`。
+- **孤立卷与可达性：** 标出缺少 owner reference 的 PVC，并检查从 rc 资源出发的可达性。
+- **RBAC 可见性缺口：** 对权限隐藏的资源类型报告 `VisibilityUnknown`、`RuntimeUnknown` 与 `StorageUnknown`。
+- **阈值与事件：** 基于 PVC Events 与阈值输出 `LongUnhealthy`、`LargeStorageRequest` 与 `ProvisioningFailure`。
 
 ## 升级前检查 RuntimeDefinition {#check-runtimedefinitions-before-an-upgrade}
 
-Doctor 还会用你所运行的 `rcctl` 版本中的解析器检查 [RuntimeDefinition](../../configuration/runtime-definitions.md)。请在升级管理器之前，运行目标版本的 `rcctl`：
+Doctor 使用当前运行 `rcctl` 内置的解析器评估 [RuntimeDefinition](../../configuration/runtime-definitions.md)。升级 manager 前，先用目标版本 `rcctl` 执行预检：
 
 ```sh
 rcctl doctor -A
 rcctl doctor -A --manager-namespace rc-system --manager-configmap rc-manager-config
 ```
 
-RuntimeDefinition 不再叠加。每个工作负载只应用一个定义：选中它的定义中优先级最高的那个。定义与工作负载之间的冲突会导致解析失败。Doctor 报告会发生哪些变化：
+RuntimeDefinition 不再叠加：每个工作负载仅匹配优先级最高的单个定义，定义与工作负载间的字段冲突会导致解析失败。
 
-| 发现 | 含义 | 修复 |
+| 发现项 | 含义 | 修复方式 |
 | --- | --- | --- |
-| `RuntimeDefinitionTie` | 两个或更多定义以相同的最高优先级选中该 <RcWorkspace /> 或 <RcDevice />。它无法启动；正在运行的会保留 <KubernetesPod />，但报告 `RuntimeResolved=False` | 提高其中一个定义的优先级，或收窄 `spec.match` |
-| `RuntimeSchedulingConflict` | 应用的定义和工作负载把同一个 `nodeSelector` 键设为不同的值，或都设置了 `affinity`，或设置了不同的 `hostUsers` | 从其中一方删除该字段 |
-| `RuntimeResolutionRejected` | 解析器因其他原因拒绝该工作负载，例如运行时不提供某个 Feature | 阅读消息中的原因 |
-| `RuntimeDefinitionStacking` | 多个定义选中该工作负载。只有列出的第一个生效；只由其他定义设置的字段不再作用于它 | 把这些定义合并为每个目标一个 |
-| `RuntimeDefinitionInvalid` | 该定义在此版本中验证失败（例如 `match.when` 无法编译）。它不会成为候选 | 修复该定义 |
-| `RuntimeDefinitionNotAccepted` | 集群报告 `Accepted=False`，但该定义在此版本中有效。管理器可能运行的是另一个版本 | 检查管理器版本 |
-| `RuntimeDefinitionNotValidated` | 还没有 RuntimeDefinition 控制器验证过当前 generation。升级前出现这种情况是正常的 | 无需处理 |
-| `LegacyDockerPlacement` | 管理器配置仍然设置了已被移除的 `docker.nodeSelector` 或 `docker.tolerations` | 把调度要求写成一个匹配 <TechDocker /> 运行时构建的 RuntimeDefinition |
-| `ManagerConfigUnavailable` | Doctor 无法读取或解码管理器配置，因此使用了内置默认值 | 检查 `--manager-namespace` 和 `--manager-configmap` |
+| `RuntimeDefinitionTie` | 多个定义以相同最高优先级命中同一 <RcWorkspace /> 或 <RcDevice />。新负载无法启动，运行中负载保留当前 <KubernetesPod /> 但报告 `RuntimeResolved=False`。 | 提高其一优先级或收窄 `spec.match`。 |
+| `RuntimeSchedulingConflict` | 生效定义与工作负载在同一 `nodeSelector` 键上取值冲突、同时配置 `affinity`，或 `hostUsers` 不一致。 | 从其中一侧移除冲突字段。 |
+| `RuntimeResolutionRejected` | 解析器因其他原因拒绝该负载（例如请求的 Feature 不受运行时支持）。 | 按消息中的具体原因修正。 |
+| `RuntimeDefinitionStacking` | 多个定义同时命中工作负载；仅首个定义生效，其余定义独有的字段将不再注入。 | 按目标合并为单个定义。 |
+| `RuntimeDefinitionInvalid` | 定义在新版本校验不通过（如 `match.when` 无法编译），不参与候选。 | 修复定义 spec。 |
+| `RuntimeDefinitionNotAccepted` | 集群标记 `Accepted=False`，但新版本判定合法（通常因线上 manager 版本不同）。 | 核对运行中的 manager 版本。 |
+| `RuntimeDefinitionNotValidated` | 尚无 RuntimeDefinition 控制器校验当前 generation（升级前属正常现象）。 | 无需处理。 |
+| `LegacyDockerPlacement` | manager 配置仍保留已移除的 `docker.nodeSelector` 或 `docker.tolerations`。 | 迁移为匹配 <TechDocker /> 运行时的 RuntimeDefinition。 |
+| `ManagerConfigUnavailable` | Doctor 无法读取或解码 `rc-manager-config`，已回退至内置默认值。 | 检查 `--manager-namespace` 与 `--manager-configmap`。 |
 
-这些检查的工作方式：
+解析检查机制：
 
-- Doctor 自己验证每个定义，不信任它的 `Accepted` 状况，因为运行旧版管理器的集群没有 RuntimeDefinition 控制器。
-- 它从 <KubernetesConfigMap /> 读取管理器配置，看不到管理器的命令行参数。它在报告已移除的 Docker 调度字段之后会忽略它们，因此其他设置仍然生效。
-- 它用与控制器相同的代码解析每个 Workspace 和 Device，并把 status 中给出了运行时 Pod 的 Workspace 视为正在运行。
-- 运行时相关的发现位于 JSON 和 YAML 输出的 `runtime` 下。
+- **本地独立校验：** 逐一本地验证定义而不依赖 `Accepted` 条件，以兼容尚未部署 RuntimeDefinition 控制器的旧版集群。
+- **仅读取 ConfigMap：** 从 <KubernetesConfigMap /> 读取配置（无法感知 manager CLI 参数）；报告已移除的 Docker 调度字段后会跳过它们，继续解析其余配置。
+- **与控制器同源：** 复用与控制器完全一致的解析代码评估每个 Workspace 与 Device，并将 status 中记录了运行时 Pod 的 Workspace 视为运行中。
+- **结构化输出：** JSON 与 YAML 输出中，运行时相关发现归类于 `runtime` 键下。
 
-`rcctl workspace get` 和 `rcctl device get` 显示每个工作负载记录在 `status.runtime` 中的 <RcResolvedRuntime />，以及它的 `RuntimeResolved` 和 `Outdated` 状况。
+通过 `rcctl workspace get` 与 `rcctl device get` 可查看工作负载记录在 `status.runtime` 中的 <RcResolvedRuntime /> 及 `RuntimeResolved`、`Outdated` 条件。
 
-执行历史不属于 doctor 或清理的范围：每个 Workspace 的 <RcKube>supervisor</RcKube> 负责保留和裁剪它，`rcctl ps -a` 可以列出它。见 [`design/workspace-exec-history.md`](../../../../design/workspace-exec-history.md)。
+执行历史不属于 doctor 巡检或清理范畴：由各 Workspace 内的 <RcKube>supervisor</RcKube> 维护与裁剪，通过 `rcctl ps -a` 查看（[`design/workspace-exec-history.md`](../../../../design/workspace-exec-history.md)）。
 
-`rcctl` 的测试（`go test ./internal/rcctl/...`）使用一个拒绝所有非 GET 请求的本地 HTTP 夹具，没有测试会使用真实集群。
+`rcctl` 单元测试（`go test ./internal/rcctl/...`）通过拒绝一切非 GET 请求的本地 HTTP 夹具强制保障只读契约。
 
 ## 后续步骤 {#next-steps}
 
-- [镜像仓库与升级](registries-and-upgrades.md#upgrade-rc)：完整的升级步骤。
-- [可观测性](observability.md)：指向问题的指标和告警。
-- [命令行界面](../cli/README.md)：查看 <RcWorkspace /> 和进程。
+- [镜像仓库与升级](registries-and-upgrades.md#upgrade-rc)：完整升级操作手册。
+- [可观测性](observability.md)：定位异常资源的指标与告警。
+- [命令行界面](../cli/README.md)：查看 <RcWorkspace /> 与执行进程。

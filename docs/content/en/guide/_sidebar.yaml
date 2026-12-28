@@ -1,8 +1,8 @@
 icon: i-lucide-book-open
 order:
   - get-started
-  - environments
   - deploy
   - operate
   - connect
+  - environments
   - cli

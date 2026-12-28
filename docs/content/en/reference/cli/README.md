@@ -1,18 +1,19 @@
 # Command Line
 
-rc ships three binaries. Each page below is generated from the binary's command tree and lists every command, its usage, aliases, examples, and flags.
+rc ships three binaries. Each reference page is generated from the binary's command tree and documents every command, alias, example, and flag.
 
-| Binary | Who runs it | Where it runs | Reference |
+| Binary | Invoked by | Runs on | Reference |
 | --- | --- | --- | --- |
-| `rcctl` | You, or an agent acting for you | Your machine or CI, with a kubeconfig | [rcctl](rcctl.md) |
-| `rc-manager` | The Helm chart, as `/manager` in the controller image | The `rc-controller-manager` Deployment, and the optional Data Plane Gateway Deployment (`/manager data-plane-gateway`) | [rc-manager](rc-manager.md) |
-| `rc-kube` | rc itself | Every Workspace runtime Pod, as the Pod's entry point; the manager and `rcctl` run its subcommands through Pod exec | [rc-kube](rc-kube.md) |
+| <Rcctl /> (`rcctl`) | Users, agents, operators | Local host or CI with a kubeconfig | [rcctl](rcctl.md) |
+| <RcManager>rc-manager</RcManager> | <TechHelm>Helm chart</TechHelm>, as `/manager` in the controller image | `rc-controller-manager` <KubernetesDeployment /> and optional <RcSandboxGateway /> Deployment (`/manager data-plane-gateway`) | [rc-manager](rc-manager.md) |
+| <RcKube /> (`rc-kube`) | rc runtime | Entry point of every <RcWorkspacePod />; invoked via Pod exec by the manager and `rcctl` | [rc-kube](rc-kube.md) |
 
-Most users only need `rcctl`. Operators set `rc-manager` flags through the Helm chart (`extraArgs`) or, for most settings, through the [manager configuration](../../configuration/manager-config.md). `rc-kube` is documented so that you can read what rc runs in a Pod; you do not call it directly.
+- **Daily usage:** Most users only run `rcctl`.
+- **Operator settings:** Configure `rc-manager` via [rc-manager-config](../../configuration/manager-config.md) or Helm `extraArgs`.
+- **In-Pod internals:** `rc-kube` is documented for inspection and troubleshooting rather than direct invocation.
+- **Installed help:** Every command supports `-h` / `--help` matching the installed binary version.
 
-Every command accepts `-h` or `--help`, which prints the same information as these pages for the binary you have installed.
-
-## See also
+## See also {#see-also}
 
 - [Helm Values](../helm-values.md)
 - [Custom Resources](../crds/README.md)

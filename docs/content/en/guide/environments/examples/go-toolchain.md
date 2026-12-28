@@ -1,8 +1,6 @@
 # A Go toolchain with proto and mise {#example-go-toolchain}
 
-Goal: a `go` <RcPrefixEnvironment /> with a pinned <TechGo /> release from a `proto`
-overlay, plus `golangci-lint` and `buf` from a `mise` overlay, so every
-Go <RcWorkspace /> builds and lints with the same versions.
+Pin one <TechGo /> release alongside matching linters (`golangci-lint`, `buf`) in a shared `go` <RcPrefixEnvironment /> so every Go <RcWorkspace /> builds and lints identically. This recipe combines a `proto` overlay for Go with a `mise` overlay for CLI tooling.
 
 ## Prerequisites {#prerequisites}
 
@@ -10,25 +8,24 @@ Go <RcWorkspace /> builds and lints with the same versions.
 kubectl get storageclass">
 <Prerequisite title="rcctl reaches the namespace" command="rcctl -n <namespace> env list">
 
-`rcctl` is installed and your kubeconfig points at the cluster. See [Command Line Interface](../../cli/README.md#install).
+Ensure <Rcctl /> is installed and your kubeconfig points at the target cluster. See [Command Line Interface](../../cli/README.md#install).
 
 </Prerequisite>
 <Prerequisite title="A StorageClass that can clone volumes" command="kubectl get storageclass">
 
-A <KubernetesCSI>CSI driver</KubernetesCSI> must provision it. Pass it with `--storage-class`, or make it the default. Kind's `standard` class cannot clone. See [StorageClass requirements](../../operate/storage-volumes.md#storageclass-requirements).
+Use a <KubernetesStorageClass /> backed by a <KubernetesCSI>CSI driver</KubernetesCSI> that supports <KubernetesCSIVolumeClone>volume cloning</KubernetesCSIVolumeClone> (pass it via `--storage-class` or set it as default; Kind's `standard` class cannot clone). See [StorageClass requirements](../../operate/storage-volumes.md#storageclass-requirements).
 
 </Prerequisite>
 <Prerequisite title="Build Pods can reach the package sources">
 
-A build downloads what the <RcEnvSpec /> names, such as conda-forge packages or tool releases, from inside the cluster.
+Each <RcEnvironmentBuild>environment build</RcEnvironmentBuild> downloads what the <RcEnvSpec /> declares (such as conda-forge packages or tool releases) from inside the cluster.
 
 </Prerequisite>
 </Prerequisites>
 
 ## Steps {#steps}
 
-1. Write the <RcEnvSpec />. Each overlay installs into its own directory under
-   `/opt/rc/envs/go`, and <RcActivation>activation</RcActivation> puts its `bin` directories on `PATH`:
+1. Write the <RcEnvSpec />. Each overlay installs into its own directory under `/opt/rc/envs/go`, and <RcActivation>activation</RcActivation> places both `bin` directories on `PATH`:
 
    ```yaml
    # go.envspec.yaml
@@ -59,11 +56,8 @@ A build downloads what the <RcEnvSpec /> names, such as conda-forge packages or 
        - /home/agent/go/bin
    ```
 
-   - `GOTOOLCHAIN=local` stops `go` from downloading another toolchain when a
-     `go.mod` asks for a newer one, so the pinned version is what runs.
-   - The Prefix directory is read-only in <RcWorkspace>Workspaces</RcWorkspace>. `go install` writes to
-     `GOPATH`, which defaults to `~/go` in the writable home, so
-     `/home/agent/go/bin` goes on `PATH`.
+   - `GOTOOLCHAIN=local` prevents `go` from auto-downloading a newer toolchain when `go.mod` requests one, ensuring the pinned release runs.
+   - Prefix directories are read-only inside <RcWorkspace>Workspaces</RcWorkspace>. Because `go install` writes to `GOPATH` (`~/go` in the writable home by default), prepending `/home/agent/go/bin` keeps user-installed binaries on `PATH`.
 
 2. Create and build the <RcWorkspaceEnvironment>Environment</RcWorkspaceEnvironment>:
 
@@ -72,7 +66,7 @@ A build downloads what the <RcEnvSpec /> names, such as conda-forge packages or 
    rcctl -n development env build go --file go.envspec.yaml --wait
    ```
 
-3. Attach it as the default and check the versions:
+3. Attach `go` as the default environment and verify the installed versions:
 
    ```sh
    rcctl -n development workspace create api \
@@ -85,13 +79,11 @@ A build downloads what the <RcEnvSpec /> names, such as conda-forge packages or 
    rcctl -n development exec api -- buf --version
    ```
 
-To bump Go, change `.prototools`, run `env build` again, and create new
-Workspaces from the new <RcEnvironmentRevision>revision</RcEnvironmentRevision>. Instead of the `mise` overlay, you can list
-the tools under `userSpace.tools` (with `toolManager: mise`).
-In a <RcPrefixEnvironment /> they install into `/opt/rc/envs/go/.tools`.
+- **Upgrading Go:** Update `.prototools`, re-run `env build`, and create new Workspaces from the resulting <RcEnvironmentRevision>revision</RcEnvironmentRevision>.
+- **Without a `mise` overlay:** You can declare the same tools directly under `userSpace.tools` with `toolManager: mise`; in a <RcPrefixEnvironment />, they install into `/opt/rc/envs/go/.tools`.
 
 ## Next steps {#next-steps}
 
-- [Examples](README.md): the other examples.
-- [Attach environments to a Workspace](../use.md#attach-environments-to-a-workspace): how Workspaces use Environments.
-- [EnvSpec reference](../../../reference/envspec.md): every field of the file.
+- [Examples](README.md): the other environment recipes.
+- [Attach environments to a Workspace](../use.md#attach-environments-to-a-workspace): how Workspaces mount and activate Environments.
+- [EnvSpec reference](../../../reference/envspec.md): full schema for every field.

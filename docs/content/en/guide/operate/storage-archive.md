@@ -1,20 +1,10 @@
 # Storage Archives
 
-This page explains how rc archives the home volume of a suspended <RcWorkspace />,
-how it restores it on the next start, and how to set it up.
-
-When a Workspace suspends, its <KubernetesPod /> stops but its home <KubernetesPVC /> stays bound. That
-costs storage, and with node-local storage (such as TopoLVM on NVMe) it also
-keeps the PVC tied to one <KubernetesNode>node</KubernetesNode>. A storage archive goes one step further: after
-a grace period, rc copies the home volume to <TechS3 /> or to a <KubernetesCSI /> <KubernetesVolumeSnapshot />,
-deletes the PVC, and restores it when the Workspace starts again.
-
-Archiving is optional, and it is <TechLinux /> only.
+When a <RcWorkspace /> suspends, its <KubernetesPod /> terminates while its home <KubernetesPVC /> stays bound—consuming storage and, on node-local volumes (such as TopoLVM on NVMe), pinning the PVC to one <KubernetesNode>node</KubernetesNode>. Optional <RcStorageArchive>storage archiving</RcStorageArchive> (<TechLinux /> only) copies the home volume to <TechS3 /> or a <KubernetesCSI /> <KubernetesVolumeSnapshot /> after a grace period, deletes the PVC so nodes can scale down, and restores the volume on the next start.
 
 ## Prerequisites {#prerequisites}
 
-The commands are read-only. They assume the <TechHelm /> release `rc` in the
-namespace `rc-system`. Check the items for the format you plan to use.
+All checks below are read-only and assume the <TechHelm /> release `rc` in <KubernetesNamespace>namespace</KubernetesNamespace> `rc-system`. Verify the items for your target archive format.
 
 <Prerequisites>
 <Prerequisite title="rc is installed" command="kubectl -n rc-system get deploy rc-controller-manager" />
@@ -41,9 +31,9 @@ The <KubernetesCSI /> snapshot controller must also run, and the class must matc
 </Prerequisite>
 </Prerequisites>
 
-## How archiving works
+## How archiving works {#how-archiving-works}
 
-### The lifecycle
+### The lifecycle {#the-lifecycle}
 
 ```mermaid
 flowchart TD
@@ -56,118 +46,79 @@ flowchart TD
   S --> A
 ```
 
-`status.storageArchive.state` on the <RcWorkspace /> shows the state:
-`Active`, `WarmSuspended`, `Archiving`, `Archived`, or `Restoring`.
-`status.storageArchive.snapshotID` names the latest verified archive, and
-`lastError` holds the latest failure.
+`status.storageArchive.state` tracks the phase (`Active`, `WarmSuspended`, `Archiving`, `Archived`, `Restoring`); `snapshotID` records the latest verified archive and `lastError` holds the latest failure.
 
-Step by step:
-
-1. **Suspend.** The Workspace suspends for any reason: `spec.idleTimeout`,
-   `spec.maxRunDuration`, or `rcctl workspace stop`. Its <KubernetesPod /> is deleted. The
-   home <KubernetesPVC /> stays.
-2. **Warm suspend.** For the <TechS3 /> formats, rc first starts a tiny hold Pod
-   (image `storageArchive.holdImage`, `registry.k8s.io/pause` by default) on
-   the <KubernetesNode>node</KubernetesNode> of the home PVC, with the annotation
-   `karpenter.sh/do-not-disrupt: "true"`. It keeps an autoscaler from removing
-   the node while the PVC is still there. A wake during this window is fast:
-   the PVC is still bound. The `volume-snapshot` format needs no hold Pod,
-   because it is meant for network-attached volumes.
-3. **Archive.** When `afterSuspended` has passed (default `1h`), rc archives
-   the home volume:
-   - `kopia`: a <KubernetesJob /> takes an incremental Kopia snapshot to S3.
-   - `ext4-block`: a Job streams the allocated ext4 blocks of the raw device
-     to S3, compressed with zstd.
+1. **Suspend:** Triggered by `spec.idleTimeout`, `spec.maxRunDuration`, or `rcctl workspace stop`. The <KubernetesPod /> stops while the home <KubernetesPVC /> remains bound.
+2. **Warm suspend:** For <TechS3 /> formats, rc schedules a lightweight hold Pod (`storageArchive.holdImage`, default `registry.k8s.io/pause`) on the PVC's <KubernetesNode>node</KubernetesNode> with `karpenter.sh/do-not-disrupt: "true"` so autoscalers do not evict the node before archival. Waking during this window reuses the bound PVC immediately. `volume-snapshot` skips the hold Pod because it targets network-attached volumes.
+3. **Archive:** After `afterSuspended` (default `1h`), rc snapshots the home volume:
+   - `kopia`: a <KubernetesJob /> pushes an incremental Kopia snapshot to S3.
+   - `ext4-block`: a Job streams zstd-compressed allocated ext4 blocks from the raw device to S3.
    - `volume-snapshot`: rc creates a <KubernetesCSI /> `VolumeSnapshot` of the home PVC.
-4. **Release.** After rc records the archive in status, it deletes the home
-   PVC (with a UID precondition, so it never deletes a replacement), the
-   ephemeral <TechDocker /> PVC, the hold Pod, and the archive Jobs. The node can
-   now scale down.
-5. **Restore.** On the next start, rc rebuilds the home PVC before the
-   Workspace Pod runs. See [Restore](#restore).
+4. **Release:** Once the verified archive is recorded in status, rc deletes the home PVC (using a UID precondition so a replacement PVC is never deleted), the ephemeral <TechDocker /> PVC, the hold Pod, and archive Jobs. The node is then free to scale down.
+5. **Restore:** On the next start, rc rebuilds the home PVC before starting the Workspace Pod ([Restore](#restore)).
 
-A start at any point cancels a hold Pod or a running archive Job first, so the
-Workspace never runs against a half-written archive.
+Starting a Workspace at any stage cancels the hold Pod or in-flight archive Job first, preventing runs against a partial archive.
 
-Sources: [`internal/objects/workspaces/workspace/archive.go`](../../../../../internal/objects/workspaces/workspace/archive.go),
-[`internal/objects/workspaces/archive/`](../../../../../internal/objects/workspaces/archive/).
+Sources: [`internal/objects/workspaces/workspace/archive.go`](../../../../../internal/objects/workspaces/workspace/archive.go), [`internal/objects/workspaces/archive/`](../../../../../internal/objects/workspaces/archive/).
 
-### What is archived
+### What is archived {#what-is-archived}
 
-| Volume | Archived? | What happens on archive |
+| Volume | Archived? | Behavior on archive |
 | --- | --- | --- |
-| Home volume (`/home/agent`) | Yes | Copied to the archive, then the PVC is deleted. |
-| Ephemeral Docker volume (`<workspace>-docker-ephemeral`) | No | Deleted. Images and containers in it are lost. |
-| Persistent Docker volume (`spec.docker.volume`) | No | Kept as it is. |
-| <RcWorktree /> mounts, <RcPrefixEnvironment /> copies | No | Kept as they are. |
+| Home volume (`/home/agent`) | Yes | Copied to archive, then PVC deleted. |
+| Ephemeral Docker volume (`<workspace>-docker-ephemeral`) | No | Deleted; cached images and containers are dropped. |
+| Persistent Docker volume (`spec.docker.volume`) | No | Kept unchanged. |
+| <RcWorktree /> mounts, <RcPrefixEnvironment /> copies | No | Kept unchanged. |
 
-The `kopia` format skips caches that can be rebuilt: directories with a
-`CACHEDIR.TAG`, and `.cache`, `.npm/_cacache`, `.pnpm-store`,
-`.cargo/registry/cache`, and `__pycache__`
-([`kopia_push.sh`](../../../../../internal/objects/workspaces/archive/scripts/kopia_push.sh)).
-`ext4-block` and `volume-snapshot` copy the whole volume.
+- **`kopia` cache exclusions:** Skips directories containing `CACHEDIR.TAG`, plus `.cache`, `.npm/_cacache`, `.pnpm-store`, `.cargo/registry/cache`, and `__pycache__` ([`kopia_push.sh`](../../../../../internal/objects/workspaces/archive/scripts/kopia_push.sh)).
+- **Full-volume formats:** `ext4-block` and `volume-snapshot` archive the entire volume without exclusions.
 
-### The archive formats
+### The archive formats {#the-archive-formats}
 
 | | `kopia` | `ext4-block` | `volume-snapshot` |
 | --- | --- | --- | --- |
-| Stores | File-level incremental snapshots | Allocated ext4 blocks, compressed with zstd | CSI `VolumeSnapshot` objects (for example EBS snapshots) |
-| Where | S3 | S3 | Your CSI driver's snapshot storage |
-| Home volume mode | `Filesystem` or `Block` | `Block` only. A `Filesystem` home falls back to `kopia`. | Either. The restore keeps the source mode. |
-| Archive work | A Job runs `kopia snapshot create` | A Job runs `e2fsck`, then `partclone.ext4` piped to `zstd` and `aws s3 cp` | The CSI driver takes the snapshot |
-| Restore | `restore-home` init container (`restoreMode: pod`) or a Job (`restoreMode: job`) | Always a Job | A new PVC with the snapshot as `dataSource`. No Jobs. |
-| Restore time grows with | Files and bytes | Allocated blocks | Depends on the driver (some load lazily) |
-| Encryption | Kopia encrypts with a per-Workspace password derived from `RC_ARCHIVE_REPO_PASSWORD_SECRET` | None in rc. Use bucket encryption (SSE-S3 or KMS). | Your storage backend's |
-| Kept per Workspace | Latest 5 snapshots | Latest 5 objects | `keepLatest` (default `2`, `1` to `10`) |
-| Best for | `runc` and <TechGvisor /> with `Filesystem` homes | <TechKata>Kata</TechKata> with `Block` homes; many small files | Clouds with network block storage and snapshots |
+| Stores | File-level incremental snapshots | zstd-compressed allocated ext4 blocks | CSI `VolumeSnapshot` objects (e.g., EBS snapshots) |
+| Backend | S3 | S3 | CSI driver's snapshot store |
+| Home volume mode | `Filesystem` or `Block` | `Block` only (`Filesystem` falls back to `kopia`) | Either (restore preserves source mode) |
+| Archive mechanism | Job runs `kopia snapshot create` | Job runs `e2fsck`, then `partclone.ext4` piped to `zstd` and `aws s3 cp` | CSI driver snapshot |
+| Restore mechanism | `restore-home` init container (`restoreMode: pod`) or Job (`restoreMode: job`) | Always a Job | New PVC with snapshot `dataSource` (no Jobs) |
+| Restore time scales with | Files and bytes | Allocated blocks | Driver behavior (some lazy-load) |
+| Encryption | Kopia per-Workspace password derived from `RC_ARCHIVE_REPO_PASSWORD_SECRET` | None in rc—enforce bucket encryption (SSE-S3 or KMS) | Storage backend encryption |
+| Retention per Workspace | Latest 5 snapshots | Latest 5 objects | `keepLatest` (default `2`, range `1`–`10`) |
+| Best for | `runc` and <TechGvisor /> with `Filesystem` homes | <TechKata>Kata</TechKata> with `Block` homes and small-file trees | Cloud network block storage with native snapshots |
 
-Sources: [`kopia_push.sh`](../../../../../internal/objects/workspaces/archive/scripts/kopia_push.sh),
-[`block_push.sh`](../../../../../internal/objects/workspaces/archive/scripts/block_push.sh),
-[`config.go`](../../../../../internal/objects/workspaces/archive/config.go).
+Sources: [`kopia_push.sh`](../../../../../internal/objects/workspaces/archive/scripts/kopia_push.sh), [`block_push.sh`](../../../../../internal/objects/workspaces/archive/scripts/block_push.sh), [`config.go`](../../../../../internal/objects/workspaces/archive/config.go).
 
-### Restore
+### Restore {#restore}
 
-What happens on start depends on the format of the snapshot in
-`status.storageArchive.snapshotID`:
+Restore behavior follows the format recorded in `status.storageArchive.snapshotID`:
 
-| Snapshot | Restore |
+| Snapshot | Restore path |
 | --- | --- |
-| `volume-snapshot` | rc creates the home PVC with the <KubernetesVolumeSnapshot /> as its `dataSource`. With `restoreStorageClassName`, the restored PVC uses that <KubernetesStorageClass />. If provisioning fails (`ProvisioningFailed`) and `fallbackStorageClassName` is set, rc retries with that class. |
-| `kopia`, `restoreMode: pod` | The Workspace Pod gets a `restore-home` init container that restores the snapshot into the new PVC before the runtime starts. |
-| `kopia`, `restoreMode: job` | A separate `runc` Job restores into the new PVC first. Then the Workspace Pod starts. |
-| `ext4-block` | A Job writes the blocks back onto the new `Block` PVC. An `ext4-block` snapshot cannot be restored onto a `Filesystem` PVC. |
+| `volume-snapshot` | Creates the home PVC with the <KubernetesVolumeSnapshot /> as `dataSource`. Uses `restoreStorageClassName` when set; on `ProvisioningFailed`, retries with `fallbackStorageClassName` if configured. |
+| `kopia`, `restoreMode: pod` | Adds a `restore-home` init container to the Workspace Pod to populate the new PVC before the runtime starts. |
+| `kopia`, `restoreMode: job` | Runs a native `runc` Job to populate the new PVC, then starts the Workspace Pod. |
+| `ext4-block` | Runs a Job to stream blocks onto a new `Block` PVC. Cannot restore onto a `Filesystem` PVC. |
 
-The S3 restores use short-lived credentials in a per-Workspace <KubernetesSecret />, which
-rc refreshes while the restore runs and deletes when the Workspace is Ready.
-A failed restore is retried with backoff (reason `RestoreFailed`).
+S3 restores use short-lived credentials stored in a per-Workspace <KubernetesSecret />, refreshed while the restore runs and deleted once the Workspace reaches `Ready`. Failed restores retry with backoff (`RestoreFailed`).
 
-### Retention and cleanup
+### Retention and cleanup {#retention-and-cleanup}
 
-- Each archive replaces the previous one as current. Older archives are
-  pruned to the count in the "Kept per Workspace" row of
-  [The archive formats](#the-archive-formats).
-- Deleting a Workspace deletes its archive Pods and Jobs, its VolumeSnapshots,
-  its credential Secrets, and, when archiving is on, its whole S3 prefix.
-- The S3 prefix of a Workspace is `<clusterName>/<namespace>/<workspace>` by
-  default. `spec.storage.archive.prefix` overrides it.
+- **Pruning:** Each verified archive becomes current and prunes older entries down to the retention count in [The archive formats](#the-archive-formats).
+- **Workspace deletion:** Deletes archive Pods and Jobs, VolumeSnapshots, temporary credential Secrets, and (when archiving is enabled) the Workspace's S3 prefix.
+- **S3 prefix:** Defaults to `<clusterName>/<namespace>/<workspace>`; override per Workspace with `spec.storage.archive.prefix`.
 
-## Turn archiving on
+## Turn archiving on {#turn-archiving-on}
 
-Archiving needs two things: the manager knows where to archive
-(`storageArchive` in `rc-manager-config`), and the <RcWorkspace /> opts in.
+Archiving requires both manager configuration (`storageArchive` in `rc-manager-config`) and per-<RcWorkspace /> opt-in.
 
 ::: warning Each Workspace must opt in
-The `storageArchive` section alone archives nothing. A Workspace is archived
-only when it sets `spec.storage.archive.enabled: true`
-([`archive.Enabled`](../../../../../internal/objects/workspaces/archive/config.go)).
-`rcctl workspace create` has no flag for it, so set it in the manifest or with
-`kubectl patch`. A Workspace whose format resolves to `volume-snapshot` also
-needs `enabled: true`.
+Configuring `storageArchive` alone archives nothing. A Workspace archives only when `spec.storage.archive.enabled: true` is set ([`archive.Enabled`](../../../../../internal/objects/workspaces/archive/config.go)), including for `volume-snapshot`. `rcctl workspace create` has no archive flag—set it in the manifest or via `kubectl patch`.
 :::
 
-### 1. Configure the manager
+### 1. Configure the manager {#_1-configure-the-manager}
 
-S3 with `kopia` (the default format):
+S3 with `kopia` (default format):
 
 ```yaml
 # Helm values. Never put secrets inside managerConfig.config.
@@ -194,7 +145,7 @@ managerConfig:
       restoreMode: pod
 ```
 
-CSI <KubernetesVolumeSnapshot>VolumeSnapshots</KubernetesVolumeSnapshot> instead:
+CSI <KubernetesVolumeSnapshot>VolumeSnapshots</KubernetesVolumeSnapshot>:
 
 ```yaml
 managerConfig:
@@ -209,10 +160,9 @@ managerConfig:
         # fallbackStorageClassName: gp3
 ```
 
-Every field is in the
-[`storageArchive` reference](../../reference/manager-config.md#storagearchive).
+Full schema: [`storageArchive` reference](../../reference/manager-config.md#storagearchive).
 
-### 2. Opt in a Workspace
+### 2. Opt in a Workspace {#_2-opt-in-a-workspace}
 
 ```yaml
 apiVersion: workspaces.rc.ayaka.io/v1alpha1
@@ -229,7 +179,7 @@ spec:
       afterSuspended: 30m        # optional, overrides the manager default
 ```
 
-Or for an existing Workspace:
+Or patch an existing Workspace:
 
 ```sh
 kubectl -n development patch workspace dev --type merge \
@@ -240,19 +190,17 @@ Per-Workspace overrides under `spec.storage.archive`:
 
 | Field | Meaning |
 | --- | --- |
-| `enabled` | Turns archiving on for this Workspace. |
-| `afterSuspended` | Grace period before archiving. `0s` archives right after the suspend. |
-| `prefix` | S3 key prefix. Default `<clusterName>/<namespace>/<workspace>`. |
-| `s3.bucket`, `s3.region` | Another bucket or region. Setting `s3` also keeps this Workspace on <TechS3 /> when the cluster format is `volume-snapshot`. |
-| `volumeSnapshot` | Use CSI VolumeSnapshots for this Workspace, with optional `snapshotClassName`, `keepLatest`, `restoreStorageClassName`, and `fallbackStorageClassName`. |
-| `image`, `imagePullPolicy`, `imagePullSecrets` | The Kopia image for this Workspace's archive and restore containers. |
-| `env`, `resources`, `restoreParallel` | Tuning for the Kopia containers. `restoreParallel` is `1` to `64`. |
+| `enabled` | Enables archiving for this Workspace. |
+| `afterSuspended` | Grace period before archival; `0s` archives immediately on suspend. |
+| `prefix` | S3 key prefix (default `<clusterName>/<namespace>/<workspace>`). |
+| `s3.bucket`, `s3.region` | Alternate bucket or region. Setting `s3` also keeps the Workspace on <TechS3 /> when the cluster default is `volume-snapshot`. |
+| `volumeSnapshot` | Selects CSI VolumeSnapshots for this Workspace (`snapshotClassName`, `keepLatest`, `restoreStorageClassName`, `fallbackStorageClassName`). |
+| `image`, `imagePullPolicy`, `imagePullSecrets` | Kopia image overrides for archive/restore containers. |
+| `env`, `resources`, `restoreParallel` | Kopia container tuning (`restoreParallel` range: `1`–`64`). |
 
-### 3. Route the format and restore mode per runtime
+### 3. Route the format and restore mode per runtime {#_3-route-the-format-and-restore-mode-per-runtime}
 
-In a cluster that mixes runtimes, choose the format by runtime with
-[rollouts](../../configuration/rollouts.md). This example uses `ext4-block`
-for <TechKata>Kata</TechKata> `Block` homes and runs <TechGvisor /> Kopia restores in a native <KubernetesJob />:
+On mixed-runtime clusters, route formats and restore modes through [rollouts](../../configuration/rollouts.md). The snippet below uses `ext4-block` for <TechKata>Kata</TechKata> `Block` homes and runs <TechGvisor /> Kopia restores in native `runc` <KubernetesJob>Jobs</KubernetesJob>:
 
 ```yaml
 managerConfig:
@@ -278,15 +226,12 @@ managerConfig:
             value: job
 ```
 
-`rollouts.archiveAfterSuspended`, `rollouts.archiveRestoreParallel`, and
-`rollouts.archiveKopiaImage` route the other archive settings the same way.
+`rollouts.archiveAfterSuspended`, `rollouts.archiveRestoreParallel`, and `rollouts.archiveKopiaImage` route the remaining archive settings the same way.
 
 <details>
 <summary>Tuning values for large Kopia restores</summary>
 
-Add these fields to the `storageArchive` section of step 1. The rollouts in
-the example above already route Kata to `ext4-block` and gVisor restores to a
-Job.
+Add these fields to `storageArchive` in step 1. The rollouts above already route Kata to `ext4-block` and gVisor restores to a Job.
 
 ```yaml
 managerConfig:
@@ -314,41 +259,27 @@ managerConfig:
 
 ### Why these settings {#why-these-settings}
 
-| Setting | Reason |
+| Setting | Rationale |
 | --- | --- |
-| `gvisor` to `archiveRestoreMode: job` | With `restoreMode: pod`, the Kopia restore runs as an init container inside the gVisor <KubernetesPod />, and the gVisor Sentry intercepts the syscalls for every small file. `job` runs the restore in a separate native `runc` Job before the gVisor Pod starts. |
-| `restoreParallel: 16` | More parallel S3 object fetches during Kopia restores on high-bandwidth <KubernetesNode>nodes</KubernetesNode>. The default is `8`. |
-| `contentCacheMB: 64`, `metadataCacheMB: 256`, `tmpfsSize: 1Gi`, `kopia.resources.limits.memory: 2Gi` | Bounded caches and tmpfs stop large restores from running out of memory or filling node tmpfs. |
-| `afterSuspended: 24h` | Recently suspended Workspaces stay on local NVMe for a fast wake during the workday. Idle Workspaces archive overnight, so Karpenter or another autoscaler can remove nodes. |
+| `gvisor` → `archiveRestoreMode: job` | `restoreMode: pod` runs Kopia as an init container inside the gVisor <KubernetesPod />, routing every small-file syscall through Sentry. `job` runs the restore in a native `runc` Job before the gVisor Pod starts. |
+| `restoreParallel: 16` | Increases concurrent S3 fetches on high-bandwidth <KubernetesNode>nodes</KubernetesNode> (default `8`). |
+| `contentCacheMB: 64`, `metadataCacheMB: 256`, `tmpfsSize: 1Gi`, `kopia.resources.limits.memory: 2Gi` | Caps cache and tmpfs usage so large restores do not OOM or exhaust node tmpfs. |
+| `afterSuspended: 24h` | Keeps daytime suspends on local NVMe for fast wakes, then archives overnight so Karpenter or another autoscaler can reclaim nodes. |
 
 ## Secrets and IAM {#secrets-and-iam}
 
 ::: danger Never put secrets in rc-manager-config
-Inject `RC_ARCHIVE_REPO_PASSWORD_SECRET` and any static <TechS3 /> credentials from a
-Kubernetes <KubernetesSecret /> with the <TechHelm /> values `extraEnv` or `extraEnvFrom`.
+Inject `RC_ARCHIVE_REPO_PASSWORD_SECRET` and any static <TechS3 /> credentials from a <Kubernetes /> <KubernetesSecret /> using <TechHelm /> `extraEnv` or `extraEnvFrom`.
 :::
 
-1. **`RC_ARCHIVE_REPO_PASSWORD_SECRET`**: a high-entropy master secret. rc
-   derives each <RcWorkspace>Workspace's</RcWorkspace> Kopia repository password from it. `kopia` needs
-   it; `ext4-block` works without it. Store it in a Secret (for example
-   `rc-archive-secret` in `rc-system`).
-2. **IAM role** (`serviceAccount.annotations` and
-   `storageArchive.accessRoleARN`):
-   - The controller's IAM role (IRSA or EKS Pod Identity) must be allowed to
-     call `sts:AssumeRole` on `storageArchive.accessRoleARN`. rc passes an
-     inline session policy scoped to each Workspace's S3 prefix, so each
-     archive or restore <KubernetesJob /> can only touch its own prefix.
-   - The controller also needs `s3:ListBucket` and `s3:DeleteObject` to delete
-     the prefix when a Workspace is deleted.
-   - For S3-compatible stores other than AWS (MinIO, R2, Ceph RGW), set
-     `storageArchive.endpoint` and give static credentials in
-     `RC_ARCHIVE_STATIC_ACCESS_KEY_ID` and
-     `RC_ARCHIVE_STATIC_SECRET_ACCESS_KEY`. Set `disableTLS: true` for local
-     development only.
-3. **S3 bucket**: turn on server-side encryption (SSE-S3 or KMS) and block
-   public access. `ext4-block` objects are not encrypted by rc.
+1. **`RC_ARCHIVE_REPO_PASSWORD_SECRET`:** High-entropy master secret stored in a Secret (for example `rc-archive-secret` in `rc-system`). rc derives each <RcWorkspace>Workspace's</RcWorkspace> Kopia repository password from it. Required for `kopia`; unused by `ext4-block`.
+2. **IAM role** (`serviceAccount.annotations` and `storageArchive.accessRoleARN`):
+   - **Scoped STS sessions:** The controller's IAM role (IRSA or EKS Pod Identity) must be permitted to call `sts:AssumeRole` on `storageArchive.accessRoleARN`. rc attaches an inline session policy restricting each archive or restore <KubernetesJob /> to its own Workspace S3 prefix.
+   - **Prefix deletion:** The controller also requires `s3:ListBucket` and `s3:DeleteObject` to clean up prefixes on Workspace deletion.
+   - **Non-AWS S3 stores** (MinIO, R2, Ceph RGW): Set `storageArchive.endpoint` and inject `RC_ARCHIVE_STATIC_ACCESS_KEY_ID` and `RC_ARCHIVE_STATIC_SECRET_ACCESS_KEY`. Restrict `disableTLS: true` to local development.
+3. **S3 bucket hardening:** Enable server-side encryption (SSE-S3 or KMS) and block public access. `ext4-block` objects are not encrypted by rc.
 
-## Verify
+## Verify {#verify}
 
 ```sh
 # Suspend, then watch the state move through WarmSuspended, Archiving, Archived
@@ -366,67 +297,45 @@ kubectl -n development get pvc
 rcctl -n development workspace start dev
 ```
 
-To test without waiting, set `afterSuspended: 0s` on a test <RcWorkspace />.
+Set `afterSuspended: 0s` on a test <RcWorkspace /> to skip the grace window.
 
-## Restore CSI snapshot archives safely
+## Restore CSI snapshot archives safely {#restore-csi-snapshot-archives-safely}
 
-This applies to the `volume-snapshot` format.
+Operational safeguards for the `volume-snapshot` format:
 
-- Upgrade the <RcWorkspace /> <KubernetesCRD /> and the manager RBAC before you roll out a new
-  controller.
-- Before you change the <KubernetesRuntimeClass>runtime class</KubernetesRuntimeClass> of an archived Workspace, check
-  `status.storageArchive.sourceVolumeMode`. A restore keeps the original volume
-  mode, even if the default changed. If the requested mode or runtime conflicts
-  with it, choose a compatible runtime, or migrate the data to a new snapshot
-  before you wake the Workspace.
-- For older archives, the controller reads the bound `VolumeSnapshotContent`
-  with cluster-scoped `get` permission and checks the snapshot identity. If it
-  cannot verify the binding or the mode, check the snapshot controller and its
-  content record before you retry.
+- **Upgrade order:** Apply the updated <RcWorkspace /> <KubernetesCRD /> and manager RBAC before rolling out a new controller.
+- **Volume mode compatibility:** Before changing the <KubernetesRuntimeClass /> of an archived Workspace, check `status.storageArchive.sourceVolumeMode`. Restores preserve the original mode even when cluster defaults change; if the target runtime conflicts with it, pick a compatible runtime or migrate the data to a new snapshot before waking.
+- **Binding verification:** For older archives, the controller reads the bound `VolumeSnapshotContent` using cluster-scoped `get` permission to verify snapshot identity. If verification fails, inspect the snapshot controller and `VolumeSnapshotContent` before retrying.
 
-The behavior is covered by the
-[controller tests](../../../../../internal/controllers/workspaces/workspace/suspend_archive_test.go)
-(`TestVolumeSnapshotArchive`) and the
-[binding checks](../../../../../internal/models/volumesnapshots/volumesnapshots_test.go).
+Coverage: [`suspend_archive_test.go`](../../../../../internal/controllers/workspaces/workspace/suspend_archive_test.go) (`TestVolumeSnapshotArchive`), [`volumesnapshots_test.go`](../../../../../internal/models/volumesnapshots/volumesnapshots_test.go).
 
 ## Run TopoLVM safely {#run-topolvm-safely}
 
-TopoLVM <KubernetesPVC>PVCs</KubernetesPVC> are node-local: each `topolvm-thin` PVC lives on one <KubernetesNode>node</KubernetesNode>.
+TopoLVM <KubernetesPVC>PVCs</KubernetesPVC> (`topolvm-thin`) are node-local and stay bound to a single <KubernetesNode>node</KubernetesNode>.
 
-- **Match tolerations.** If you taint dedicated device node pools, add
-  matching `deviceTolerations` to the `topolvm-node` DaemonSet, so TopoLVM runs
-  on every device node before <RcWorkspacePod>Workspace Pods</RcWorkspacePod> arrive.
+- **Match tolerations:** For tainted dedicated device node pools, add matching `deviceTolerations` to the `topolvm-node` DaemonSet so TopoLVM runs on every device node before <RcWorkspacePod>Workspace Pods</RcWorkspacePod> schedule.
 
 ::: warning Archive before you change placement
-Do not change a Workspace's `nodeSelector`, `tolerations`, or
-`runtimeClassName` while it is `WarmSuspended` with an unarchived local PVC.
-The runtime Pod and the archive helper <KubernetesJob>Jobs</KubernetesJob> then wait for each other forever.
-Wait for the Workspace to reach `Archived` before you move it to another node
-pool.
+Never change `nodeSelector`, `tolerations`, or `runtimeClassName` while a Workspace is `WarmSuspended` with an unarchived local PVC—the runtime Pod and archive helper <KubernetesJob>Jobs</KubernetesJob> will wait on each other indefinitely. Wait until `status.storageArchive.state` reaches `Archived` before moving the Workspace to another node pool.
 :::
 
-With a network-attached `Block` <KubernetesStorageClass /> (such as `democratic-csi` iSCSI,
-OpenEBS, or Ceph RBD with CSI cloning), a PVC is not pinned to one node.
-Workspaces can move between nodes on wake without an archive, so archiving
-becomes optional. Set `defaults.workspace.storage.storageClassName` and
-`docker.storageClass` to that class.
+With a network-attached `Block` <KubernetesStorageClass /> (such as `democratic-csi` iSCSI, OpenEBS, or Ceph RBD with CSI cloning), PVCs are not pinned to a node and Workspaces can reschedule on wake without archiving. Point `defaults.workspace.storage.storageClassName` and `docker.storageClass` to that class if you want archiving to remain optional.
 
-## Troubleshooting
+## Troubleshooting {#troubleshooting}
 
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
-| A suspended <RcWorkspace /> never leaves `WarmSuspended` | `afterSuspended` has not passed, or the Workspace has no `spec.storage.archive.enabled: true`. | Check the Workspace spec and `status.suspendedAt`. |
-| No `status.storageArchive` at all | Archiving is not on for this Workspace, or it is not <TechLinux />. | Set `spec.storage.archive.enabled: true`. |
-| `lastError` is set and the push <KubernetesJob /> failed | Bad bucket, region, IAM, or a missing `RC_ARCHIVE_REPO_PASSWORD_SECRET`. | Read the Job logs (`kubectl logs job/...`). rc retries with backoff. |
-| A start stays in `Restoring` | The restore Job or `restore-home` init container is slow or failing. | Read its logs. On <TechGvisor />, use `archiveRestoreMode: job`. |
-| `cannot restore ext4-block archive snapshot onto a Filesystem home PVC` | The format or home volume mode changed after the archive. | Restore with a `Block` home (a runtime that supports `Block`). |
-| A `volume-snapshot` restore <KubernetesPVC /> stays `Pending` | The <KubernetesStorageClass /> cannot provision from the snapshot. | Set `fallbackStorageClassName`, or check the <KubernetesCSI>CSI driver's</KubernetesCSI> snapshot support. |
+| Suspended <RcWorkspace /> stays in `WarmSuspended` | `afterSuspended` has not elapsed, or `spec.storage.archive.enabled: true` is missing. | Check Workspace spec and `status.suspendedAt`. |
+| `status.storageArchive` is absent | Archiving is disabled on the Workspace, or the Workspace is not <TechLinux />. | Set `spec.storage.archive.enabled: true`. |
+| `lastError` set and push <KubernetesJob /> failed | Invalid bucket, region, IAM policy, or missing `RC_ARCHIVE_REPO_PASSWORD_SECRET`. | Inspect Job logs (`kubectl logs job/...`); rc retries with backoff. |
+| Start stalls in `Restoring` | Restore Job or `restore-home` init container is slow or failing. | Inspect container logs; on <TechGvisor />, switch to `archiveRestoreMode: job`. |
+| `cannot restore ext4-block archive snapshot onto a Filesystem home PVC` | Archive format or home volume mode changed after archival. | Restore with a `Block` home on a runtime that supports `Block`. |
+| `volume-snapshot` restore <KubernetesPVC /> stays `Pending` | <KubernetesStorageClass /> cannot provision from the snapshot. | Set `fallbackStorageClassName`, or verify <KubernetesCSI>CSI driver</KubernetesCSI> snapshot support. |
 
-To alert on archive and restore failures, see [Observability](observability.md).
-For a cluster-wide check, run [`rcctl doctor`](doctor.md).
+Alerting rules live in [Observability](observability.md); run [`rcctl doctor`](doctor.md) for a cluster-wide audit.
 
-## Next steps
+## Next steps {#next-steps}
 
-- [Storage volumes](storage-volumes.md): `Filesystem` and `Block`, and <KubernetesStorageClass /> requirements.
-- [Warm pools](warm-pools.md): pre-provision <KubernetesPVC>PVCs</KubernetesPVC> and <KubernetesPod>Pods</KubernetesPod> for fast creates.
-- [`storageArchive` reference](../../reference/manager-config.md#storagearchive): every field.
+- [Storage volumes](storage-volumes.md): `Filesystem` vs `Block` and <KubernetesStorageClass /> requirements.
+- [Warm pools](warm-pools.md): pre-warm <KubernetesPVC>PVCs</KubernetesPVC> and <KubernetesPod>Pods</KubernetesPod> for sub-second creates.
+- [`storageArchive` reference](../../reference/manager-config.md#storagearchive): complete field reference.

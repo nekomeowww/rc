@@ -5,13 +5,13 @@ import Steps from '../../../../.vitepress/components/steps/Steps.vue'
 
 # cfval
 
-`pkg/cfval` 从多个层级解析配置，并记住每个值来自哪一层。Manager 用它合并内置默认值、[`rc-manager-config`](../../configuration/manager-config.md) 文档、环境变量和命令行参数，也用它把 Device 默认值与 Device 请求合并。包的 README 是 [`pkg/cfval/README.md`](../../../../../pkg/cfval/README.md)。
+`pkg/cfval` 负责按优先级分层解析类型化配置，并记录每个字段的生效来源。<RcManager>Manager</RcManager> 用其合并内置默认值、[`rc-manager-config`](../../configuration/manager-config.md)、环境变量与命令行参数，也用于合并 <RcDeviceDefinition /> 默认值与 <RcDevice /> 请求。完整包文档见 [`pkg/cfval/README.md`](../../../../../pkg/cfval/README.md)。
 
-## 它解决什么问题 {#the-problem-it-solves}
+## 解决的问题 {#the-problem-it-solves}
 
-一个 Manager 配置项可能来自四个地方。两个地方设置了同一字段时，更高的层级必须胜出；显式的 `false` 也必须算数；运维人员还要能看到是哪一层胜出。为每个字段手写这些逻辑既重复又容易出错。rc 不允许使用基于反射的合并库（见 [`AGENTS.md`](../../../../../AGENTS.md) 中的 "Kubernetes Struct Merging"）。
+Manager 配置来自四个层级：高优先级层须覆盖低优先级层，显式设置的 `false` 或零值必须生效，运维还需能追溯生效来源。逐字段手写合并逻辑繁琐且易错，而 rc 明确禁止基于反射的结构体合并库（见 [`AGENTS.md`](../../../../../AGENTS.md) 中的 "Kubernetes Struct Merging"）。
 
-cfval 在调用处显式声明优先级，并用 `cfvalgen` 生成逐字段的代码，因此运行时没有反射。
+`cfval` 在调用处显式排列优先级，并由 `cfvalgen` 静态生成逐字段的选择器与复制代码，运行时完全无反射：
 
 ```mermaid
 flowchart LR
@@ -27,7 +27,7 @@ flowchart LR
 
 ## 核心 API {#core-api}
 
-层级按优先级从低到高排列。source 只是层级的名字，本身没有排名。
+在 `cfval.Cascade` 中按优先级从低到高列出各层；source 仅标识层级名称，本身不隐含排序：
 
 ```go
 layers := cfval.Cascade(
@@ -40,7 +40,7 @@ sources := make(map[string][]Origin)
 cfg := resolveManagerConfig(layers.WithSources(sources))
 ```
 
-读取单个字段时，使用 `cfvalgen` 生成的选择器：
+通过 `cfvalgen` 生成的选择器读取单个字段：
 
 ```go
 runtime := layers.Section(fieldsManagerConfig.Runtime)
@@ -50,7 +50,7 @@ winner := image.Source()
 history := image.Sources()
 ```
 
-一个真实的调用点来自 `internal/managerconfig/device.go`，它从三层中解析 Device 配置：
+来自 `internal/managerconfig/device.go` 的实际调用，从三层中解析 <RcDevice /> 配置（`deviceFields` 与 `projectDeviceRequest` 均为生成代码）：
 
 ```go
 layers := cfval.Cascade(
@@ -69,11 +69,12 @@ cfg := &ResolvedDeviceConfig{
 }
 ```
 
-`deviceFields` 和 `projectDeviceRequest` 都是生成的。
+### 字段存在性 {#presence}
 
-### 是否提供 {#presence}
+选择器将字段解析为 `mo.Option[T]`：
 
-选择器把字段读成 `mo.Option[T]`。nil 指针是 `None`；指向 `false`、零值或空字符串的指针是 `Some`，所以显式零值依然会胜出。`IsClear()` 用来区分显式清除和未提供。
+- **nil 与显式零值：** nil 指针返回 `None`；指向 `false`、`0` 或 `""` 的指针返回 `Some`，确保显式零值仍可覆盖下层。
+- **显式清空：** `IsClear()` 用于区分“显式清空”与“未提供”。
 
 ```go
 enabled := runtime.Resolve(fieldsRuntimeConfig.PodLevelResources)
@@ -84,12 +85,12 @@ value, supplied := enabled.ToOption().Get()
 
 | 包 | 职责 |
 | --- | --- |
-| `pkg/cfval` | 排列来源、解析类型化字段、记录赋值 |
+| `pkg/cfval` | 排列来源、解析类型化字段与记录来源历史 |
 | `pkg/cfval/cfv` | 运行时与生成代码共享的类型化字段描述符 |
-| `pkg/cfval/cfvalutils` | 把 Go 字段形态适配为选择器；类型化复制辅助 |
-| `pkg/cfval/cfvalgen` | 读取 Go 类型，生成包私有的选择器、解析器和复制函数 |
+| `pkg/cfval/cfvalutils` | 将 <TechGo /> 字段形态适配为选择器；提供类型化复制辅助 |
+| `pkg/cfval/cfvalgen` | 解析 <TechGo /> 类型并生成包私有选择器、解析器与复制函数 |
 
-生成的代码只依赖运行时包。只有生成器需要 Go 包加载器。
+生成代码仅依赖运行时包，只有 `cfvalgen` 依赖 <TechGo /> 包加载器。
 
 ## 添加 Manager 配置字段 {#add-a-manager-configuration-field}
 
@@ -97,15 +98,15 @@ value, supplied := enabled.ToOption().Get()
 
 <Step title="声明字段" icon="i-lucide-file-pen">
 
-在 `internal/managerconfig/types.go` 的 schema 中添加字段。Manager schema 允许空字符串继承下层的值。当显式的零值、`false` 或空字符串必须与“未设置”区分时，使用指针。默认行为不合适时，选择一个 `cfval` tag：
+在 `internal/managerconfig/types.go` 中添加字段。Manager schema 默认允许空字符串继承下层值；若显式的零值、`false` 或 `""` 需覆盖下层，请使用指针。默认规则不满足时添加 `cfval` tag：
 
 | 声明 | 行为 |
 | --- | --- |
-| `*bool` | 非 nil 指针胜出，包括显式的 `false` |
-| 带 `cfval:"atomic"` 的 `map[string]string` | 整体替换并复制 map；空 map 会清空它 |
-| 带 `cfval:"atomic"` 的 `*resource.Quantity` | 用类型化的 `DeepCopy` 复制胜出的值 |
-| 带 `cfval:"clone=cloneRules"` 的 `[]DefaultRule` | 替换列表，并用领域函数复制 |
-| 带 `cfval:"resolve=resolveResources"` 的 `*corev1.ResourceRequirements` | 把所有层级交给领域解析器 |
+| `*bool` | 非 nil 指针胜出，包括显式 `false` |
+| 带 `cfval:"atomic"` 的 `map[string]string` | 整体替换并深拷贝 map；空 map 视为清空 |
+| 带 `cfval:"atomic"` 的 `*resource.Quantity` | 通过类型化 `DeepCopy` 复制胜出值 |
+| 带 `cfval:"clone=cloneRules"` 的 `[]DefaultRule` | 整体替换列表，并调用领域辅助函数复制 |
+| 带 `cfval:"resolve=resolveResources"` 的 `*corev1.ResourceRequirements` | 将全部层级交给领域解析器处理 |
 
 </Step>
 
@@ -123,7 +124,7 @@ go generate ./internal/managerconfig ./cmd/rc-manager
 
 :::
 
-生成器是 `internal/managerconfig/generate.go` 和 `cmd/rc-manager/generate.go`，输出 `zz_generated.cfval.go`。请提交生成的文件。
+生成器位于 `internal/managerconfig/generate.go` 与 `cmd/rc-manager/generate.go`，输出 `zz_generated.cfval.go`。提交变更时须一并提交生成文件。
 
 </Step>
 
@@ -133,24 +134,24 @@ go generate ./internal/managerconfig ./cmd/rc-manager
 go test ./pkg/cfval/... ./internal/managerconfig ./cmd/rc-manager
 ```
 
-添加一个领域测试，检查胜出的值及其来源。
+补充领域测试，同时断言生效值与记录的来源层。
 
 </Step>
 
 </Steps>
 
 > [!NOTE]
-> **Tests** 工作流会重新运行 `go generate ./internal/managerconfig ./cmd/rc-manager`，`zz_generated.cfval.go` 有变化就会失败，所以过期的生成代码无法合入。
+> CI 的 **Tests** 工作流会重跑 `go generate ./internal/managerconfig ./cmd/rc-manager`，若 `zz_generated.cfval.go` 产生差异则直接失败，防止过期生成代码合入。
 
 ## 生成模式 {#generation-modes}
 
-`cfvalgen.Config` 有四个相互独立的设置：
+`cfvalgen.Config` 提供四个独立的生成配置项：
 
 | 设置 | 输出 |
 | --- | --- |
-| `Type` | 本地 schema 的类型化选择器、解析和独立复制。`CloneOnly` 只生成复制函数。 |
-| `Fields` | 只生成指定的选择器，包括直接导入类型的字段 |
-| `Projects` | 一个把字段列表从一种类型复制到另一种类型的函数，例如 `{From: "Storage.Size", To: "StorageSize"}` |
-| `Registries` | 按 JSON key 把带 tag 的字段绑定到领域工厂 |
+| `Type` | 为本地 schema 生成类型化选择器、解析器与独立复制函数（`CloneOnly` 仅生成复制函数） |
+| `Fields` | 仅生成指定字段的选择器，支持直接导入类型的字段 |
+| `Projects` | 生成跨类型字段投影函数，如 `{From: "Storage.Size", To: "StorageSize"}` |
+| `Registries` | 按 JSON key 将带 tag 的字段绑定至领域工厂 |
 
-要修改生成器本身，从 `cfvalgen/policy.go` 开始，它决定每个字段如何读取、解析和复制。Go 语法由 `cfvalgen/render.go` 用 Jennifer 生成。
+修改生成器本身时，从决定字段读写与复制策略的 `cfvalgen/policy.go` 入手；<TechGo /> 语法由 `cfvalgen/render.go` 借助 Jennifer 输出。

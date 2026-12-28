@@ -4,13 +4,13 @@ import type { ConceptGroup, ConceptMapLabels } from '../../../../.vitepress/comp
 import ConceptMap from '../../../../.vitepress/components/concepts/ConceptMap.vue'
 
 const labels: ConceptMapLabels = {
-  total: 'terms to learn, in {groups} groups',
+  total: 'concepts across {groups} layers',
   count: '{count} terms',
   onPage: 'On this page',
   reference: 'Reference',
   proposed: 'Proposed',
   close: 'Close',
-  hint: 'Hover, focus, or tap a term to see how it works.',
+  hint: 'Hover, focus, or tap any term for a summary.',
 }
 
 const groups: ConceptGroup[] = [
@@ -23,15 +23,15 @@ const groups: ConceptGroup[] = [
       {
         name: 'Repository',
         icon: 'i-lucide-database',
-        summary: 'A named mirror of a Git remote, stored on a parent PVC. It tracks one Git ref. You do not work in it directly; you create Worktrees from it.',
+        summary: 'Persistent Git remote mirror on a parent PVC tracking one ref; spawn Worktrees rather than editing directly.',
         anchor: '#repository',
         reference: '../../reference/crds/repositories/repository.md',
         guides: [{ text: 'Mirror and sync', link: '../cli/repo.md' }],
       },
       {
-        name: 'Repository sync',
+        name: 'RepositorySync',
         icon: 'i-lucide-refresh-cw',
-        summary: 'A one-time request that makes the parent PVC match the remote and the tracked ref again. It replaces local changes in the parent and never touches existing Worktrees.',
+        summary: 'One-shot sync realigning a Repository parent PVC with its remote without touching existing Worktrees.',
         anchor: '#repository',
         reference: '../../reference/crds/repositories/repository-sync.md',
         guides: [{ text: 'Mirror and sync', link: '../cli/repo.md' }],
@@ -39,7 +39,7 @@ const groups: ConceptGroup[] = [
       {
         name: 'Worktree',
         icon: 'i-lucide-git-branch',
-        summary: 'An independent child PVC, cloned from the parent PVC with a CSI volume clone. It has its own complete Git repository. Ownership decides whether it is deleted with a Workspace.',
+        summary: 'Independent child PVC cloned via CSI from a Repository with its own Git state; ownership governs cascading deletes.',
         anchor: '#worktree',
         reference: '../../reference/crds/repositories/worktree.md',
         guides: [{ text: 'Create a Worktree', link: '../cli/worktree.md' }],
@@ -47,33 +47,9 @@ const groups: ConceptGroup[] = [
       {
         name: 'Workspace mount',
         icon: 'i-lucide-folder-input',
-        summary: 'Connects a path under /workspace in a Workspace to a writable Worktree or a read-only Repository.',
+        summary: 'Maps a /workspace path to a writable Worktree or read-only Repository.',
         anchor: '#workspace-mount',
         guides: [{ text: 'Mount Worktrees', link: '../cli/workspace.md#mount-worktrees' }],
-      },
-    ],
-  },
-  {
-    id: 'credentials',
-    title: 'Credentials',
-    icon: 'i-lucide-key-round',
-    anchor: '#credentials',
-    terms: [
-      {
-        name: 'Credential',
-        icon: 'i-lucide-key',
-        summary: 'A Git or process credential that refers to a Secret in the same namespace. A process gets it only when you select it, for example with --credential.',
-        anchor: '#credentials',
-        reference: '../../reference/crds/configs/credential.md',
-        guides: [{ text: 'Credentials', link: '../operate/security/credentials.md' }],
-      },
-      {
-        name: 'AgentCredential',
-        icon: 'i-lucide-bot',
-        summary: 'The credential file of one coding agent, such as a Codex auth.json. You select it with --agent-credential.',
-        anchor: '#credentials',
-        reference: '../../reference/crds/configs/agent-credential.md',
-        guides: [{ text: 'Credentials', link: '../operate/security/credentials.md' }],
       },
     ],
   },
@@ -86,7 +62,7 @@ const groups: ConceptGroup[] = [
       {
         name: 'Workspace',
         icon: 'i-lucide-laptop',
-        summary: 'A named, persistent development machine: a home volume, environments, mounts, credentials, and compute. Suspending it deletes its Pod but keeps its storage.',
+        summary: 'Durable dev machine combining home storage, environments, mounts, credentials, and compute; suspending removes only the Pod.',
         anchor: '#workspace',
         reference: '../../reference/crds/workspaces/workspace.md',
         guides: [{ text: 'Create a Workspace', link: '../cli/workspace.md' }],
@@ -94,27 +70,27 @@ const groups: ConceptGroup[] = [
       {
         name: 'Workspace Pod',
         icon: 'i-lucide-box',
-        summary: 'The Kubernetes Pod that runs a Workspace. It is replaceable: the Workspace, not the Pod, owns the home, the process records, and the Worktree claims.',
+        summary: 'Replaceable Pod running a Workspace; home PVC, process records, and Worktree claims stay on the Workspace.',
         anchor: '#workspace-pod',
       },
       {
         name: 'Runner image',
         icon: 'i-lucide-layers',
-        summary: 'The container image of the Workspace Pod, with the shell, Git, and common tools. On Linux the controller injects rc-kube, so most images can be runner images.',
+        summary: 'Container image supplying shell, Git, and base tools; rc-kube is auto-injected on Linux.',
         anchor: '#runner-image',
         guides: [{ text: 'Operations', link: '../operate/README.md' }],
       },
       {
         name: 'Temporary Workspace',
         icon: 'i-lucide-timer',
-        summary: 'What rcctl run creates without --name. rc deletes it, with the Worktrees it created, a short time after all of its processes exit.',
+        summary: 'Unnamed Workspace from rcctl run without --name; auto-deleted with its owned Worktrees after processes exit.',
         anchor: '#temporary-workspace',
         guides: [{ text: 'Lifetimes', link: '../cli/workspace.md#lifetimes-and-auto-suspension' }],
       },
       {
         name: 'WorkspaceWarmPool',
         icon: 'i-lucide-flame',
-        summary: 'Keeps Linux Workspace Pods and home PVCs started ahead of time. A new Workspace that names the pool claims one, and starts cold when the pool is empty.',
+        summary: 'Pre-started Linux Workspace Pods and home PVCs claimed by new Workspaces to skip cold starts.',
         anchor: '#workspacewarmpool',
         reference: '../../reference/crds/workspaces/workspace-warm-pool.md',
         guides: [{ text: 'Warm pools', link: '../operate/warm-pools.md' }],
@@ -122,74 +98,98 @@ const groups: ConceptGroup[] = [
     ],
   },
   {
-    id: '../environments',
-    title: '../Environments',
+    id: 'environments',
+    title: 'Environments',
     icon: 'i-lucide-package',
     anchor: '#environments',
     terms: [
       {
         name: 'WorkspaceEnvironment',
         icon: 'i-lucide-package-open',
-        summary: 'A reusable, versioned setup that Workspaces start from: tools, dotfiles, and language runtimes. It is defined by an EnvSpec.',
+        summary: 'Reusable, versioned setup of tools, dotfiles, and runtimes defined by an EnvSpec.',
         anchor: '#workspaceenvironment',
         reference: '../../reference/crds/workspaces/workspace-environment.md',
-        guides: [{ text: '../Environments', link: '../environments/README.md' }],
+        guides: [{ text: 'Environments', link: '../environments/README.md' }],
       },
       {
         name: 'EnvSpec',
         icon: 'i-lucide-file-code',
-        summary: 'The YAML file that describes an environment: packages, toolchains, files, setup steps, and shell variables. It is the source of truth; everything else can be rebuilt from it.',
+        summary: 'Declarative YAML source of truth for packages, toolchains, files, setup steps, and shell variables.',
         anchor: '#envspec',
-        guides: [{ text: '../Environments', link: '../environments/README.md' }],
+        guides: [{ text: 'Environments', link: '../environments/README.md' }],
       },
       {
         name: 'Home environment',
         icon: 'i-lucide-house',
-        summary: 'An environment with scope Home. It provides the runner image and the starting content of the home. A Workspace has at most one, and it is always active.',
+        summary: 'Sets the runner image and initial home contents; at most one per Workspace, always active.',
         anchor: '#home-and-prefix-environments',
-        guides: [{ text: '../Environments', link: '../environments/README.md' }],
+        guides: [{ text: 'Environments', link: '../environments/README.md' }],
       },
       {
         name: 'Prefix environment',
         icon: 'i-lucide-folder-tree',
-        summary: 'An environment with scope Prefix, kept under /opt/rc/envs/<name> and mounted read-only. A Workspace can mount many and activate one per shell.',
+        summary: 'Mounted read-only under /opt/rc/envs/<name>; mount many and activate per shell.',
         anchor: '#home-and-prefix-environments',
-        guides: [{ text: '../Environments', link: '../environments/README.md' }],
+        guides: [{ text: 'Environments', link: '../environments/README.md' }],
       },
       {
         name: 'Revision',
         icon: 'i-lucide-git-commit-horizontal',
-        summary: 'A committed state of an environment: its EnvSpec, its activation, and a cached volume. Each Workspace pins the revision it started with.',
+        summary: 'Immutable snapshot (EnvSpec, activation, cached volume) pinned by each Workspace at start.',
         anchor: '#revision',
-        guides: [{ text: '../Environments', link: '../environments/README.md' }],
+        guides: [{ text: 'Environments', link: '../environments/README.md' }],
       },
       {
         name: 'Draft',
         icon: 'i-lucide-pencil',
-        summary: 'The editable copy of an environment, opened with rcctl env edit. Changes do not reach new Workspaces until you commit.',
+        summary: 'Isolated editable copy opened with rcctl env edit; local until committed.',
         anchor: '#draft',
-        guides: [{ text: '../Environments', link: '../environments/README.md' }],
+        guides: [{ text: 'Environments', link: '../environments/README.md' }],
       },
       {
         name: 'Build',
         icon: 'i-lucide-hammer',
-        summary: 'Runs an EnvSpec on blank storage to make a new revision (rcctl env build).',
+        summary: 'Runs an EnvSpec on clean storage in a build Pod to create the next revision (rcctl env build).',
         anchor: '#build',
-        guides: [{ text: '../Environments', link: '../environments/README.md' }],
+        guides: [{ text: 'Environments', link: '../environments/README.md' }],
       },
       {
         name: 'Commit',
         icon: 'i-lucide-git-commit-vertical',
-        summary: 'Promotes a draft to the next revision (rcctl env commit), with an EnvSpec proposed from the files you changed.',
+        summary: 'Promotes a draft to the next revision (rcctl env commit) and proposes an EnvSpec from changed files.',
         anchor: '#commit',
-        guides: [{ text: '../Environments', link: '../environments/README.md' }],
+        guides: [{ text: 'Environments', link: '../environments/README.md' }],
       },
       {
         name: 'Activation',
         icon: 'i-lucide-zap',
-        summary: 'What a shell gets from an active environment: variables, PATH entries, and shell hooks.',
+        summary: 'PATH prefixes, environment variables, and shell hooks applied when an environment is active.',
         anchor: '#activation',
-        guides: [{ text: '../Environments', link: '../environments/README.md' }],
+        guides: [{ text: 'Environments', link: '../environments/README.md' }],
+      },
+    ],
+  },
+  {
+    id: 'credentials',
+    title: 'Credentials',
+    icon: 'i-lucide-key-round',
+    anchor: '#credentials',
+    terms: [
+      {
+        name: 'Credential',
+        icon: 'i-lucide-key',
+        summary: 'Opt-in Git or process credential backed by a same-namespace Secret, selected via --credential.',
+        anchor: '#credentials',
+        reference: '../../reference/crds/configs/credential.md',
+        guides: [{ text: 'Credentials', link: '../operate/security/credentials.md' }],
+      },
+      {
+        name: 'AgentCredential',
+        icon: 'i-lucide-bot',
+        summary: 'Opt-in credential file for a coding agent (such as Codex auth.json), selected via --agent-credential.',
+        anchor: '#credentials',
+        reference: '../../reference/crds/configs/agent-credential.md',
+        guides: [{ text: 'Credentials', link: '../operate/security/credentials.md' }],
       },
     ],
   },
@@ -202,14 +202,14 @@ const groups: ConceptGroup[] = [
       {
         name: 'Supervisor (rc-kube)',
         icon: 'i-lucide-cpu',
-        summary: 'Runs in every Workspace Pod. It starts and supervises processes, keeps their transcripts, and serves the in-Pod side of datad. A process keeps running when you disconnect.',
+        summary: 'In-Pod daemon owning processes, transcripts, resident services, and Pod-side datad across disconnects.',
         anchor: '#supervisor-rc-kube',
         guides: [{ text: 'Manage processes', link: '../cli/ps.md#manage-processes' }],
       },
       {
         name: 'WorkspaceExec',
         icon: 'i-lucide-square-terminal',
-        summary: 'One command that rc runs at most once in a Workspace or an environment draft. rcctl exec and rcctl run create one per command; it is deleted 10 minutes after the process finishes.',
+        summary: 'At-most-once command created by rcctl exec or rcctl run; deleted 10 minutes after completion.',
         anchor: '#workspaceexec',
         reference: '../../reference/crds/workspaces/workspace-exec.md',
         guides: [{ text: 'Manage processes', link: '../cli/ps.md#manage-processes' }],
@@ -225,14 +225,14 @@ const groups: ConceptGroup[] = [
       {
         name: 'datad',
         icon: 'i-lucide-plug',
-        summary: 'rc\'s dedicated data plane for sandboxes: the Sandbox Gateway plus the envd, execd, and SSH servers that rc-kube runs in a Workspace Pod, for clients that do not use the Kubernetes API. Turn it on with spec.dataPlane.enabled.',
+        summary: 'Sandbox data plane (Gateway + Pod-side envd, execd, SSH) for non-K8s clients, enabled via spec.dataPlane.enabled.',
         anchor: '#datad',
-        guides: [{ text: '../Connect', link: '../connect/README.md' }],
+        guides: [{ text: 'Connect', link: '../connect/README.md' }],
       },
       {
         name: 'Sandbox Gateway',
         icon: 'i-lucide-shield-check',
-        summary: 'The public entry point of datad (rc-data-plane-gateway). It checks a per-Workspace access token or SSH key, then forwards the request to the Pod over mTLS.',
+        summary: 'Public ingress (rc-data-plane-gateway) authenticating tokens or SSH keys and forwarding over mTLS.',
         anchor: '#datad',
         guides: [{ text: 'Gateway and mTLS', link: '../operate/security/sandbox-gateway.md' }],
       },
@@ -247,21 +247,21 @@ const groups: ConceptGroup[] = [
       {
         name: 'DeviceDefinition',
         icon: 'i-lucide-clipboard-list',
-        summary: 'A cluster-scoped catalog entry for a supported virtual or physical device: its platform, driver, assets, and endpoints.',
+        summary: 'Cluster-scoped catalog entry defining platform, driver, read-only assets, and endpoints.',
         anchor: '#devices',
         reference: '../../reference/crds/devices/device-definition.md',
       },
       {
         name: 'Device',
         icon: 'i-lucide-tablet-smartphone',
-        summary: 'A device instance created from a DeviceDefinition and run in its own Pod. Workspaces in the same namespace can be attached to it.',
+        summary: 'Experimental device instance in its own Pod, attachable by same-namespace Workspaces.',
         anchor: '#devices',
         reference: '../../reference/crds/devices/device.md',
       },
       {
         name: 'DeviceWarmPool',
         icon: 'i-lucide-thermometer',
-        summary: 'Pre-booted, optionally paused Device Pods for a DeviceDefinition. A new Device can claim one to skip a cold boot.',
+        summary: 'Pre-booted, optionally paused Device Pods claimed by new Devices to skip cold boots.',
         anchor: '#devices',
         reference: '../../reference/crds/devices/device-warm-pool.md',
       },
@@ -272,41 +272,36 @@ const groups: ConceptGroup[] = [
 
 # Concepts
 
-This page defines the resources and terms you meet when you use rc.
+Everything in rc is a <Kubernetes /> <KubernetesCRD>custom resource</KubernetesCRD>, manageable with <Rcctl />, <KubernetesKubectl />, or any Kubernetes client. For day-to-day work, you only need four layers:
 
-Every rc object is a <Kubernetes /> <KubernetesCRD>custom resource</KubernetesCRD>, so you can read and change it
-with `rcctl`, `kubectl`, or any Kubernetes client. The terms here are the same
-ones that `rcctl` output, CRD fields, and the rest of these docs use. For the
-full field list of each resource, see [Custom resources](../../reference/crds/README.md).
+- **Code**: persistent <TechGit /> mirrors (<RcRepository>Repositories</RcRepository>) and fast, isolated checkouts (<RcWorktree>Worktrees</RcWorktree>)
+- **Workspaces**: durable <RcWorkspace>Workspaces</RcWorkspace> on replaceable <KubernetesPod>Pods</KubernetesPod>
+- **Environments**: reusable, versioned toolchains and dotfiles (<RcWorkspaceEnvironment>WorkspaceEnvironments</RcWorkspaceEnvironment>)
+- **Credentials**: opt-in <KubernetesSecret>Secrets</KubernetesSecret> (<RcCredential />, <RcAgentCredential />) projected only on request
+
+Platform and internal topics—process supervision (<RcKube />), warm pools (<RcWorkspaceWarmPool />), the sandbox data plane (<RcDatad />), and experimental <RcDevice>Devices</RcDevice>—are grouped in the second half of this page for when you need them.
 
 <ConceptMap :groups="groups" :labels="labels" />
 
-## Resources at a glance
+## Resources at a glance {#resources-at-a-glance}
 
-Each resource name links to its generated reference page. What each resource
-is, and the guide that explains it, are in the map above and the sections below.
+| Resource | API group | Usually created with | Tier |
+| --- | --- | --- | --- |
+| [Repository](../../reference/crds/repositories/repository.md) | `repositories` | `rcctl repo clone` | Everyday |
+| [RepositorySync](../../reference/crds/repositories/repository-sync.md) | `repositories` | `rcctl repo sync` | Everyday |
+| [Worktree](../../reference/crds/repositories/worktree.md) | `repositories` | `rcctl worktree add` | Everyday |
+| [Workspace](../../reference/crds/workspaces/workspace.md) | `workspaces` | `rcctl workspace create`, `rcctl run` | Everyday |
+| [WorkspaceEnvironment](../../reference/crds/workspaces/workspace-environment.md) | `workspaces` | `rcctl env create` | Everyday |
+| [Credential](../../reference/crds/configs/credential.md) | `configs` | `rcctl credentials import` | Everyday |
+| [AgentCredential](../../reference/crds/configs/agent-credential.md) | `configs` | `rcctl credentials import --type agent` | Everyday |
+| [WorkspaceExec](../../reference/crds/workspaces/workspace-exec.md) | `workspaces` | `rcctl exec`, `rcctl run` | Internal |
+| [WorkspaceWarmPool](../../reference/crds/workspaces/workspace-warm-pool.md) | `workspaces` | `kubectl apply` | Platform |
 
-| Resource | API group | Usually created with |
-| --- | --- | --- |
-| [Repository](../../reference/crds/repositories/repository.md) | `repositories` | `rcctl repo clone` |
-| [RepositorySync](../../reference/crds/repositories/repository-sync.md) | `repositories` | `rcctl repo sync` |
-| [Worktree](../../reference/crds/repositories/worktree.md) | `repositories` | `rcctl worktree add` |
-| [Credential](../../reference/crds/configs/credential.md) | `configs` | `rcctl credentials import` |
-| [AgentCredential](../../reference/crds/configs/agent-credential.md) | `configs` | `rcctl credentials import --type agent` |
-| [WorkspaceEnvironment](../../reference/crds/workspaces/workspace-environment.md) | `workspaces` | `rcctl env create` |
-| [Workspace](../../reference/crds/workspaces/workspace.md) | `workspaces` | `rcctl workspace create`, `rcctl run` |
-| [WorkspaceExec](../../reference/crds/workspaces/workspace-exec.md) | `workspaces` | `rcctl exec`, `rcctl run` |
-| [WorkspaceWarmPool](../../reference/crds/workspaces/workspace-warm-pool.md) | `workspaces` | `kubectl apply` |
+All API groups end in `.rc.ayaka.io` (e.g. `workspaces.rc.ayaka.io`). The remaining 7 of rc's 16 <KubernetesCRD>CRDs</KubernetesCRD>—[RepositoryExec](../../reference/crds/repositories/repository-exec.md), [WorktreeExec](../../reference/crds/repositories/worktree-exec.md), [Actor](../../reference/crds/workspaces/actor.md), [RuntimeDefinition](../../reference/crds/configs/runtime-definition.md), and [Devices](#devices)—are listed in [Custom resources](../../reference/crds/README.md).
 
-Every API group ends in `.rc.ayaka.io` (for example `workspaces.rc.ayaka.io`).
-rc defines 16 kinds. The others, such as
-[RepositoryExec](../../reference/crds/repositories/repository-exec.md),
-[WorktreeExec](../../reference/crds/repositories/worktree-exec.md),
-[Actor](../../reference/crds/workspaces/actor.md),
-[RuntimeDefinition](../../reference/crds/configs/runtime-definition.md), and the
-[Devices](#devices) kinds, are listed in [Custom resources](../../reference/crds/README.md).
+## Code: Repositories and Worktrees {#code-repositories-and-worktrees}
 
-## Code: Repositories and Worktrees
+rc keeps one <TechGit /> mirror per remote (a parent <KubernetesPVC />) and clones writable checkouts from it via <KubernetesCSIVolumeClone />, so new branches spin up in seconds without re-fetching from the remote and stay isolated across concurrent agents.
 
 ```mermaid
 flowchart TB
@@ -321,104 +316,66 @@ flowchart TB
   class ws workspace
 ```
 
-### Repository
+### Repository {#repository}
 
-A <RcRepository /> is a named, persistent mirror of a <TechGit /> remote. rc stores it on
-a <KubernetesPVC /> called the parent PVC. You do not work in the Repository directly. You
-create <RcWorktree>Worktrees</RcWorktree> from it.
+A <RcRepository /> mirrors a <TechGit /> remote on a parent PersistentVolumeClaim (<KubernetesPVC />). Do not edit it directly; create <RcWorktree>Worktrees</RcWorktree> or mount it read-only.
 
-A Repository tracks one <RcGitRef />: a full ref or commit, or the remote's default
-branch when you set none. A **<RcRepositorySync>Repository sync</RcRepositorySync>** (`rcctl repo sync`) makes the
-parent PVC match the remote and that ref again. It replaces local changes in
-the parent, but never touches existing Worktrees.
+- **Tracked ref**: tracks one <RcGitRef />, commit SHA, or the remote's default branch if omitted.
+- **Syncing (<RcRepositorySync />)**: `rcctl repo sync` runs a one-shot sync against the remote and tracked ref.
+- **Isolation**: syncing replaces local changes on the parent PVC and never touches existing Worktrees.
 
-### Worktree
+### Worktree {#worktree}
 
-A Worktree is an independent child PVC, cloned from the Repository's parent
-PVC with a <KubernetesCSIVolumeClone />. rc checks out the requested branch or ref in the
-clone. The Worktree has its own complete Git repository: its branches, reflog,
-stash, and files do not depend on the parent or on other Worktrees.
+A <RcWorktree /> is an independent child <KubernetesPVC /> cloned from a <RcRepository /> via <KubernetesCSIVolumeClone /> and checked out to the requested branch or ref.
 
-Ownership decides when a Worktree is deleted:
+- **Full Git isolation**: own branches, reflog, stash, and working tree—isolated from the parent PVC and sibling Worktrees.
+- **Independent** (`rcctl worktree add`): survives <RcWorkspace /> deletion.
+- **Owned** (e.g. `rcctl run --repo`): deleted with its Workspace.
+- **Change ownership**: `rcctl worktree detach` (to independent) or `rcctl worktree adopt` (bind to a Workspace).
 
-- A Worktree you add with `rcctl worktree add` is independent. Deleting
-  a <RcWorkspace /> that mounts it does not delete it.
-- A Worktree that a Workspace creates for itself (for example with
-  `rcctl run --repo`) is owned by that Workspace and is deleted with it.
-  `rcctl worktree detach` makes it independent, and `rcctl worktree adopt`
-  makes an independent Worktree cascade with a Workspace.
+### Workspace mount {#workspace-mount}
 
-### Workspace mount
+A <RcWorkspaceMount /> attaches a writable <RcWorktree /> or read-only <RcRepository /> under `/workspace`. A <RcWorkspace /> can mount multiple at once.
 
-A <RcWorkspaceMount /> connects a path under `/workspace` in a Workspace to either
-a writable Worktree or a read-only Repository.
+See [Repositories](../cli/repo.md) and [Worktrees](../cli/worktree.md).
 
-## Credentials
+## Workspaces {#workspaces}
 
-Credentials let <RcRepository>Repositories</RcRepository> and processes reach private systems. Each one
-refers to a <KubernetesSecret /> in the same <KubernetesNamespace>namespace</KubernetesNamespace>.
+### Workspace {#workspace}
 
-| Kind | Used for | Types |
-| --- | --- | --- |
-| <RcCredential /> | <TechGit /> remotes and processes | `SSHPrivateKey`, `HTTPBasicAuth`, `HTTPBearerToken`, `HTTPHeaders`, and `Process` (a file and variables projected into selected processes) |
-| <RcAgentCredential /> | Coding agents | One credential file per agent type. The supported agent type is `codex`. |
+A <RcWorkspace /> bundles a dev session into one resource:
 
-A process gets a credential only when you select it, for example with
-`--credential` or `--agent-credential` on `rcctl workspace create`, `run`, or
-`exec`. See [Import credentials](../cli/credentials.md) and
-[Credentials](../operate/security/credentials.md).
+- **Home volume**: writable <KubernetesPVC /> (`/home/agent` in the default <RcRunnerImage>runner image</RcRunnerImage>)
+- **Environments**: up to one <RcHomeEnvironment /> and any number of <RcPrefixEnvironment>Prefix environments</RcPrefixEnvironment>
+- **Mounts**: <RcWorktree>Worktrees</RcWorktree> and <RcRepository>Repositories</RcRepository> under `/workspace`
+- **Credentials**: explicitly selected <KubernetesSecret>Secrets</KubernetesSecret>
+- **Compute**: CPU, memory, and optional GPUs shared across concurrent processes
 
-## Workspaces
+States:
 
-### Workspace
+- **Running**: backed by an active <RcWorkspacePod />.
+- **Suspended**: deletes the <KubernetesPod /> while keeping storage intact (`rcctl workspace stop`, `idleTimeout`, or `maxRunDuration`). Restarting attaches a fresh Pod to the same volume and mounts.
 
-A Workspace is a named, persistent development machine. It combines:
+### Workspace Pod {#workspace-pod}
 
-- a writable home volume (`/home/agent` in the rc <RcRunnerImage>runner image</RcRunnerImage>);
-- at most one <RcHomeEnvironment /> and any number of <RcPrefixEnvironment>Prefix environments</RcPrefixEnvironment>;
-- Workspace mounts of <RcWorktree>Worktrees</RcWorktree> and <RcRepository>Repositories</RcRepository>;
-- credentials; and
-- compute (CPU, memory, and optionally GPUs) for any number of concurrent
-  processes.
+A <RcWorkspacePod /> is the ephemeral, replaceable <KubernetesPod /> running a <RcWorkspace />. Home <KubernetesPVC />, process records, and <RcWorktree /> claims belong to the Workspace.
 
-A Workspace is either running or suspended. Suspending it (`rcctl workspace
-stop`, or automatically after `idleTimeout` or `maxRunDuration`) deletes
-its <KubernetesPod /> but keeps its storage. Starting it again creates a new Pod with the same
-home and mounts.
+### Runner image {#runner-image}
 
-### Workspace Pod
+A <RcRunnerImage /> supplies shell, <TechGit />, CA certificates, system libraries, and base tools:
 
-The <RcWorkspacePod /> is the <Kubernetes /> Pod that runs a <RcWorkspace />. It is
-replaceable: the Workspace, not its Pod, owns the home, the process records,
-and the Worktree claims.
+- **Default**: `ghcr.io/nekomeowww/rc/runner`
+- **<TechLinux /> auto-injection**: controller injects <RcKube /> at startup, so standard images work unmodified
 
-### Runner image
+### Temporary Workspace {#temporary-workspace}
 
-The runner image is the container image of the Workspace Pod. It holds the
-shell, <TechGit />, certificates, system libraries, and common tools. rc publishes a
-default runner at `ghcr.io/nekomeowww/rc/runner`. On <TechLinux />, the <RcManager>controller</RcManager>
-injects `rc-kube` into the Pod, so most images can be runner images. See
-[Operations](../operate/README.md) for the requirements of a custom image.
+Running `rcctl run` without `--name` creates a <RcTemporaryWorkspace />. Auto-deleted—with any <RcWorktree>Worktrees</RcWorktree> it created—shortly after all processes exit; named <RcWorkspace>Workspaces</RcWorkspace> persist until deleted.
 
-### Temporary Workspace
+See [Workspaces](../cli/workspace.md) and [Operations](../operate/README.md).
 
-`rcctl run` without `--name` creates a <RcTemporaryWorkspace>temporary Workspace</RcTemporaryWorkspace>. rc deletes it a
-short time after all of its processes exit, together with the Worktrees it
-created. Named Workspaces are retained. See
-[Lifetimes and auto-suspension](../cli/workspace.md#lifetimes-and-auto-suspension).
+## Environments {#environments}
 
-### WorkspaceWarmPool
-
-A <RcWorkspaceWarmPool /> keeps a number of Linux Workspace Pods and home <KubernetesPVC>PVCs</KubernetesPVC>
-started ahead of time. A new Workspace that names the pool claims one of them
-instead of starting cold, and falls back to a cold start when the pool is
-empty. See [Warm pools](../operate/warm-pools.md).
-
-## Environments
-
-A <RcWorkspaceEnvironment /> is a reusable setup that <RcWorkspace>Workspaces</RcWorkspace> start from: the
-tools, dotfiles, and language runtimes you want in every new Workspace.
-[Environments](../environments/README.md) explains how to build and use them.
+Package toolchains, dotfiles, and runtimes once and share them across <RcWorkspace>Workspaces</RcWorkspace> via immutable <RcEnvironmentRevision>revisions</RcEnvironmentRevision>—no image rebuilds per tweak.
 
 ```mermaid
 flowchart LR
@@ -432,111 +389,108 @@ flowchart LR
 
 ### WorkspaceEnvironment {#workspaceenvironment}
 
-A WorkspaceEnvironment is the resource that holds one environment. It names
-an <RcEnvSpec />, a scope (Home or Prefix), and the storage its volumes use. A
-Workspace lists the environments it wants, and rc gives the Workspace a copy of
-each one when it starts. Several Workspaces can share one environment.
+A <RcWorkspaceEnvironment /> owns one reusable environment—binding an <RcEnvSpec />, scope (`Home` or `Prefix`), and cache volume config. Any number of <RcWorkspace>Workspaces</RcWorkspace> can share it; each gets a copy on start.
 
 ### EnvSpec {#envspec}
 
-The EnvSpec is a YAML file that describes an environment, much as a Dockerfile
-describes an image. It lists system packages, toolchains, files to write into
-the home, setup steps, and the variables and `PATH` entries that shells get.
-The EnvSpec is the source of truth. Everything else that rc keeps for an
-environment is a cache that rc can rebuild from it. See
-[The EnvSpec is the environment](../environments/README.md#the-envspec-is-the-environment).
+An <RcEnvSpec /> is the declarative YAML definition of an environment (like a Dockerfile):
+
+- **Declares**: system packages, toolchains, home files, setup commands, env vars, and `PATH` entries
+- **Source of truth**: every cached volume and artifact can be rebuilt from it
 
 ### Home and Prefix environments {#home-and-prefix-environments}
 
-An environment has one of two scopes, set when you create it:
+Chosen at creation time:
 
-- A <RcHomeEnvironment /> provides the Workspace's runner image and the
-  starting content of its home. A Workspace has at most one, and it is always
-  active. The home is the Workspace's own writable copy.
-- A <RcPrefixEnvironment /> keeps everything under `/opt/rc/envs/<name>` and is
-  mounted read-only. A Workspace can mount any number of them, and each shell
-  can activate a different one.
+- **<RcHomeEnvironment />**: sets the <RcRunnerImage>runner image</RcRunnerImage> and initial home contents; at most one per <RcWorkspace />, always active, materialized as a writable home volume.
+- **<RcPrefixEnvironment />**: installs under `/opt/rc/envs/<name>`, mounted read-only; mount many and activate per shell.
 
-A common setup is one Home environment for your dotfiles and one Prefix
-environment per toolchain. See
-[Home and Prefix environments](../environments/README.md#home-and-prefix-environments).
+Common pattern: one Home environment for dotfiles plus one Prefix environment per language toolchain.
 
 ### Revision {#revision}
 
-A <RcEnvironmentRevision>Revision</RcEnvironmentRevision> is a saved state of an environment. It stores the
-EnvSpec, the activation, and a volume (and, optionally, an image). Every build
-or commit makes a new revision with a higher number. A Workspace pins the
-revision it first used, so a newer revision never changes a running Workspace.
-See [Revisions and pinning](../environments/README.md#revisions-and-pinning).
+Each <RcEnvironmentRevision>Revision</RcEnvironmentRevision> is an immutable, numbered snapshot holding the <RcEnvSpec />, <RcActivation>activation</RcActivation> metadata, cached volume, and optional image. Each build or commit increments the number; <RcWorkspace>Workspaces</RcWorkspace> pin their starting revision so updates never disrupt running ones.
 
 ### Build {#build}
 
-A <RcEnvironmentBuild>Build</RcEnvironmentBuild> runs an EnvSpec in a build Pod on blank storage and saves
-the result as the next revision (`rcctl env build`). Use it when you write the
-EnvSpec yourself. See [Create & Build](../environments/build.md).
+Running `rcctl env build` runs a <RcEnvironmentBuild>Build</RcEnvironmentBuild> from an <RcEnvSpec /> on clean storage in a build <KubernetesPod /> to produce the next revision.
 
 ### Draft {#draft}
 
-A <RcEnvironmentDraft>Draft</RcEnvironmentDraft> is an editable copy of an environment. You open a shell in it
-with `rcctl env edit` and set things up by hand. Changes in a draft do not
-reach any Workspace until you commit them.
+Running `rcctl env edit` opens a <RcEnvironmentDraft>Draft</RcEnvironmentDraft>—an isolated, editable copy with a live shell; changes stay local until committed.
 
 ### Commit {#commit}
 
-A <RcEnvironmentCommit>Commit</RcEnvironmentCommit> saves a draft as the next revision (`rcctl env commit`).
-rc turns the files you changed into a proposed EnvSpec and shows it to you for
-review, so a setup made by hand still ends up as a script you can rebuild. See
-[Interactive Setup](../environments/capture.md).
+Running `rcctl env commit` performs a <RcEnvironmentCommit>Commit</RcEnvironmentCommit>, promoting a draft to the next revision and proposing an <RcEnvSpec /> from changed files for review.
 
 ### Activation {#activation}
 
-An environment's <RcActivation>activation</RcActivation> is what a shell gets when the environment is
-active: directories in front of `PATH`, environment variables, and shell hooks. rc computes it when it
-makes a revision. The Home environment and the default Prefix environment are
-always active; `enva shell <name>` and `enva run <name>` switch Prefix
-environments per shell. See [Activation and `enva`](../environments/README.md#activation-and-enva).
+Environment <RcActivation /> applies `PATH` prefixes, env vars, and shell hooks (computed at revision creation):
 
-## Processes
+- **Automatic**: <RcHomeEnvironment /> and default <RcPrefixEnvironment /> activate in every shell.
+- **Per shell**: switch Prefix environments via <RcEnva /> (`enva shell <name>` or `enva run <name>`).
 
-### Supervisor (`rc-kube`)
+See [Environments](../environments/README.md), [Create & Build](../environments/build.md), and [Interactive Setup](../environments/capture.md).
 
-`rc-kube` runs inside every <RcWorkspacePod />. It starts and supervises processes,
-keeps their transcripts (their recorded output), runs resident services, and
-serves the in-Pod side of <RcDatad />. Because the supervisor, not your terminal, owns each
-process, a process keeps running when you disconnect. You can attach to it
-again or read its transcript with `rcctl attach` and `rcctl logs`.
+## Credentials {#credentials}
 
-### WorkspaceExec
+Authenticate <RcRepository>Repositories</RcRepository> and processes with private <TechGit /> remotes, APIs, and coding agents without baking secrets into images or <RcEnvSpec>EnvSpecs</RcEnvSpec>.
 
-A <RcWorkspaceExec /> is one command that rc runs in a <RcWorkspace />, or in
-an <RcEnvironmentDraft>environment draft</RcEnvironmentDraft>. `rcctl exec` and `rcctl run` create one for each command.
-rc runs it at most once. It can use a terminal, attach to your terminal, or
-run detached.
+| Kind | Used for | Types |
+| --- | --- | --- |
+| [Credential](../../reference/crds/configs/credential.md) | Git remotes and processes | `SSHPrivateKey`, `HTTPBasicAuth`, `HTTPBearerToken`, `HTTPHeaders`, `Process` (projects a file and env vars into selected processes) |
+| [AgentCredential](../../reference/crds/configs/agent-credential.md) | Coding agents | One credential file per agent type (currently `codex`) |
 
-A WorkspaceExec resource is deleted 10 minutes after its process finishes. The
-supervisor keeps the process record and transcript longer, as set by the
-Workspace's `spec.executionRetention`. See
-[Manage processes](../cli/ps.md#manage-processes).
+- **Same-namespace <KubernetesSecret />**: every credential references a <KubernetesSecret /> in the same <KubernetesNamespace />.
+- **Opt-in only**: injected only when explicitly selected (<RcCredential /> via `--credential` or <RcAgentCredential /> via `--agent-credential` on `rcctl workspace create`, `rcctl run`, or `rcctl exec`).
 
-## datad {#datad}
+See [Import credentials](../cli/credentials.md) and [Credentials](../operate/security/credentials.md).
 
-rc has a dedicated component for sandbox traffic, called <RcDatad />. It is the data plane
-of sandboxes: it carries the requests of clients that do not use the Kubernetes
-API, such as <TechE2B /> and <TechOpenSandbox /> SDKs and SSH clients.
-datad has two parts:
+---
 
-- The <RcSandboxGateway /> (`rc-data-plane-gateway`) runs next to the manager.
-  It is the public entry point that clients connect to.
-- The servers that `rc-kube` runs in each <RcWorkspacePod />. They serve the
-  sandbox protocols.
+> [!NOTE]
+> **Platform, integration, and internal concepts** — The sections below cover in-Pod process supervision, warm pools, the sandbox data plane, and experimental devices. Most day-to-day users can skip them on a first read and return when operating a cluster or integrating external SDKs.
 
-The in-Pod servers are optional. Each one listens on its own port:
+## Processes {#processes}
+
+Unlike <KubernetesKubectl>kubectl exec</KubernetesKubectl>, rc processes outlive client connections.
+
+### Supervisor (`rc-kube`) {#supervisor-rc-kube}
+
+The <RcKube /> daemon runs inside every <RcWorkspacePod />:
+
+- **Process ownership**: starts and monitors commands so they survive disconnects
+- **Transcripts**: records output for `rcctl attach` and `rcctl logs`
+- **Services & `datad`**: runs resident services and hosts Pod-side <RcDatad /> servers
+
+### WorkspaceExec {#workspaceexec}
+
+A <RcWorkspaceExec /> represents one at-most-once command run in a <RcWorkspace /> or <RcEnvironmentDraft>environment draft</RcEnvironmentDraft>:
+
+- **Per command**: created by `rcctl exec` and `rcctl run` (PTY, interactive attach, or detached)
+- **Resource GC**: deleted 10 minutes after exit
+- **Transcript retention**: retained longer by <RcKube /> per `spec.executionRetention`
+
+See [Manage processes](../cli/ps.md#manage-processes).
+
+## WorkspaceWarmPool {#workspacewarmpool}
+
+A <RcWorkspaceWarmPool /> keeps pre-started <TechLinux /> <RcWorkspacePod>Workspace Pods</RcWorkspacePod> and home <KubernetesPVC>PVCs</KubernetesPVC> ready to claim, skipping cold starts; falls back to cold start when empty.
+
+See [Warm pools](../operate/warm-pools.md).
+
+## Sandbox data plane (`datad`) {#datad}
+
+Dedicated data plane (<RcDatad />) for clients outside the <Kubernetes /> API (<TechE2B /> SDKs, <TechOpenSandbox /> SDKs, standard <TechSSH />):
+
+- **<RcSandboxGateway /> (`rc-data-plane-gateway`)**: public ingress alongside the controller manager; authenticates per-Workspace access tokens or <TechSSH /> keys and forwards over mTLS.
+- **In-Pod servers (<RcKube />)**: terminate sandbox protocols per <RcWorkspacePod />; off by default, enabled via `spec.dataPlane.enabled`.
 
 | Endpoint | Port | Protocol |
 | --- | --- | --- |
-| `envd` | `49983` | <TechE2B /> `envd` (HTTP, ConnectRPC, and WebSocket) |
-| `execd` | `44772` | <TechOpenSandbox /> `execd` (HTTP and WebSocket) |
-| SSH | `2222` | <TechSSH>OpenSSH</TechSSH> |
+| `envd` | `49983` | E2B `envd` (HTTP, ConnectRPC, WebSocket) |
+| `execd` | `44772` | OpenSandbox `execd` (HTTP, WebSocket) |
+| SSH | `2222` | OpenSSH |
 
 ```mermaid
 flowchart LR
@@ -550,32 +504,26 @@ flowchart LR
   class kube workspace
 ```
 
-You turn the in-Pod servers on per <RcWorkspace /> with `spec.dataPlane.enabled`.
-Clients reach them through the Sandbox Gateway, which checks a per-Workspace access token
-(or an SSH key) and forwards the request to the <KubernetesPod /> over mTLS. See
-[Connect to a Workspace](../connect/README.md) and
-[Sandbox Gateway and mTLS](../operate/security/sandbox-gateway.md).
+See [Connect to a Workspace](../connect/README.md) and [Sandbox Gateway and mTLS](../operate/security/sandbox-gateway.md).
 
 ## Devices {#devices}
 
-A <RcDevice /> is a managed device instance, such as an iOS simulator, that runs in
-its own <KubernetesPod /> next to <RcWorkspace>Workspaces</RcWorkspace>. Devices are an **experimental** feature with a
-`v1alpha1` API in the `devices.rc.ayaka.io` group. Today rc runs iOS
-simulators with the `x86Sim` driver, which uses rootless `x86sim` and needs
-no <TechKVM />. <TechAndroid /> emulators, QEMU <TechLinux /> virtual machines, and <TechRaspberryPi />
-targets are still **proposed**: the API accepts their drivers, but rc does
-not run them yet. See [Devices](../deploy/targets/devices.md#devices) and the
-[Device runtime design](../../../../design/device-runtime.md).
+**Experimental** (`v1alpha1`, `devices.rc.ayaka.io`)—runs managed <RcDevice>Device</RcDevice> targets (such as mobile simulators) in dedicated <KubernetesPod>Pods</KubernetesPod> alongside <RcWorkspace>Workspaces</RcWorkspace>:
+
+- **Supported now**: iOS simulators via `x86Sim` (rootless <TechX86sim />, no <TechKVM />).
+- **Proposed**: <TechAndroid /> emulators, QEMU <TechLinux /> VMs, and <TechRaspberryPi /> targets (schemas accepted; execution not yet implemented).
 
 | Kind | What it is |
 | --- | --- |
-| [DeviceDefinition](../../reference/crds/devices/device-definition.md) | A cluster-scoped catalog entry for a supported virtual or physical device: its platform, driver, read-only assets, and endpoints. |
-| [Device](../../reference/crds/devices/device.md) | A device instance created from a <RcDeviceDefinition /> and run in its own Pod. Workspaces in the same <KubernetesNamespace>namespace</KubernetesNamespace> can be attached to it. |
-| [DeviceWarmPool](../../reference/crds/devices/device-warm-pool.md) | Pre-booted, optionally paused Device Pods that a new Device can claim to skip a cold boot. |
+| [DeviceDefinition](../../reference/crds/devices/device-definition.md) | Cluster-scoped catalog entry: platform, driver, read-only assets, and endpoints. |
+| [Device](../../reference/crds/devices/device.md) | Device instance in its own Pod; attachable by same-namespace Workspaces. |
+| [DeviceWarmPool](../../reference/crds/devices/device-warm-pool.md) | Pre-booted, optionally paused Device Pods claimed to skip cold boots. |
 
-## Next steps
+See [Devices](../deploy/targets/devices.md#devices) and [Device runtime design](../../../../design/device-runtime.md).
 
-- [Quick start](quick-start.md): use these resources in a few commands.
-- [Command Line Interface](../cli/README.md): the commands for each resource.
-- [Environments](../environments/README.md): build and share environments.
-- [Terms and concepts](../../../../TERMS_AND_CONCEPTS.md): the full contributor vocabulary.
+## Next steps {#next-steps}
+
+- [Quick start](quick-start.md): create a Repository, Worktree, and Workspace in a few commands.
+- [Command Line Interface](../cli/README.md): CLI reference for each resource.
+- [Environments](../environments/README.md): build, edit, and share reusable environments.
+- [Terms and concepts](../../../../TERMS_AND_CONCEPTS.md): complete contributor vocabulary.

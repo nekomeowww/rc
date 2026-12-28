@@ -1,8 +1,6 @@
 # 预热池
 
-本页帮助你配置 `WorkspaceWarmPool`，让新 <RcWorkspace /> 在一秒内启动。
-
-`WorkspaceWarmPool` 会在有人请求之前，预先启动 <TechLinux /> <KubernetesPod /> 并格式化好主目录 <KubernetesPVC />。新 Workspace 直接认领其中一个预热 Pod，而不是自己创建。当一个共享<KubernetesNamespace>命名空间</KubernetesNamespace>需要创建大量全新沙箱时，使用预热池。关于按群组或百分比发布，见[渐进式发布](../../configuration/rollouts.md)。
+通过 <RcWorkspaceWarmPool />，rc 会在请求到来前预先启动 <TechLinux /> <KubernetesPod /> 并格式化 home <KubernetesPVC />，使全新 <RcWorkspace /> 直接认领就绪 Pod，在一秒内完成启动。适用于高频创建全新沙箱的共享或繁忙<KubernetesNamespace>命名空间</KubernetesNamespace>；按群组或比例灰度变更见[渐进式发布](../../configuration/rollouts.md)。
 
 ## 前提条件 {#prerequisites}
 
@@ -19,27 +17,27 @@ kubectl get storageclass">
 命名空间能容纳 `spec.replicas` 个预热 Pod 及其 PVC。没有输出表示该命名空间没有配额。
 
 </Prerequisite>
-<Prerequisite title="你能创建预热池" command="kubectl -n <namespace> auth can-i create workspacewarmpools.workspaces.rc.ayaka.io" />
+<Prerequisite title="具备创建预热池的权限" command="kubectl -n <namespace> auth can-i create workspacewarmpools.workspaces.rc.ayaka.io" />
 </Prerequisites>
 
 ## 预热池能加速什么 {#what-a-warm-pool-speeds-up}
 
-| 场景 | 使用预热池 | 说明 |
+| 场景 | 是否使用预热池 | 说明 |
 | --- | :---: | --- |
-| 创建全新 <RcWorkspace /> | 是 | 少于 1 秒。认领一个已启动的 <TechLinux /> <KubernetesPod />（包括 <TechKata>Kata</TechKata> CLH microVM）和一个已准备好的主目录 <KubernetesPVC />。 |
-| `Block`（`virtio-blk`）和 `Filesystem` PVC | 是 | 两种 `volumeMode` 取值、可选的 `docker.enabled: true` 以及 `rc-manager-config` 的 `rollouts` 都可用。 |
-| 唤醒 `WarmSuspended` 或 `Archived` 的 Workspace | 否 | 挂起的 Workspace 已经拥有自己的主目录 PVC（或 <TechS3 /> 归档），必须挂接或恢复它。 |
-| 设置了 `spec.dataPlane.enabled: true` 的 Workspace | 否 | 回退为冷创建。见下文。 |
+| 创建全新 <RcWorkspace /> | 是 | 低于 1 秒；直接认领已启动的 <TechLinux /> <KubernetesPod />（含 <TechKata>Kata</TechKata> CLH microVM）与已准备好的 home <KubernetesPVC />。 |
+| `Block`（`virtio-blk`）与 `Filesystem` PVC | 是 | 支持两种 `volumeMode`、可选 `docker.enabled: true` 及 `rc-manager-config` 的 `rollouts`。 |
+| 唤醒 `WarmSuspended` 或 `Archived` Workspace | 否 | 挂起状态的 Workspace 已绑定专属 home PVC 或 <TechS3 /> 归档，必须挂接或恢复原卷。 |
+| 开启 `spec.dataPlane.enabled: true` 的 Workspace | 否 | 自动回退为冷创建（见[限制](#limits)）。 |
 
 ## 限制 {#limits}
 
 > [!IMPORTANT]
-> - **开启 <RcDatad /> 的 <RcWorkspace /> 采用冷创建。** 每个 Workspace 的 SPIFFE ID（`spiffe://<trust-domain>/ns/<ns>/ws/<name>`）在认领之前不可能存在，所以设置了 `spec.dataPlane.enabled: true` 的 Workspace 会回退为冷创建。
-> - **<TechKata>Kata</TechKata> 需要 `spec.resources` 完全匹配。** 在 `runc` 上，如果认领方 Workspace 在同一 QoS 类别内请求了不同的 CPU 或内存，会通过 `pods/resize` 就地调整所接管 <KubernetesPod /> 的资源。在 Kata CLH 下，microVM 的 vCPU 和内存 `limits` 在虚拟机启动时就已固定，所以 `WorkspaceWarmPool.spec.resources` 必须与 Workspace 完全一致。
+> - **开启 <RcDatad /> 的 <RcWorkspace /> 只能冷创建：** 每 Workspace 独立的 SPIFFE ID（`spiffe://<trust-domain>/ns/<ns>/ws/<name>`）无法在认领前签发，因此 `spec.dataPlane.enabled: true` 的 Workspace 会回退为冷创建。
+> - **<TechKata>Kata</TechKata> 要求 `spec.resources` 完全一致：** 在 `runc` 下，同 QoS 类别内请求不同 CPU 或内存的 Workspace 可通过 `pods/resize` 就地调整已接管 <KubernetesPod /> 的规格；而在 Kata CLH 下，microVM 的 vCPU 与内存 `limits` 在启动时固定，因此 `WorkspaceWarmPool.spec.resources` 必须与 Workspace 完全一致。
 
-- **单一<KubernetesNamespace>命名空间</KubernetesNamespace>。** `WorkspaceWarmPool` 只服务于它所在命名空间中的 Workspace。如果每个租户一个命名空间，在每个租户命名空间中都放置预热副本会成倍增加空闲成本。请把预热池用于共享或繁忙的命名空间，以及活跃的租户。
-- **仅限简单 Workspace。** Workspace 设置了以下任意一项时会冷创建：<RcWorkspaceEnvironment>Environment</RcWorkspaceEnvironment>、服务、<KubernetesConfigMap /> 或 <KubernetesSecret /> 引用、<RcCredential /> 或 <RcAgentCredential />、挂载、<RcActor>needy Actor</RcActor>、GPU 或资源声明、<KubernetesServiceAccount />、优先级类、<KubernetesNode>节点</KubernetesNode>选择器、容忍度、亲和性，或持久化 <TechDocker /> 卷。非 <TechLinux /> Workspace 也会冷创建。
-- **模板匹配。** 只有当镜像、Docker 模式、<KubernetesRuntimeClass />、home 卷模式和 QoS 类别都匹配时，Workspace 才会认领预热 Pod。
+- **单<KubernetesNamespace>命名空间</KubernetesNamespace>作用域：** `WorkspaceWarmPool` 仅服务于所在命名空间。在单租户单命名空间架构下，为每个租户维护预热副本会成倍放大闲置成本，建议仅用于共享、高并发或活跃租户命名空间。
+- **仅限基础 Workspace：** 配置以下任意一项的 Workspace 均会回退为冷创建：<RcWorkspaceEnvironment />、服务、<KubernetesConfigMap /> 或 <KubernetesSecret /> 引用、<RcCredential /> 或 <RcAgentCredential />、挂载、<RcActor>needy Actor</RcActor>、GPU 或资源声明、<KubernetesServiceAccount />、优先级类、<KubernetesNode>节点</KubernetesNode>选择器、容忍度、亲和性或持久 <TechDocker /> 卷。非 <TechLinux /> Workspace 同样走冷创建。
+- **模板严格匹配：** 仅当镜像、Docker 模式、<KubernetesRuntimeClass />、home 卷模式与 QoS 类别完全匹配时才触发认领。
 
 ## 创建预热池 {#create-a-warm-pool}
 
@@ -68,11 +66,11 @@ spec:
     enabled: true
 ```
 
-当 <RcWorkspace /> 设置了 `spec.warmPoolRef.name: default-kata`，或通过 `rcctl workspace create --warm-pool default-kata` 创建时，会从这个池中认领。
+通过 `spec.warmPoolRef.name: default-kata` 或 `rcctl workspace create --warm-pool default-kata` 从该预热池认领 Pod。
 
 ## 默认从池中认领 {#claim-from-a-pool-by-default}
 
-要让 `development` 中未设置 `spec.warmPoolRef` 的新 <RcWorkspace /> 从 `default-kata` 认领，在 `managerConfig.config` 中添加一条 `defaults.rules`：
+在 `managerConfig.config` 中添加 `defaults.rules`，即可让 `development` 中未指定 `spec.warmPoolRef` 的新 <RcWorkspace /> 默认从 `default-kata` 认领：
 
 ```yaml
 managerConfig:
@@ -88,10 +86,10 @@ managerConfig:
 
 ## 渐进式发布与预热池 {#rollouts-and-warm-pools}
 
-`WorkspaceWarmPool` 在预热 <KubernetesPod /> 时会计算 `rc-manager-config` 的 `rollouts.*`。当某次发布改变了解析出的模板时，控制器会替换空闲的预热 Pod。已经认领了 Pod 的 <RcWorkspace /> 不受影响。见[渐进式发布](../../configuration/rollouts.md#rollouts-and-warm-pools)。
+`WorkspaceWarmPool` 在预热 <KubernetesPod /> 时会实时求值 `rc-manager-config` 中的 `rollouts.*`。当渐进发布改变了计算出的模板时，控制器仅替换空闲的预热 Pod，已认领的 <RcWorkspace /> 不受影响（[渐进式发布](../../configuration/rollouts.md#rollouts-and-warm-pools)）。
 
 ## 后续步骤 {#next-steps}
 
-- [镜像仓库与升级](registries-and-upgrades.md)：镜像所需镜像，让预热 <KubernetesPod /> 启动时无需从公网拉取。
-- [渐进式发布](../../configuration/rollouts.md)：逐步修改预热池模板。
-- [性能](performance.md)：预热池的参考基线。
+- [镜像仓库与升级](registries-and-upgrades.md)：同步私有镜像，避免预热 <KubernetesPod /> 拉取公网镜像。
+- [渐进式发布](../../configuration/rollouts.md)：平滑滚动更新预热池模板。
+- [性能](performance.md)：预热池延迟基线数据。

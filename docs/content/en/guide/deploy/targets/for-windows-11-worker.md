@@ -7,34 +7,29 @@
 
 # Windows 11 Node Setup
 
-This page helps you attach a native <TechWindows /> 11 machine to a mixed-OS <Kubernetes /> cluster as an experimental worker <KubernetesNode>node</KubernetesNode> for Windows <RcWorkspace>Workspaces</RcWorkspace>.
-
-Use it for development and experiments only, when you have no Windows Server node and want to run [Windows 11](for-windows-11-cluster.md) Workspaces (Windows containers) on a Windows 11 machine.
+Attach a native <TechWindows /> 11 host to a mixed-OS <Kubernetes /> cluster as an experimental worker <KubernetesNode>node</KubernetesNode> for headless [Windows 11](for-windows-11-cluster.md) <RcWorkspace>Workspaces</RcWorkspace> (Windows containers) when no Windows Server node is available.
 
 > [!WARNING]
 > This setup is for experiments and development only. Upstream Kubernetes supports Windows worker nodes on specific Windows Server releases, not on Windows 11. Do not use it for production workloads, security boundaries, or data that you cannot recreate. Test every Kubernetes, container runtime, CNI, Windows, and network-driver update before you apply it to a shared cluster.
 
-The design uses:
+Architecture summary:
 
-- containerd, kubelet, and winkernel kube-proxy as Windows services;
-- an HNS L2Bridge network created by Flannel with the `host-gw` backend;
-- Flannel as the common cross-OS CNI and route owner;
-- Cilium chained behind Flannel on <TechLinux /> only;
-- a taint and a label that keep Linux workloads and Cilium off Windows.
+- **Windows services:** <TechContainerd />, `kubelet`, and winkernel `kube-proxy` run as Windows services.
+- **Cross-OS CNI & routing:** Flannel (`host-gw` backend) owns the HNS L2Bridge network on Windows and cross-OS pod routing; packets travel as ordinary routed IP packets without VXLAN or Geneve.
+- **Linux-only Cilium:** Cilium chains behind Flannel on <TechLinux /> nodes only and never runs on Windows.
+- **Isolation taint & label:** `os=windows:NoSchedule` and `cilium.io/no-schedule=true` keep Linux workloads and Cilium off Windows nodes.
 
-Pod packets travel as ordinary routed IP packets. Cilium does not run on Windows, and there is no VXLAN or Geneve between nodes.
+Validated snapshot (not a compatibility guarantee): Kubernetes 1.36.3, Flannel 0.28.8, Cilium 1.20.0, containerd 2.2.5, and Windows 11 build 26100.
 
-The setup was tested with Kubernetes 1.36.3, Flannel 0.28.8, Cilium 1.20.0, containerd 2.2.5, and Windows 11 build 26100. These versions describe the experiment, not a compatibility promise.
+## What `rc` supports on this node {#what-rc-supports-on-this-node}
 
-## What `rc` supports on this node
+- **Windows Workspaces:** `rc` schedules `spec.os: windows` <RcWorkspace>Workspaces</RcWorkspace> using a Windows <RcRunnerImage>runner image</RcRunnerImage> and Windows-compatible storage ([Windows 11](for-windows-11-cluster.md)). Native runtime coverage includes process trees, named-pipe IPC, ConPTY, PowerShell lifecycle actions, retained transcripts, and generic Electron renderer capture.
+- **Linux workloads & cross-OS mounts:** <TechLinux /> Workspaces continue using the Linux runner image; <RcRepositorySync>Repository sync</RcRepositorySync> and <RcWorktree /> bootstrap <KubernetesJob>Jobs</KubernetesJob> still run on Linux. Mounting <RcRepository>Repositories</RcRepository> and Worktrees on Windows requires a <KubernetesStorageClass /> that supports both Linux and Windows mounts plus <KubernetesCSI /> <KubernetesPVC /> cloning.
+- **Explicit admission:** Keep the Windows taint and add matching tolerations only to workloads intended for Windows. Joining a <KubernetesNode>node</KubernetesNode> does not provide a compatible image or storage driver.
 
-`rc` runs <TechWindows /> <RcWorkspace>Workspaces</RcWorkspace> with `spec.os: windows`, a Windows <RcRunnerImage>runner image</RcRunnerImage>, and storage that works on Windows; see [Windows 11](for-windows-11-cluster.md). <TechLinux /> Workspaces still use the Linux runner image by default. <RcRepositorySync>Repository sync</RcRepositorySync> and <RcWorktree /> bootstrap <KubernetesJob>Jobs</KubernetesJob> still run on Linux. Windows Workspaces can mount <RcRepository>Repositories</RcRepository> and Worktrees when the <KubernetesStorageClass /> supports both Linux and Windows mounts and <KubernetesCSI /> <KubernetesPVC /> cloning.
+## Network model {#network-model}
 
-Keep the Windows taint, and add an explicit toleration to the workloads that should run there. The native runtime covers process trees, named-pipe IPC, ConPTY, PowerShell lifecycle actions, kept transcripts, and generic Electron renderer capture. Joining a <KubernetesNode>node</KubernetesNode> does not give you a compatible image or storage driver.
-
-## Network model
-
-Assume the following example ranges and replace them for your cluster:
+Replace these example ranges with your cluster values:
 
 | Purpose | Example |
 | --- | --- |
@@ -44,9 +39,8 @@ Assume the following example ranges and replace them for your cluster:
 | <KubernetesService /> CIDR | `10.96.0.0/12` |
 | Cluster DNS | `10.96.0.10` |
 
-Every host-gw address must be reachable from every other node without NAT.
-They can share one layer-2 network or use infrastructure routes. Wi-Fi also
-requires client-to-client traffic to be allowed by the access point.
+- **Direct host-gw reachability:** Every host-gw address must reach every other node without NAT (shared L2 network or infrastructure routes; Wi-Fi access points must permit client-to-client traffic).
+- **Multi-homed Linux nodes:** Bind Flannel's public address and Cilium's direct-routing device to the same reachable network; asymmetric return paths can let direct pod traffic pass while breaking remote NodePort traffic.
 
 ```text
 Linux pod
@@ -64,26 +58,18 @@ Flannel CNI -> Cilium chained endpoint -> Linux routing table
                                        Windows pod
 ```
 
-On a multi-homed <TechLinux /> node, the Flannel public address and Cilium direct
-routing device must use the same reachable network. An asymmetric return path
-can make direct pod traffic work while remote NodePort traffic fails.
+## Prerequisites {#prerequisites}
 
-## Prerequisites
-
-Before touching the Windows host:
+Complete these checks before modifying the Windows host:
 
 1. Back up etcd and the current CNI configuration.
-2. Confirm that the cluster allocates a unique <KubernetesPod>pod</KubernetesPod> CIDR to every <KubernetesNode>node</KubernetesNode>.
-3. Confirm direct reachability among all intended host-gw addresses.
-4. Pin <Kubernetes /> node components to a version allowed by the cluster's
-   [version-skew policy](https://kubernetes.io/releases/version-skew-policy/).
-5. Choose <TechWindows /> container images compatible with the host build. See
-   [Windows container version compatibility](https://learn.microsoft.com/virtualization/windowscontainers/deploy-containers/version-compatibility).
-6. Make every <TechLinux />-only DaemonSet select `kubernetes.io/os: linux`, especially
-   DaemonSets with a catch-all `Exists` toleration.
+2. Confirm the cluster assigns a unique <KubernetesPod>pod</KubernetesPod> CIDR to every <KubernetesNode>node</KubernetesNode>.
+3. Confirm direct reachability across all intended host-gw addresses.
+4. Pin <Kubernetes /> node components within the cluster's [version-skew policy](https://kubernetes.io/releases/version-skew-policy/).
+5. Choose <TechWindows /> container images compatible with the host OS build ([Windows container version compatibility](https://learn.microsoft.com/virtualization/windowscontainers/deploy-containers/version-compatibility)).
+6. Ensure every <TechLinux />-only DaemonSet selects `kubernetes.io/os: linux`, especially DaemonSets carrying a catch-all `Exists` toleration.
 
-The upstream references assume Windows Server. Read them for component layout
-and operational context, but retain the warning at the top of this guide:
+Upstream references (written for Windows Server; consult for component layout while keeping the Windows 11 warning above in mind):
 
 - [Kubernetes Windows overview](https://kubernetes.io/docs/concepts/windows/intro/)
 - [SIG Windows tools node guide](https://github.com/kubernetes-sigs/sig-windows-tools/blob/master/guides/guide-for-adding-windows-node.md)
@@ -91,13 +77,9 @@ and operational context, but retain the warning at the top of this guide:
 - [Cilium CNI chaining](https://docs.cilium.io/en/stable/installation/cni-chaining/)
 - [Cilium native routing](https://docs.cilium.io/en/stable/network/concepts/routing/)
 
-## Prepare the Linux datapath
+## Prepare the Linux datapath {#prepare-the-linux-datapath}
 
-If the cluster already uses Cilium as its primary CNI, it must not remain the
-cross-OS overlay owner. Install Flannel host-gw on <TechLinux />, then configure Cilium
-as a chained Linux datapath.
-
-A representative Cilium values fragment is:
+If Cilium is currently the cluster's primary CNI, replace its cross-OS overlay ownership by installing Flannel `host-gw` on <TechLinux /> and chaining Cilium behind it. Representative Cilium values:
 
 ```yaml
 cni:
@@ -124,32 +106,20 @@ k8sServiceHost: <direct-api-address>
 k8sServicePort: 6443
 ```
 
-The ownership boundary is important:
+Ownership boundaries:
 
-- Flannel creates <KubernetesPod>pod</KubernetesPod> interfaces, allocates addresses, owns host-gw routes, and
-  performs IPv4 masquerading on Linux. On <TechWindows /> it supplies the delegated
-  CNI configuration; the routed-egress workaround below bypasses general
-  Windows SNAT.
-- Cilium attaches to Linux pod interfaces, implements Linux <KubernetesService>Services</KubernetesService> and
-  Linux network policy, and does not create a second overlay.
-- Native Windows kube-proxy implements Services on Windows.
-- Cilium policy does not enforce Windows endpoints. Linux policies can allow a
-  trusted Windows pod CIDR with `ipBlock`, but cannot select Windows workload
-  identities managed by Cilium.
+- **Flannel:** Creates <KubernetesPod>pod</KubernetesPod> interfaces, allocates addresses, owns `host-gw` routes, and runs IPv4 masquerading on Linux. On <TechWindows />, it supplies delegated CNI config (the routed-egress workaround below bypasses general Windows SNAT).
+- **Cilium:** Attaches to Linux pod interfaces for Linux <KubernetesService>Services</KubernetesService> and network policies without adding a second overlay. It does not enforce policies on Windows endpoints—Linux policies can permit a trusted Windows pod CIDR via `ipBlock`, not via Cilium workload identities.
+- **Windows kube-proxy:** Native winkernel `kube-proxy` implements Services on Windows.
 
-Exclude Windows before admitting workloads. The kubelet configuration later
-in this guide registers both properties from its first start:
+Exclude Windows before admitting workloads (registered by kubelet from first boot below):
 
 ```text
 taint: os=windows:NoSchedule
 label: cilium.io/no-schedule=true
 ```
 
-Ensure the Cilium DaemonSet also has `kubernetes.io/os: linux`. On heterogeneous
-or multi-homed Linux <KubernetesNode>nodes</KubernetesNode>, use per-node Cilium configuration to select the
-same direct-routing interface that owns the Flannel public address.
-
-Verify Linux before continuing:
+Ensure the Cilium DaemonSet selects `kubernetes.io/os: linux`. On heterogeneous or multi-homed Linux <KubernetesNode>nodes</KubernetesNode>, use per-node Cilium configuration so its direct-routing interface matches Flannel's public address. Verify Linux before continuing:
 
 ```sh
 kubectl -n kube-flannel get daemonset kube-flannel-ds
@@ -158,16 +128,15 @@ kubectl -n kube-system exec daemonset/cilium -- cilium-dbg status --brief
 kubectl get nodes -o wide
 ```
 
-## Prepare Windows
+## Prepare Windows {#prepare-windows}
 
-Run preparation commands in an elevated PowerShell session. Enable the
-Windows Containers feature and reboot if Windows requests it:
+In an elevated PowerShell session, enable the Windows Containers feature and reboot if prompted:
 
 ```powershell
 Enable-WindowsOptionalFeature -Online -FeatureName Containers -All
 ```
 
-Install these files from their official releases, pinning compatible versions:
+Install official release binaries (pinned to compatible versions):
 
 ```text
 C:\Program Files\containerd\containerd.exe
@@ -180,9 +149,7 @@ C:\opt\cni\bin\win-bridge.exe
 C:\opt\cni\bin\host-local.exe
 ```
 
-Use the <Kubernetes /> SIG Windows preparation scripts as a reference rather than
-downloading an unpinned script directly into an administrator shell. Configure
-containerd's CNI directories as:
+Consult <Kubernetes /> SIG Windows scripts as reference rather than piping unpinned scripts into an elevated shell. Point <TechContainerd /> at the CNI directories:
 
 ```toml
 [plugins."io.containerd.grpc.v1.cri".cni]
@@ -190,15 +157,14 @@ containerd's CNI directories as:
   conf_dir = "C:\\etc\\cni\\net.d"
 ```
 
-Install <TechContainerd /> as an automatic LocalSystem service and verify its CRI
-named pipe before proceeding:
+Register containerd as an automatic `LocalSystem` service and verify its CRI named pipe:
 
 ```powershell
 Get-Service containerd
 Test-Path '\\.\pipe\containerd-containerd'
 ```
 
-## Configure Flannel and CNI
+## Configure Flannel and CNI {#configure-flannel-and-cni}
 
 Create `C:\k\flannel\net-conf.json`:
 
@@ -215,10 +181,7 @@ Create `C:\k\flannel\net-conf.json`:
 }
 ```
 
-The following `C:\etc\cni\net.d\10-flannel.conf` is the SNAT baseline.
-On the tested <TechWindows /> 11 host, public TCP egress failed with this configuration;
-see [Windows public egress and the routed workaround](#windows-public-egress-and-the-routed-workaround)
-for the validated deployment adjustment.
+Baseline SNAT `C:\etc\cni\net.d\10-flannel.conf` (public TCP egress failed with this baseline on the tested <TechWindows /> 11 host; see [Windows public egress and the routed workaround](#windows-public-egress-and-the-routed-workaround) for the validated adjustment):
 
 ```json
 {
@@ -254,11 +217,7 @@ for the validated deployment adjustment.
 }
 ```
 
-Create a dedicated, least-privilege kubeconfig for the host Flannel and
-kube-proxy services. Do not copy `admin.conf` to the Windows <KubernetesNode>node</KubernetesNode>. The identity
-needs Flannel's node/subnet-manager permissions and the built-in
-`system:node-proxier` role. Store the kubeconfig outside user profiles and
-restrict its ACL:
+Provision a dedicated, least-privilege kubeconfig for Flannel and `kube-proxy` (Flannel node/subnet-manager permissions plus `system:node-proxier`)—never copy `admin.conf` to the Windows <KubernetesNode>node</KubernetesNode>. Store it outside user profiles and lock down its ACL:
 
 ```powershell
 $acl = Get-Acl C:\etc\kubernetes\network-agent.conf
@@ -277,7 +236,7 @@ $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
 Set-Acl C:\etc\kubernetes\network-agent.conf $acl
 ```
 
-Run Flannel with the Windows node name and its routable underlay address:
+Flannel service command:
 
 ```powershell
 $env:NODE_NAME = '<windows-node-name>'
@@ -294,14 +253,11 @@ C:\k\flannel\flanneld.exe `
   --v=4
 ```
 
-Install this command behind a service wrapper such as WinSW or NSSM. Configure
-the service as LocalSystem, Automatic, and dependent on containerd. Do the same
-for kubelet and kube-proxy; do not rely on an interactive PowerShell window.
+Wrap `flanneld`, `kubelet`, and `kube-proxy` in a service manager (WinSW or NSSM) configured as `LocalSystem`, `Automatic`, and dependent on `containerd`—do not run them from an interactive PowerShell session.
 
-## Configure kubelet and join
+## Configure kubelet and join {#configure-kubelet-and-join}
 
-The persistent kubelet command needs the flags generated by kubeadm plus these
-Windows-specific and scheduling settings:
+Combine the kubeadm-generated flags with the Windows-specific and scheduling flags for the persistent `kubelet` service:
 
 ```powershell
 C:\k\kubelet.exe <kubeadm-flags> `
@@ -318,9 +274,7 @@ C:\k\kubelet.exe <kubeadm-flags> `
   --resolv-conf=""
 ```
 
-Generate a short-lived join command on the control plane. Add the <TechContainerd />
-pipe and <KubernetesNode>node</KubernetesNode> name on <TechWindows />. Windows 11 fails kubeadm's supported-OS check,
-so this experimental setup bypasses only `SystemVerification`:
+Generate a short-lived join token on the control plane and join from <TechWindows /> using the <TechContainerd /> pipe. Because Windows 11 fails kubeadm's OS check, bypass only `SystemVerification` (never all preflight checks), and delete or expire the bootstrap token once joined:
 
 ```powershell
 C:\k\kubeadm.exe join <api-address>:6443 `
@@ -331,18 +285,14 @@ C:\k\kubeadm.exe join <api-address>:6443 `
   --ignore-preflight-errors=SystemVerification
 ```
 
-Do not bypass all preflight errors. Delete or allow the bootstrap token to
-expire after the join succeeds.
+Start services in order:
 
-Start services in this order:
+1. `containerd`
+2. `kubelet`
+3. `Flannel`
+4. winkernel `kube-proxy`
 
-1. containerd
-2. kubelet
-3. Flannel
-4. winkernel kube-proxy
-
-Flannel creates the HNS `cbr0` L2Bridge and root `cbr0_ep` endpoint. Run
-kube-proxy only after that network exists:
+Wait until Flannel creates the HNS `cbr0` L2Bridge and root `cbr0_ep` endpoint before starting `kube-proxy`:
 
 ```powershell
 Import-Module HostNetworkingService
@@ -362,15 +312,9 @@ C:\k\flannel\kube-proxy.exe `
   --v=4
 ```
 
-## Route control-plane endpoint addresses
+## Route control-plane endpoint addresses {#route-control-plane-endpoint-addresses}
 
-The <Kubernetes /> <KubernetesService /> for the API can select endpoint addresses on a
-management network that is not directly reachable from the <TechWindows /> underlay.
-In that case, DNS and ordinary Services can work while a Windows <KubernetesPod>pod</KubernetesPod> request to
-`kubernetes.default.svc` times out.
-
-Add one persistent `/32` host route for each API endpoint through a reachable
-Linux underlay address:
+When the API <KubernetesService /> exposes endpoint addresses on a management network unreachable from the <TechWindows /> underlay, DNS and normal Services succeed while Windows <KubernetesPod>pods</KubernetesPod> time out connecting to `kubernetes.default.svc`. Add a persistent `/32` host route per API endpoint via a reachable Linux underlay address:
 
 ```powershell
 New-NetRoute `
@@ -380,9 +324,7 @@ New-NetRoute `
   -RouteMetric 5
 ```
 
-Do not pass `-PolicyStore PersistentStore`; that value is not accepted by
-`New-NetRoute`. With no `PolicyStore` argument, Windows creates the route in
-both active and persistent stores. Verify both the host and pod path:
+Do not pass `-PolicyStore PersistentStore` (`New-NetRoute` rejects it; omitting `PolicyStore` writes to both active and persistent stores—see the [`New-NetRoute` documentation](https://learn.microsoft.com/powershell/module/nettcpip/new-netroute)). Verify both host and pod paths:
 
 ```powershell
 Get-NetRoute -AddressFamily IPv4 -PolicyStore PersistentStore
@@ -392,32 +334,27 @@ kubectl exec <windows-test-pod> -- `
   curl.exe --max-time 10 -k https://kubernetes.default.svc/version
 ```
 
-See the [`New-NetRoute` documentation](https://learn.microsoft.com/powershell/module/nettcpip/new-netroute)
-for current parameter behavior.
+## Windows public egress and the routed workaround {#windows-public-egress-and-the-routed-workaround}
 
-## Windows public egress and the routed workaround
+On the tested <TechWindows /> 11 host (build `26100.9168`), the host itself reached public HTTPS endpoints while Windows <KubernetesPod>pods</KubernetesPod> timed out during TCP handshakes. Packet captures showed valid outbound SNAT and incoming SYN-ACK packets, followed by VFP encapsulating the reply back toward the host and dropping it with `Unauthorized MAC`. The failure reproduced across fresh networks, a separate PCIe switch, a reboot, a standalone non-<Kubernetes /> container, and a LAN server without an upstream proxy—pointing to a broken NAT return path rather than a confirmed OS defect or fix.
 
-On the tested <TechWindows /> 11 host (build `26100.9168`), the host reached public HTTPS endpoints, but ordinary Windows <KubernetesPod>pods</KubernetesPod> timed out while they set up TCP connections. Packet captures showed correct outbound SNAT and a valid SYN-ACK arriving at Windows. VFP then encapsulated the reply toward the host itself and dropped it with `Unauthorized MAC`. Fresh networks, a separate PCIe switch, a reboot, and a native container without <Kubernetes /> all showed the same failure. A server on the same LAN showed it too, without the upstream proxy path. This points to a failing NAT return path, not to a confirmed OS defect or a fix.
-
-The workaround is routed egress:
+Routed-egress workaround:
 
 1. Add a persistent gateway return route for the Windows pod CIDR.
 2. Run Flannel with `--ip-masq=false`.
-3. Put both `0.0.0.0/0` and the exact cluster pod CIDR in the general NAT exception list. With the tested plugins, `ipMasq=false` alone still creates NAT through `ipMasqNetwork`.
-4. Keep the separate loopback destination policy.
+3. Include both `0.0.0.0/0` and the exact cluster pod CIDR in the general NAT exception list (with the tested plugins, `ipMasq=false` alone still created NAT via `ipMasqNetwork`).
+4. Retain the separate loopback destination policy.
 
-Existing endpoints need an explicit policy update, or recreation after you save their data.
+Existing endpoints require an explicit policy update or recreation after saving their data. With the workaround in place, pods passed direct HTTPS, DNS, cross-node pod access, and ordinary ClusterIP access. Remaining gaps:
 
-With the workaround, pods passed direct HTTPS, DNS, cross-node pod access, and ordinary ClusterIP access. Known gaps remain:
+- Final configuration was not verified across a reboot.
+- Pod-to-own-<KubernetesService /> (hairpin) traffic still fails.
+- The gateway next hop must remain stable.
+- Application proxy settings remained enabled, so proxy-free authenticated application workflows were not verified.
 
-- The final configuration was not tested across a reboot.
-- A pod that calls a <KubernetesService /> selecting itself (hairpin) still fails.
-- The gateway next hop must stay stable.
-- Application proxy settings were left in place, so a proxy-free authenticated application workflow is not tested.
+## Verify the node {#verify-the-node}
 
-## Verify the node
-
-Check registration and exclusion:
+Check <KubernetesNode>node</KubernetesNode> registration and Cilium exclusion:
 
 ```sh
 kubectl get node <windows-node-name> -o wide
@@ -428,14 +365,11 @@ kubectl -n kube-system get pods -l k8s-app=cilium -o wide
 
 Expected state:
 
-- the <TechWindows /> <KubernetesNode>node</KubernetesNode> is Ready;
-- it owns one unique <KubernetesPod>pod</KubernetesPod> CIDR;
-- `NetworkUnavailable` is false;
-- its Flannel public-IP annotation contains the underlay address;
-- it has `os=windows:NoSchedule` and `cilium.io/no-schedule=true`; and
-- no Cilium pod runs on it.
+- The <TechWindows /> node is `Ready` with `NetworkUnavailable=False`.
+- Owns a unique <KubernetesPod>pod</KubernetesPod> CIDR and advertises its underlay address in Flannel's public-IP annotation.
+- Carries `os=windows:NoSchedule` and `cilium.io/no-schedule=true`, with zero Cilium pods scheduled on it.
 
-On each <TechLinux /> node, verify a host-gw route to the Windows pod CIDR:
+On every <TechLinux /> node, confirm a `host-gw` route to the Windows pod CIDR:
 
 ```sh
 ip route show <windows-pod-cidr>
@@ -449,8 +383,7 @@ Get-HnsEndpoint | Where-Object Name -eq 'cbr0_ep'
 Get-Service containerd,kubelet,flanneld,kube-proxy-flannel
 ```
 
-Use disposable Linux and Windows pods to test all of these paths before
-admitting development workloads:
+Before admitting development workloads, verify these nine paths using disposable Linux and Windows pods, then delete the test namespace:
 
 1. Linux pod to Windows pod IP.
 2. Windows pod to Linux pod IP.
@@ -459,24 +392,19 @@ admitting development workloads:
 5. NodePort through every Linux and Windows underlay address.
 6. Linux network-policy allow and deny behavior.
 7. Restarts of Flannel, kube-proxy, and kubelet without recreating workloads.
-8. Public HTTP and HTTPS with `curl.exe --noproxy '*'`, normal certificate
-   checks, and connection timeouts; compare with a host request to the same URL.
-9. A pod accessing a <KubernetesService /> that selects itself, separately from ordinary
-   ClusterIP access to another pod.
+8. Public HTTP and HTTPS with `curl.exe --noproxy '*'`, standard certificate validation, and timeouts, compared against a host request to the same URL.
+9. Pod-to-own-<KubernetesService /> (hairpin) separately from ordinary ClusterIP access to another pod.
 
-Delete the test namespace after recording the result.
+## DaemonSet scheduling audit {#daemonset-scheduling-audit}
 
-## DaemonSet scheduling audit
-
-A catch-all toleration defeats the <TechWindows /> taint. Audit cluster-wide
-DaemonSets after joining the <KubernetesNode>node</KubernetesNode>:
+A catch-all toleration bypasses the <TechWindows /> taint. Audit DaemonSets after joining the <KubernetesNode>node</KubernetesNode>:
 
 ```sh
 kubectl get daemonsets -A -o wide
 kubectl get pods -A --field-selector spec.nodeName=<windows-node-name> -o wide
 ```
 
-Patch any <TechLinux />-only DaemonSet that lacks an OS selector:
+Patch any <TechLinux />-only DaemonSet missing an OS selector (expect a rolling restart on Linux nodes):
 
 ```sh
 kubectl -n <namespace> patch daemonset <name> --type merge --patch-file - <<'EOF'
@@ -488,22 +416,16 @@ spec:
 EOF
 ```
 
-Expect a rolling restart of that DaemonSet on its Linux nodes.
+## Reset and retry {#reset-and-retry}
 
-## Reset and retry
-
-If a failed experiment leaves stale CNI or HNS state, drain and delete the
-Windows <KubernetesNode>Node</KubernetesNode> object before resetting the host. Back up the relevant directories
-and HNS inventory, then stop services:
+If an experiment leaves stale CNI or HNS state, drain and delete the Windows <KubernetesNode>Node</KubernetesNode> object first, back up relevant directories and HNS inventory, then stop services and reset:
 
 ```powershell
 Stop-Service kube-proxy-flannel,kubelet,flanneld,containerd
 C:\k\kubeadm.exe reset --force
 ```
 
-After confirming that no workload uses the experimental network, remove only
-the HNS network named `cbr0`. Never bulk-delete HNS networks because Hyper-V,
-WSL, and the Default Switch may share the host:
+After verifying no workload uses the experimental network, remove only `cbr0`—never bulk-delete HNS networks shared with Hyper-V, WSL, or the Default Switch:
 
 ```powershell
 $network = Get-HnsNetwork | Where-Object Name -eq 'cbr0'
@@ -515,30 +437,21 @@ if ($network) {
 }
 ```
 
-Move the stale `C:\run\flannel` subnet file and `C:\var\lib\cni\networks\cbr0`
-allocation state into a timestamped backup instead of deleting broad parent
-directories. Start <TechContainerd />, obtain a new short-lived join token, and repeat
-the join.
+Move stale `C:\run\flannel` subnet files and `C:\var\lib\cni\networks\cbr0` allocation state into a timestamped backup rather than deleting parent directories. Restart <TechContainerd />, generate a fresh short-lived join token, and re-join.
 
-## Known limitations
+## Known limitations {#known-limitations}
 
 - Windows 11 is outside the upstream <Kubernetes /> Windows-node support matrix.
-- Cilium does not manage or enforce <TechWindows /> endpoints in this topology.
-- Cilium features that require ownership of the primary CNI or an encapsulation
-  device may be unavailable in chained native-routing mode.
-- Windows host-gw depends on stable underlay addressing and symmetric routes.
-- The tested Windows 11 NAT return-path failure was bypassed with the
-  [routed-egress workaround](#windows-public-egress-and-the-routed-workaround);
-  its separate Pod-to-own-Service hairpin failure remains unresolved.
-- Windows container host/image compatibility is stricter than <TechLinux /> container
-  compatibility.
-- A successful service restart is not a substitute for a controlled reboot
-  test before relying on the <KubernetesNode>node</KubernetesNode> for unattended development.
-- Windows <RcWorkspace>Workspaces</RcWorkspace> require a dedicated Windows image and storage that
-  supports both Linux and Windows mounts for <RcRepository />/<RcWorktree /> volumes.
+- Cilium neither manages nor enforces policy on <TechWindows /> endpoints in this topology.
+- Cilium features requiring primary-CNI ownership or an encapsulation device may be unavailable in chained native-routing mode.
+- Windows `host-gw` requires stable underlay addressing and symmetric routes.
+- The tested Windows 11 NAT return-path failure is bypassed via the [routed-egress workaround](#windows-public-egress-and-the-routed-workaround); the separate Pod-to-own-Service hairpin failure remains unresolved.
+- Windows container host/image version compatibility is stricter than on <TechLinux />.
+- Service restarts do not substitute for a controlled host reboot test before unattended development use.
+- Windows <RcWorkspace>Workspaces</RcWorkspace> require a dedicated Windows image plus storage supporting both Linux and Windows mounts for <RcRepository />/<RcWorktree /> volumes.
 
-## Next steps
+## Next steps {#next-steps}
 
 - [Windows 11](for-windows-11-cluster.md): run Workspaces on this node.
-- [Windows (Virtual Kubelet)](for-windows-hyperv-cluster.md): a full desktop session instead of containers.
-- [Support Matrix](../support-matrix.md): what Windows Workspaces support.
+- [Windows (Virtual Kubelet)](for-windows-hyperv-cluster.md): full interactive desktop via Hyper-V VMs.
+- [Support Matrix](../support-matrix.md): feature coverage for Windows Workspaces.

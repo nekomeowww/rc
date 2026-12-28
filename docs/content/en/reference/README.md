@@ -1,44 +1,44 @@
 # Reference
 
-This section lists the rc API objects, command line flags, Helm values, and metadata keys in table form. The field, flag, and value pages are generated from the source, so they list everything the current release accepts.
+Schema, flag, value, and metadata specifications for the current rc release. Field, CLI, Helm value, and metadata tables are generated directly from source.
 
-Use these pages to look up a field, a condition, or a label. For how to use the objects, start with the [Guide](../guide/get-started/README.md). For cluster-wide settings, see [Configuration](../configuration/README.md).
+For workflows, see the [Guide](../guide/get-started/README.md); for cluster configuration, see [Configuration](../configuration/README.md).
 
 <Cards>
 
 <Card icon="i-lucide-file-code" title="Custom Resources" link="crds/README.md">
 
-Every rc custom resource kind: API group, scope, purpose, main spec fields, status conditions, sample manifests, and Go types files, with a generated field reference page for each kind.
+All 16 rc custom resource kinds: API group, scope, spec/status schemas, conditions, samples, and Go types.
 
 </Card>
 
 <Card icon="i-lucide-square-terminal" title="Command Line" link="cli/README.md">
 
-Every command and flag of `rcctl`, `rc-manager`, and `rc-kube`, generated from their command trees.
+Generated command and flag trees for `rcctl`, `rc-manager`, and `rc-kube`.
 
 </Card>
 
 <Card icon="i-lucide-ship-wheel" title="Helm Values" link="helm-values.md">
 
-Every key of the Helm chart's `values.yaml`, with its type, default, and description, generated from `charts/rc/values.yaml`.
+All `charts/rc/values.yaml` keys with types, defaults, and descriptions.
 
 </Card>
 
 <Card icon="i-lucide-sliders-horizontal" title="Manager Configuration" link="manager-config.md">
 
-Every field of the `rc-manager-config` document, with its type, default, matching flag or environment variable, and description.
+Every `rc-manager-config` field with type, default, CLI flag or env var, and behavior.
 
 </Card>
 
 <Card icon="i-lucide-tags" title="Labels & Annotations" link="labels-and-annotations.md">
 
-Every label and annotation that rc reads or writes, generated from `apis/metadata/`.
+Every label and annotation read or written by rc, generated from `apis/metadata/`.
 
 </Card>
 
 <Card icon="i-lucide-layers" title="EnvSpec" link="envspec.md">
 
-Every field of the EnvSpec file that describes an Environment: platform, base image, system packages, overlays, user space, runtime, and values.
+Complete `envspec/v1` schema: platform, base image, system layers, overlays, userSpace, runtime, and values.
 
 </Card>
 
@@ -47,7 +47,7 @@ Every field of the EnvSpec file that describes an Environment: platform, base im
 > [!NOTE]
 > All rc APIs are `v1alpha1` and may change between releases.
 
-## See also
+## See also {#see-also}
 
 - [Security](../guide/operate/security/README.md)
 - [Terms and Concepts](../../../TERMS_AND_CONCEPTS.md)

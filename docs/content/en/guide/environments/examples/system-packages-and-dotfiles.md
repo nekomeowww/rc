@@ -1,12 +1,6 @@
 # System packages and dotfiles in a Home environment {#example-system-packages-and-dotfiles}
 
-Goal: a <RcHomeEnvironment /> that adds `jq`, `ripgrep`, and `tmux` to the <RcRunnerImage>runner
-image</RcRunnerImage>, and sets up your dotfiles, so every <RcWorkspace /> made from it starts
-ready to work.
-
-System packages change the root filesystem, which a volume does not hold. rc
-keeps them by capturing an image, so this <RcWorkspaceEnvironment>Environment</RcWorkspaceEnvironment> needs an OCI registry
-you can push to.
+Bake CLI utilities (`jq`, `ripgrep`, `tmux`) onto the <RcRunnerImage>runner image</RcRunnerImage> and seed personal dotfiles in a <RcHomeEnvironment /> so every new <RcWorkspace /> starts ready to work. Because `apt` modifies the root filesystem outside the home volume, `rc` persists system packages by capturing a derived image into an OCI registry you can push to.
 
 ## Prerequisites {#prerequisites}
 
@@ -14,31 +8,29 @@ you can push to.
 kubectl get storageclass">
 <Prerequisite title="rcctl reaches the namespace" command="rcctl -n <namespace> env list">
 
-`rcctl` is installed and your kubeconfig points at the cluster. See [Command Line Interface](../../cli/README.md#install).
+Ensure <Rcctl /> is installed and your kubeconfig points at the target cluster. See [Command Line Interface](../../cli/README.md#install).
 
 </Prerequisite>
 <Prerequisite title="A StorageClass that can clone volumes" command="kubectl get storageclass">
 
-A <KubernetesCSI>CSI driver</KubernetesCSI> must provision it. Pass it with `--storage-class`, or make it the default. Kind's `standard` class cannot clone. See [StorageClass requirements](../../operate/storage-volumes.md#storageclass-requirements).
+Use a <KubernetesStorageClass /> backed by a <KubernetesCSI>CSI driver</KubernetesCSI> that supports <KubernetesCSIVolumeClone>volume cloning</KubernetesCSIVolumeClone> (pass it via `--storage-class` or set it as default; Kind's `standard` class cannot clone). See [StorageClass requirements](../../operate/storage-volumes.md#storageclass-requirements).
 
 </Prerequisite>
 <Prerequisite title="An OCI registry you can push to">
 
-rc captures the system part into an image there, for example `registry.example.com/envs/<name>`. You need a user name and token with push access.
+Captured system layers are pushed as images (for example `registry.example.com/envs/<name>`), so you need credentials with push access.
 
 </Prerequisite>
 <Prerequisite title="Build Pods can reach the package sources">
 
-A build downloads what the <RcEnvSpec /> names, such as conda-forge packages or tool releases, from inside the cluster.
+Each <RcEnvironmentBuild>environment build</RcEnvironmentBuild> downloads what the <RcEnvSpec /> declares (such as apt packages or dotfiles repositories) from inside the cluster.
 
 </Prerequisite>
 </Prerequisites>
 
 ## Steps {#steps}
 
-1. Create a push <KubernetesSecret /> and the <RcHomeEnvironment />, then point
-   `spec.distribution.image` at a repository. `rcctl env create` has no flag
-   for it:
+1. Create a push <KubernetesSecret /> and the <RcHomeEnvironment />, then patch `spec.distribution.image` (`rcctl env create` has no flag for registry settings):
 
    ```sh
    kubectl -n development create secret docker-registry registry-push \
@@ -57,8 +49,7 @@ A build downloads what the <RcEnvSpec /> names, such as conda-forge packages or 
    }'
    ```
 
-2. Write the <RcEnvSpec />. `base.image` must be the <RcWorkspaceEnvironment>Environment</RcWorkspaceEnvironment>'s image, because
-   the capture adds its layer on top of it:
+2. Write the <RcEnvSpec />. Keep `base.image` identical to the <RcWorkspaceEnvironment>Environment</RcWorkspaceEnvironment>'s `--image`, since the capture layers on top of it:
 
    ```yaml
    # devbox.envspec.yaml
@@ -92,27 +83,24 @@ A build downloads what the <RcEnvSpec /> names, such as conda-forge packages or 
          value: vim
    ```
 
-3. Build it. The build captures `system` into an image first, then runs
-   `userSpace` on the home volume:
+3. Build the environment. `rc` captures `system` into the OCI image first, then runs `userSpace` against the home volume:
 
    ```sh
    rcctl -n development env build devbox --file devbox.envspec.yaml --wait
    rcctl -n development env get devbox     # the revision lists its image
    ```
 
-4. Create a <RcWorkspace /> from it and check:
+4. Create a <RcWorkspace /> from `devbox` and verify both the system packages and dotfiles:
 
    ```sh
    rcctl -n development workspace create mine --env devbox
    rcctl -n development exec mine -- sh -c 'jq --version && rg --version && ls -a ~/.dotfiles'
    ```
 
-The Workspace runs the captured image and starts from a <KubernetesCSIVolumeClone>clone</KubernetesCSIVolumeClone> of the
-Environment's home. A private dotfiles repository needs a credential: read it
-in the setup step from a secret value (see [Values](../../../reference/envspec.md#values)).
+The Workspace boots the captured image with a <KubernetesCSIVolumeClone>volume clone</KubernetesCSIVolumeClone> of the home volume. For a private dotfiles repository, pass credentials into the setup step through a secret value (see [Values](../../../reference/envspec.md#values)).
 
 ## Next steps {#next-steps}
 
-- [Examples](README.md): the other examples.
-- [Attach environments to a Workspace](../use.md#attach-environments-to-a-workspace): how Workspaces use Environments.
-- [EnvSpec reference](../../../reference/envspec.md): every field of the file.
+- [Examples](README.md): the other environment recipes.
+- [Attach environments to a Workspace](../use.md#attach-environments-to-a-workspace): how Workspaces mount and activate Environments.
+- [EnvSpec reference](../../../reference/envspec.md): full schema for every field.

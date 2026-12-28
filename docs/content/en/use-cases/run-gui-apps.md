@@ -1,17 +1,12 @@
 # Run GUI applications
 
-This page shows how to run a GUI application, such as an Electron app, in
-a <TechLinux /> <RcWorkspace /> and capture its display with AUV.
+You can run desktop apps—such as Electron applications or headless browsers—inside a <TechLinux /> <RcWorkspace /> and capture their screens with [AUV](https://github.com/moeru-ai/auv). This is well suited for GUI automation, browser testing, and Computer Use agents that need visual access to a display.
 
-Use it for desktop apps, headless browsers, and Computer Use agents that need
-to see a screen. The Workspace runs a headless Wayland session: it needs no
-physical display, and it does not provide a complete GNOME or KDE desktop.
-For native <TechWindows /> GUI workloads, use
-[Windows 11](../guide/deploy/targets/for-windows-11-cluster.md) instead.
+The Workspace runs a headless Wayland session: it requires no physical monitor and does not boot a full GNOME or KDE desktop. If you need native <TechWindows /> GUI workloads instead, see [Windows 11](../guide/deploy/targets/for-windows-11-cluster.md).
 
 ## How it works
 
-The Wayland <RcRunnerImage>runner image</RcRunnerImage> starts these components in the <RcWorkspacePod />:
+The Wayland <RcRunnerImage>runner image</RcRunnerImage> brings up the following stack inside the <RcWorkspacePod />:
 
 | Component | Role |
 | --- | --- |
@@ -21,8 +16,7 @@ The Wayland <RcRunnerImage>runner image</RcRunnerImage> starts these components 
 | `xdg-desktop-portal` | Exposes the screencast interface |
 | [AUV](https://github.com/moeru-ai/auv) | Captures the display and stores images |
 
-GUI applications that `rc-kube` starts share one Wayland, D-Bus, and PipeWire
-session. An application should not start its own desktop session.
+Every GUI application started through `rc-kube` shares the same Wayland, D-Bus, and PipeWire session—applications should connect to it directly rather than launching their own desktop session.
 
 ## Prerequisites {#prerequisites}
 
@@ -32,30 +26,29 @@ kubectl -n <namespace> auth can-i create workspaces.workspaces.rc.ayaka.io
 kubectl -n <namespace> auth can-i create workspaceexecs.workspaces.rc.ayaka.io" />
 <Prerequisite title="Nodes offer nvidia.com/gpu" command="kubectl get nodes -o custom-columns=NAME:.metadata.name,GPU:.status.allocatable.nvidia\.com/gpu">
 
-The cluster provides GPU drivers and the resource. See [GPUs](../guide/deploy/features/gpu.md). For software rendering, skip this item and remove `nvidia.com/gpu` from the Workspace resources. Evaluate performance and compatibility without a GPU separately.
+Your cluster provides GPU drivers and advertises the resource (see [GPUs](../guide/deploy/features/gpu.md)). For software rendering, skip this check and omit `nvidia.com/gpu` from the Workspace manifest; evaluate CPU-only performance and compatibility separately.
 
 </Prerequisite>
 <Prerequisite title="A runner image with Wayland and AUV" command="docker manifest inspect ghcr.io/nekomeowww/rc/runner-wayland:<version>">
 
-Such as `ghcr.io/nekomeowww/rc/runner-wayland:<version>` (`linux/amd64`). The <RcManager>controller</RcManager> must also be able to pull its `rc-kube` image.
+Use an image such as `ghcr.io/nekomeowww/rc/runner-wayland:<version>` (`linux/amd64`). Make sure the <RcManager>controller</RcManager> can also pull its `rc-kube` image.
 
 </Prerequisite>
 <Prerequisite title="Private image: pull credentials" command="kubectl -n <namespace> get serviceaccount <serviceaccount> -o jsonpath='{.imagePullSecrets}'">
 
-The nodes trust the registry certificate, and the <RcWorkspace /> <KubernetesServiceAccount /> has pull credentials.
+Cluster nodes trust your registry certificate, and the <RcWorkspace /> <KubernetesServiceAccount /> carries valid pull credentials.
 
 </Prerequisite>
 <Prerequisite title="The application runs on Wayland">
 
-It supports native Wayland, or a Wayland backend provided by Electron, GTK, or Qt.
+Your application supports native Wayland, or uses a Wayland backend through Electron, GTK, or Qt.
 
 </Prerequisite>
 </Prerequisites>
 
 ## Create a Workspace
 
-Save this resource as `gui-workspace.yaml`. Replace the image placeholder with
-the Wayland runner image:
+Save the following manifest as `gui-workspace.yaml` and replace `<wayland-runner-image>` with your Wayland runner image:
 
 ```yaml
 apiVersion: workspaces.rc.ayaka.io/v1alpha1
@@ -79,7 +72,7 @@ spec:
       nvidia.com/gpu: "1"
 ```
 
-Apply it and wait for the <RcWorkspace />:
+Apply the manifest and wait for the <RcWorkspace /> to become `Ready`:
 
 ```sh
 kubectl apply -f gui-workspace.yaml
@@ -92,21 +85,20 @@ kubectl -n development wait \
 
 ## Check the GUI runtime
 
-The <RcWorkspace /> readiness check does not cover the GUI yet. After the Workspace
-is `Ready`, check the runtime yourself:
+Because the <RcWorkspace /> readiness probe does not yet verify the graphical stack, check the Wayland runtime directly once the Workspace is `Ready`:
 
 ```sh
 kubectl -n development exec gui-workspace -c rc-kube -- rc-wayland-health
 ```
 
-A successful check confirms that these are available:
+A passing check confirms that all four pieces are live:
 
-- the `rc-kube` socket;
-- the Wayland display socket;
-- PipeWire; and
-- the Wayland screencast portal.
+- The `rc-kube` control socket
+- The Wayland display socket
+- PipeWire
+- The Wayland screencast portal
 
-If the Workspace requested a GPU, check the assigned device:
+If you requested a GPU, verify the device assignment as well:
 
 ```sh
 kubectl -n development exec gui-workspace -c rc-kube -- \
@@ -115,14 +107,11 @@ kubectl -n development exec gui-workspace -c rc-kube -- \
 
 ## Install the application
 
-Put the application's dependencies in the persistent home directory or in a
-derived image.
+You can install user-level dependencies onto the persistent home volume, or bake system libraries into a derived image.
 
 ### User-level dependencies
 
-Install <TechNodejs /> packages, Electron, and other dependencies that do not need
-root under `/home/agent`. This directory is on the <RcWorkspace /> volume and
-survives <RcWorkspacePod /> restarts. For example, install Electron:
+Anything that does not require root—such as <TechNodejs /> packages or Electron—belongs under `/home/agent`, which lives on the <RcWorkspace /> volume and persists across <RcWorkspacePod /> restarts. For example, to install Electron:
 
 ```sh
 rcctl -n development exec gui-workspace -- \
@@ -135,13 +124,11 @@ rcctl -n development exec gui-workspace -- \
   '
 ```
 
-The application's source code can also live in a <RcWorktree /> mounted into the
-Workspace.
+Your application source code can also live in a <RcWorktree /> mounted into the Workspace.
 
 ### System dependencies
 
-Add libraries that need `apt` to a derived image. Workspaces run as a
-non-root user and cannot install system packages at runtime.
+Workspaces run as a non-root user and cannot install `apt` packages at runtime, so layer any required system libraries into a derived image:
 
 ```dockerfile
 FROM <wayland-runner-image>
@@ -157,22 +144,18 @@ USER 1000:1000
 ```
 
 > [!IMPORTANT]
-> The derived image must keep the runner's `RC_KUBE_INIT` program, s6
-> services, and Wayland environment. The <RcManager>controller</RcManager> injects `rc-kube`, and
-> the `RC_KUBE_INIT` program starts it inside the s6 supervision tree. Start
-> the GUI application with a <RcWorkspaceExec /> (`rcctl exec`), not as the
-> Workspace container's main process.
+> Keep the runner image's `RC_KUBE_INIT` program, s6 services, and Wayland environment intact. The <RcManager>controller</RcManager> injects `rc-kube`, and `RC_KUBE_INIT` starts it inside the s6 supervision tree. Launch your GUI application with a <RcWorkspaceExec /> (`rcctl exec`) instead of replacing the container's main process.
 
 ## Start the application
 
-Start a native Wayland application directly:
+Launch a native Wayland application directly in the background:
 
 ```sh
 rcctl -n development exec --detach gui-workspace -- \
   /opt/gui-app/bin/my-app
 ```
 
-For Electron, use the rendering flags validated with this runtime:
+For Electron applications, start with the rendering flags validated for this runtime:
 
 ```sh
 rcctl -n development exec --detach gui-workspace -- \
@@ -189,8 +172,7 @@ rcctl -n development exec --detach gui-workspace -- \
   '
 ```
 
-`--detach` leaves the application running in the <RcWorkspace />. Inspect and manage
-it with:
+Because the command runs detached, the app keeps running inside the <RcWorkspace /> after your terminal exits. Inspect its status, stream logs, or stop it anytime:
 
 ```sh
 rcctl -n development ps --workspace gui-workspace
@@ -198,20 +180,18 @@ rcctl -n development logs <process-id>
 rcctl -n development stop <process-id>
 ```
 
-rc keeps the execution history of each <RcWorkspaceExec />. Reusing the same process
-identity does not run the application again. Create a new WorkspaceExec to
-start an updated application.
+Each <RcWorkspaceExec /> keeps a permanent execution record, so reusing a previous process identity will not relaunch the app—create a fresh WorkspaceExec whenever you restart an updated build.
 
 ## Capture the display with AUV
 
-List the virtual displays:
+First, inspect the virtual displays exposed in the Workspace:
 
 ```sh
 rcctl -n development exec gui-workspace -- \
   auv invoke display.list --json
 ```
 
-The default runtime has one 1280x720 virtual display. Capture it:
+By default, the runtime provides one `1280x720` virtual display. Capture a frame from it:
 
 ```sh
 rcctl -n development exec gui-workspace -- \
@@ -220,15 +200,14 @@ rcctl -n development exec gui-workspace -- \
     --json
 ```
 
-A successful result includes:
+The JSON output includes:
 
-- the display name and size;
-- the capture backend (the Wayland portal and PipeWire);
-- the image format; and
-- the path of the image inside the <RcWorkspace />.
+- Display name and resolution
+- Capture backend (Wayland portal and PipeWire)
+- Image format
+- Output file path inside the <RcWorkspace />
 
-`rcctl exec` returns the image's metadata and path, not the image. Copy it out
-with the path that AUV returned:
+Because `rcctl exec` returns the metadata rather than the image bytes, pull the file to your local machine using the path AUV reported:
 
 ```sh
 rcctl -n development cp gui-workspace:/home/agent/auv-runs/<artifact-path>.png ./capture.png
@@ -239,21 +218,17 @@ kubectl -n development cp -c rc-kube \
   ./capture.png
 ```
 
-An agent integration can instead read the image in the Workspace and return
-it directly.
+If you are driving the Workspace from an agent integration, you can read the saved image directly inside the Workspace without copying it out first.
 
 ## Stop the application or the Workspace
 
-Stop one application with `rcctl stop <process-id>`, as in
-[Start the application](#start-the-application). When you no longer need the
-GPU, stop the <RcWorkspace />:
+To stop only the GUI process, run `rcctl stop <process-id>` as shown in [Start the application](#start-the-application). When you are done with the GPU, stop the <RcWorkspace />:
 
 ```sh
 rcctl -n development workspace stop gui-workspace
 ```
 
-Stopping the Workspace releases its <KubernetesPod /> and GPU, and keeps the `/home/agent`
-volume. Starting it again creates a fresh Wayland session:
+Stopping releases the <KubernetesPod /> and GPU while keeping `/home/agent` intact. Starting the Workspace later brings up a clean Wayland session:
 
 ```sh
 rcctl -n development workspace start gui-workspace
@@ -263,14 +238,14 @@ rcctl -n development workspace start gui-workspace
 
 | Symptom | What to check |
 | --- | --- |
-| The <RcWorkspace /> is `Ready`, but the application cannot connect to Wayland | Run `rc-wayland-health` (see [Check the GUI runtime](#check-the-gui-runtime)). If it fails, read the Workspace container logs and confirm that Sway, PipeWire, WirePlumber, and the screencast portal are running. |
-| Electron shows only a background or a black frame | Confirm that Electron uses native Wayland and the validated rendering backend: `--ozone-platform=wayland`, `--use-gl=angle`, `--use-angle=gl`. A process listed in `nvidia-smi` is not enough evidence; check that the captured image contains the application window. |
-| AUV creates a screencast session but receives no frames | Confirm that WirePlumber is running. PipeWire provides the media graph, and WirePlumber connects the portal output to the AUV capture stream. |
-| A private image cannot be pulled | Check separately that the node trusts the registry certificate and that the Workspace <KubernetesServiceAccount /> references valid image pull credentials. rc omits `serviceAccountName` when ServiceAccount token mounting is disabled, so keep token mounting enabled for private images until these settings are separated. |
-| Electron reports a sandbox error | The example starts Electron with `--no-sandbox`. The <Kubernetes /> container security policy still applies, but Electron's Chromium sandbox is off. Plan another isolation layer before you load untrusted web content. |
+| The <RcWorkspace /> is `Ready`, but the application cannot connect to Wayland | Run `rc-wayland-health` (see [Check the GUI runtime](#check-the-gui-runtime)). If it fails, inspect the Workspace container logs and verify that Sway, PipeWire, WirePlumber, and the screencast portal are all running. |
+| Electron shows only a background or a black frame | Verify that Electron runs on native Wayland with the validated rendering flags: `--ozone-platform=wayland`, `--use-gl=angle`, and `--use-angle=gl`. Seeing the process in `nvidia-smi` is not sufficient—confirm the captured screenshot actually renders the window. |
+| AUV creates a screencast session but receives no frames | Check that WirePlumber is running. PipeWire provides the media graph, while WirePlumber links the portal output to AUV's capture stream. |
+| A private image cannot be pulled | Check both that cluster nodes trust your registry certificate and that the Workspace <KubernetesServiceAccount /> references valid image pull secrets. Note that `rc` omits `serviceAccountName` when ServiceAccount token mounting is disabled, so keep token mounting enabled for private images until those settings are decoupled. |
+| Electron reports a sandbox error | The example launches Electron with `--no-sandbox`. <Kubernetes /> container security policies still apply, but Electron's internal Chromium sandbox is disabled—add an appropriate isolation layer before loading untrusted web content. |
 
 ## Next steps
 
-- [Command Line Interface](../guide/cli/README.md): manage processes and copy files.
-- [Support matrix](../guide/deploy/support-matrix.md): GUI and Computer Use support per platform.
-- [Isolation](../guide/operate/security/isolation.md): choose a runtime for untrusted workloads.
+- [Command Line Interface](../guide/cli/README.md): manage supervised processes and transfer files.
+- [Support matrix](../guide/deploy/support-matrix.md): compare GUI and Computer Use support across platforms.
+- [Isolation](../guide/operate/security/isolation.md): select the right runtime for untrusted workloads.

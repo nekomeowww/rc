@@ -6,70 +6,56 @@ import Steps from '../../../../.vitepress/components/steps/Steps.vue'
 
 # reconcilex
 
-`pkg/k8s/reconcilex` runs a controller-runtime reconciler as a table of
-phases. Every rc controller is built on it. The package README,
-[`pkg/k8s/reconcilex/README.md`](../../../../../pkg/k8s/reconcilex/README.md),
-is the full guide; the reasons are in
-[ADR 0017](../../../../adr/0017-reconcile-with-watches-cache-and-one-status-write.md).
+`pkg/k8s/reconcilex` (<RcReconcilex />) executes controller-runtime reconcilers as declarative phase tables, powering every rc controller. Full API guide: [`pkg/k8s/reconcilex/README.md`](../../../../../pkg/k8s/reconcilex/README.md); design rationale: [ADR 0017](../../../../adr/0017-reconcile-with-watches-cache-and-one-status-write.md).
 
-## The problem it solves
+## The problem it solves {#the-problem-it-solves}
 
-ADR 0017 starts from a controller that polled its dependencies every two
-seconds, read some objects from the API server on every pass, and wrote
-status in the middle of a pass. Each of those costs API requests and wakes
-the controller again. reconcilex makes the cheap path the easy one:
+ADR 0017 traces a reconciler that polled dependencies every two seconds, performed uncached API reads on every pass, and patched status mid-pass—each burning API requests and triggering redundant reconciles. `reconcilex` makes the low-cost path the default:
 
 <Cards min="18rem">
 
 <Card icon="i-lucide-radio" title="Watches, not timers">
 
-A pass starts from a watch event. `RequeueAt` is only for a real deadline, with a `NOTICE:`.
+Passes wake from watch events. Reserve `RequeueAt` for real deadlines, each documented with a `NOTICE:`.
 
 </Card>
 
 <Card icon="i-lucide-database" title="Cached reads">
 
-`Get` and `List` read the cache and overlay the controller's own writes. `GetLive` is for the moment before an irreversible act.
+`Get` and `List` read the informer cache with an overlay of the controller's own writes. Reserve `GetLive` for checks right before an irreversible act.
 
 </Card>
 
 <Card icon="i-lucide-save" title="One status write">
 
-Phases change status in memory. The runner patches it once, at the end, and only when it changed.
+Phases mutate status in memory; the runner issues at most one status patch at the end, only when status changed.
 
 </Card>
 
 <Card icon="i-lucide-table-properties" title="Phases own conditions">
 
-Each phase owns at most one condition. `Ready` is derived, never owned.
+Each phase owns at most one condition. `Ready` is always derived, never owned.
 
 </Card>
 
 </Cards>
 
-## Try the phase table
+## Try the phase table {#try-the-phase-table}
 
-This is the quick-start Widget from the README. `PodReady` needs
-`ImageResolved`, and `Outdated` uses the `FalseIsHealthy` polarity. Flip an
-observation and watch which `Act` steps run and how `Ready` is derived.
+Interactive quick-start `Widget` from the package README: `PodReady` depends on `ImageResolved`, and `Outdated` uses `FalseIsHealthy` polarity. Toggle observations below to see which `Act` steps execute and how `Ready` derives.
 
 <PhaseTableDemo />
 
-What the demo shows:
+Key mechanics illustrated above:
 
-- `Observe` always runs and only reads. `Act` runs only when every condition
-  in `Needs` is healthy.
-- While a need is unhealthy, a healthy observation stays healthy, and an
-  unhealthy one becomes reason `Blocked` with `Waiting for <Need>: <message>`.
-- `Ready` is True only when every condition that counts toward Ready is
-  healthy. Otherwise it copies the first counted condition that is not
-  healthy, in the order of `ConditionSet.Types`.
-- `Outdated` is unhealthy when True, and it does not hold `Ready` back.
+- **Observation vs action:** `Observe` always runs and is read-only; `Act` runs only when every condition listed in `Needs` is healthy.
+- **Blocked propagation:** While a dependency is unhealthy, a healthy observation stays healthy, while an unhealthy observation transitions to reason `Blocked` (`Waiting for <Need>: <message>`).
+- **Ready derivation:** `Ready` is `True` only when every condition with `CountsTowardReady: true` is healthy; otherwise it mirrors the first unhealthy counted condition in `ConditionSet.Types` order.
+- **Non-blocking conditions:** `Outdated` is unhealthy when `True`, yet does not hold `Ready` back.
 
-## Core API
+## Core API {#core-api}
 
-A controller declares its condition set and its phase table. This is the
-README quick start:
+Each controller defines a `ConditionSet` and an ordered phase slice (quick-start example from the README):
 
 ```go
 conditions := &reconcilex.ConditionSet{
@@ -103,21 +89,17 @@ kube := reconcilex.NewKube(mgr.GetClient(),
 r, err := reconcilex.New("widget", kube, widgets)
 ```
 
-A phase handler implements the steps it needs:
+Phase handler interfaces (use `ObserveFunc[S]` and `ActFunc[S]` to wrap plain single-step functions):
 
 | Interface | Method | Required |
 | --- | --- | --- |
 | `PhaseHandler[S]` | `Observe(S) (Observation, error)` | When the phase `Owns` a condition |
-| `Actor[S]` | `Act(S) (Observation, error)` | For housekeeping phases; optional otherwise |
+| `Actor[S]` | `Act(S) (Observation, error)` | Required for housekeeping phases; optional otherwise |
 | `Blocker[S]` | `Blocked(S, metav1.Condition) Observation` | No |
 
-`ObserveFunc[S]` and `ActFunc[S]` wrap a plain function as a one-step
-handler.
+### A real controller {#a-real-controller}
 
-### A real controller
-
-The Credential controller, `internal/controllers/configs/credential/controller.go`,
-is one of the smallest. It has one counted condition and one phase:
+The <RcCredential /> controller (`internal/controllers/configs/credential/controller.go`) is among the smallest—one counted condition and one phase:
 
 ```go
 var conditions = &reconcilex.ConditionSet{
@@ -139,11 +121,9 @@ var conditions = &reconcilex.ConditionSet{
 },
 ```
 
-Its `SetupWithManager` registers a `FieldIndex` on the Secret names a
-Credential references, so a Secret event wakes only the Credentials that use
-it, instead of a timer.
+Its `SetupWithManager` registers a `FieldIndex` over referenced <KubernetesSecret /> names so Secret watch events wake only matching Credentials instead of polling.
 
-## One pass
+## One pass {#one-pass}
 
 ```mermaid
 flowchart TB
@@ -159,70 +139,63 @@ flowchart TB
   class fin storage
 ```
 
-One phase error ends the pass: later phases do not run, status is still
-written with `Ready` Unknown and reason `ReconcileError`, and the error backs
-off in the work queue. An unhealthy need is a wait, not an error. Report a
-lasting problem, such as a refused RBAC request, as an unhealthy observation.
+Error vs wait semantics:
 
-## Add a controller
+- **Phase errors abort the pass:** Later phases are skipped, status is still patched with `Ready=Unknown` (`ReconcileError`), and controller-runtime backs off the error in the work queue.
+- **Unhealthy needs wait quietly:** Waiting on a dependency is not an error. Report persistent failures (such as a refused RBAC call) as unhealthy observations rather than retry loops.
+
+## Add a controller {#add-a-controller}
 
 <Steps>
 
 <Step title="Scaffold the API" icon="i-lucide-box">
 
-Use `kubebuilder create api` for a new kind, add the `+kubebuilder:rbac`
-markers, and run `make manifests generate`.
+Scaffold new kinds with `kubebuilder create api`, add `+kubebuilder:rbac` markers, and run `make manifests generate`.
 
 </Step>
 
 <Step title="Lay out the package" icon="i-lucide-folder-code">
 
-Put it in `internal/controllers/<group>/<obj>/` as `package <obj>ctrl`.
-`controller.go` holds the condition set, the phase table, and
-`SetupWithManager`; `pass.go` the pass state; `watches.go` field indexes and
-mappers; `finalizer.go` the cleanup. Name other files
-`${mechanism}_${part}.go`. Package and alias names follow
-[Package naming](../project-structure.md#package-naming).
+Place the controller in `internal/controllers/<group>/<obj>/` as `package <obj>ctrl`:
+
+- `controller.go`: condition set, phase table, and `SetupWithManager`
+- `pass.go`: per-pass shared state
+- `watches.go`: field indexes and watch mappers
+- `finalizer.go`: deletion cleanup
+- `${mechanism}_${part}.go`: all other files
+
+Follow [Package naming](../project-structure.md#package-naming) for packages and import aliases.
 
 </Step>
 
 <Step title="Write the phases" icon="i-lucide-list-ordered">
 
-`Observe` reads; `Act` writes through
-the `Pass` (`Create`, `Apply`, `Delete`, `PatchObject`). Domain helpers in
-`internal/objects` and `internal/models` take plain `client.Client` and
-`client.Reader` values, never the `Pass`, and report a blocking condition with
-`conditions.BlockedError`.
+Keep `Observe` read-only and perform writes in `Act` via the `Pass` (`Create`, `Apply`, `Delete`, `PatchObject`). Domain helpers in `internal/objects` and `internal/models` accept plain `client.Client` and `client.Reader`—never the `Pass`—and surface blocking states with `conditions.BlockedError`.
 
 </Step>
 
 <Step title="Wake it with watches" icon="i-lucide-radio">
 
-Use `Owns`, `Watches`, `FieldIndex`, and `NewWatchHandler` on everything the
-controller reads. Put a `NOTICE:` at every `RequeueAt` call and every
-`GetLive` or `ListLive` call, saying why no watch or cache covers it.
+Wire `Owns`, `Watches`, `FieldIndex`, and `NewWatchHandler` for every resource the controller reads. Annotate every `RequeueAt`, `GetLive`, and `ListLive` call with a `NOTICE:` explaining why no watch or cache covers it.
 
 </Step>
 
 <Step title="Check ownership" icon="i-lucide-shield-check">
 
-Before a phase uses the status of a child it found by name, or runs a command
-in it, check `metav1.IsControlledBy`.
+Verify `metav1.IsControlledBy` before reading status from, or executing commands inside, any child resource looked up by name.
 
 </Step>
 
 </Steps>
 
-The `k8s/convergent-reconcile` and `k8s/watch-cache-exceptions`
-[alint](alint.md) rules review controllers for these rules. A missing
-`NOTICE:` at a `RequeueAt` call is the most frequent finding.
+The `k8s/convergent-reconcile` and `k8s/watch-cache-exceptions` [alint](alint.md) rules audit controllers against these invariants; a missing `NOTICE:` on `RequeueAt` is the most common finding.
 
-## Test a controller
+## Test a controller {#test-a-controller}
 
-| What | How |
+| Scope | Approach |
 | --- | --- |
-| One step of a handler | `reconcilextest.NewPass(t, obj, objs...)` (or `NewPassFromClient` for custom kinds) builds a pass over a fake client; call `Observe`, `Act`, or `Blocked` on it |
-| Ready derivation | `ConditionSet.DeriveReady` is pure; test it directly |
-| Whole passes | controller-runtime's fake client with `interceptor.Funcs` to model a lagging cache or a failing call |
-| API server behavior | envtest, `make test-integration-run` |
-| Examples | `go test -run Example ./pkg/k8s/reconcilex/`; `go doc -ex ./pkg/k8s/reconcilex` lists them |
+| Single handler step | Build a pass over a fake client with `reconcilextest.NewPass(t, obj, objs...)` (or `NewPassFromClient` for custom kinds) and invoke `Observe`, `Act`, or `Blocked` directly |
+| `Ready` derivation | Test `ConditionSet.DeriveReady` directly as a pure function |
+| Full passes | Use controller-runtime's fake client with `interceptor.Funcs` to simulate cache lag or API errors |
+| API server semantics | Run `envtest` via `make test-integration-run` |
+| Runnable examples | `go test -run Example ./pkg/k8s/reconcilex/`; list them with `go doc -ex ./pkg/k8s/reconcilex` |

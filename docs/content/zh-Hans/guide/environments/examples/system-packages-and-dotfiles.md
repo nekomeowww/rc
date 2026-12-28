@@ -1,8 +1,6 @@
 # Home 环境中的系统软件包和 dotfiles {#example-system-packages-and-dotfiles}
 
-目标：一个 <RcHomeEnvironment>Home 环境</RcHomeEnvironment>，在 <RcRunnerImage>runner 镜像</RcRunnerImage>之上添加 `jq`、`ripgrep` 和 `tmux`，并配置你的 dotfiles，使由它创建的每个 <RcWorkspace /> 一启动就可以开始工作。
-
-系统软件包会修改根文件系统，而卷不包含根文件系统。rc 通过捕获镜像来保留它们，所以这个<RcWorkspaceEnvironment>环境</RcWorkspaceEnvironment>需要一个你可以推送的 OCI 镜像仓库。
+在 <RcRunnerImage>runner 镜像</RcRunnerImage>之上预装常用命令行工具（`jq`、`ripgrep`、`tmux`），并把个人 dotfiles 预置进 <RcHomeEnvironment>Home 环境</RcHomeEnvironment>，让每个新 <RcWorkspace /> 启动即就绪。由于 `apt` 会改动卷之外的根文件系统，`rc` 需要把系统层捕获为新镜像并推送到 OCI 镜像仓库，因此需要准备一个有推送权限的仓库。
 
 ## 前提条件 {#prerequisites}
 
@@ -10,29 +8,29 @@
 kubectl get storageclass">
 <Prerequisite title="rcctl 能访问命名空间" command="rcctl -n <namespace> env list">
 
-已安装 `rcctl`，且 kubeconfig 指向该集群。见[命令行界面](../../cli/README.md#install)。
+确认已安装 <Rcctl />，且 kubeconfig 指向目标集群（安装见[命令行界面](../../cli/README.md#install)）。
 
 </Prerequisite>
-<Prerequisite title="能克隆卷的 StorageClass" command="kubectl get storageclass">
+<Prerequisite title="支持克隆卷的 StorageClass" command="kubectl get storageclass">
 
-它必须由 <KubernetesCSI>CSI 驱动</KubernetesCSI>提供。用 `--storage-class` 指定，或把它设为默认。Kind 的 `standard` 类不能克隆卷。见[StorageClass 要求](../../operate/storage-volumes.md#storageclass-requirements)。
+需选用底层 <KubernetesCSI>CSI 驱动</KubernetesCSI>支持<KubernetesCSIVolumeClone>卷克隆</KubernetesCSIVolumeClone>的 <KubernetesStorageClass />，通过 `--storage-class` 指定或设为默认类（Kind 的 `standard` 不支持克隆，详见[StorageClass 要求](../../operate/storage-volumes.md#storageclass-requirements)）。
 
 </Prerequisite>
-<Prerequisite title="一个你可以推送的 OCI 镜像仓库">
+<Prerequisite title="可推送的 OCI 镜像仓库">
 
-rc 把系统部分捕获为镜像推送到这里，例如 `registry.example.com/envs/<name>`。你需要具有推送权限的用户名和令牌。
+捕获的系统层会作为镜像推送到该仓库（例如 `registry.example.com/envs/<name>`），需准备具备推送权限的用户名与令牌。
 
 </Prerequisite>
 <Prerequisite title="Build Pod 能访问软件包来源">
 
-Build（构建）会在集群内下载 <RcEnvSpec /> 中列出的内容，例如 conda-forge 软件包或工具发行版。
+每次<RcEnvironmentBuild>环境构建</RcEnvironmentBuild>都会在集群内拉取 <RcEnvSpec /> 声明的软件源（如 apt 软件包或 dotfiles 仓库）。
 
 </Prerequisite>
 </Prerequisites>
 
 ## 步骤 {#steps}
 
-1. 创建推送用的 <KubernetesSecret /> 和 <RcHomeEnvironment>Home 环境</RcHomeEnvironment>，然后让 `spec.distribution.image` 指向一个仓库。`rcctl env create` 没有对应的标志：
+1. 创建推送凭据 <KubernetesSecret /> 和 <RcHomeEnvironment>Home 环境</RcHomeEnvironment>，再通过 patch 配置 `spec.distribution.image`（`rcctl env create` 暂未提供镜像分发参数）：
 
    ```sh
    kubectl -n development create secret docker-registry registry-push \
@@ -51,7 +49,7 @@ Build（构建）会在集群内下载 <RcEnvSpec /> 中列出的内容，例如
    }'
    ```
 
-2. 编写 <RcEnvSpec />。`base.image` 必须是<RcWorkspaceEnvironment>环境</RcWorkspaceEnvironment>的镜像，因为捕获会在它之上添加一层：
+2. 编写 <RcEnvSpec />。`base.image` 必须与<RcWorkspaceEnvironment>环境</RcWorkspaceEnvironment>的 `--image` 保持一致，因为镜像捕获会在其之上叠加新层：
 
    ```yaml
    # devbox.envspec.yaml
@@ -85,24 +83,24 @@ Build（构建）会在集群内下载 <RcEnvSpec /> 中列出的内容，例如
          value: vim
    ```
 
-3. 构建。Build 会先把 `system` 捕获到镜像中，然后在 home 卷上运行 `userSpace`：
+3. 执行构建。构建流程会先把 `system` 捕获并推送为 OCI 镜像，再在 home 卷中执行 `userSpace`：
 
    ```sh
    rcctl -n development env build devbox --file devbox.envspec.yaml --wait
    rcctl -n development env get devbox     # the revision lists its image
    ```
 
-4. 从它创建 <RcWorkspace /> 并检查：
+4. 基于 `devbox` 创建 <RcWorkspace />，确认系统软件包与 dotfiles 均已就位：
 
    ```sh
    rcctl -n development workspace create mine --env devbox
    rcctl -n development exec mine -- sh -c 'jq --version && rg --version && ls -a ~/.dotfiles'
    ```
 
-该 Workspace 运行捕获的镜像，并从环境 home 的<KubernetesCSIVolumeClone>克隆</KubernetesCSIVolumeClone>开始。私有 dotfiles 仓库需要凭据：在 setup 步骤中从 secret 值读取它（参见[值](../../../reference/envspec.md#values)）。
+新建的 Workspace 会运行捕获后的镜像，并从该环境的 home 卷<KubernetesCSIVolumeClone>克隆</KubernetesCSIVolumeClone>出独立副本。若 dotfiles 位于私有仓库，可在 setup 步骤中通过 secret 值注入凭据（详见[值](../../../reference/envspec.md#values)）。
 
 ## 下一步 {#next-steps}
 
-- [示例](README.md)：其他示例。
-- [把环境挂接到 Workspace](../use.md#attach-environments-to-a-workspace)：Workspace 如何使用环境。
-- [EnvSpec 参考](../../../reference/envspec.md)：文件的每个字段。
+- [示例](README.md)：浏览其他环境示例。
+- [把环境挂接到 Workspace](../use.md#attach-environments-to-a-workspace)：了解 Workspace 挂载与激活环境的机制。
+- [EnvSpec 参考](../../../reference/envspec.md)：查看完整字段说明。

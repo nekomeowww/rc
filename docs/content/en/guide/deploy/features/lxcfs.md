@@ -1,17 +1,11 @@
 # LXCFS
 
-This page helps you turn on <TechLXCFS />, so that tools inside a <TechLinux /> `runc` <RcWorkspace /> show the Workspace's own memory, CPUs, uptime, and load instead of the <KubernetesNode>node</KubernetesNode>'s.
-
-Without LXCFS, a Linux Workspace reads node values from `/proc` and `/sys`. Then `free`, `top`, `nproc`, and `uptime` show the memory, CPUs, uptime, and load of the whole node. [LXCFS](https://github.com/lxc/lxcfs) is a FUSE file system that serves container-aware copies of these files.
-
-LXCFS is a node feature. A cluster operator installs it on the `runc` nodes
-and sets `runtime.lxcfsDir` once. Then every Linux Workspace on those nodes
-gets it, with no change to the Workspace.
+Enabling <TechLXCFS /> mounts container-scoped `/proc` and `/sys` views into <TechLinux /> <TechRunc /> <RcWorkspace>Workspaces</RcWorkspace> so tools such as `free`, `top`, `nproc`, and `uptime` report the Workspace's own limits instead of the host <KubernetesNode>node</KubernetesNode>'s. [LXCFS](https://github.com/lxc/lxcfs) is a node-level FUSE filesystem; operators install it on `runc` nodes and set `runtime.lxcfsDir` once, and every Linux Workspace on those nodes inherits the mounts automatically.
 
 > [!NOTE]
-> LXCFS is optional and for `runc` only. <TechKata>Kata</TechKata> CLH microVMs and <TechGvisor /> sandboxes already isolate `/proc` and `/sys`. On Kata or gVisor only clusters, do not set `runtime.lxcfsDir`: a missing host `/var/lib/lxcfs` causes `FailedMount`. On mixed clusters, see [Mixed `runc`, Kata, and gVisor clusters](#mixed-runc-kata-and-gvisor-clusters).
+> LXCFS is optional and intended for `runc` only. <TechKata>Kata</TechKata> CLH microVMs and <TechGvisor /> sandboxes already isolate `/proc` and `/sys`. On Kata-only or gVisor-only clusters, leave `runtime.lxcfsDir` empty: a missing host `/var/lib/lxcfs` causes `FailedMount`. For mixed clusters, see [Mixed `runc`, Kata, and gVisor clusters](#mixed-runc-kata-and-gvisor-clusters).
 
-With LXCFS on, each Linux Workspace sees:
+Mounted views per Linux Workspace:
 
 | Value | Files |
 | --- | --- |
@@ -23,37 +17,37 @@ With LXCFS on, each Linux Workspace sees:
 
 ## Prerequisites {#prerequisites}
 
-`rc` does not install or start LXCFS. Run it yourself on every <KubernetesNode>node</KubernetesNode> that runs <TechLinux /> `runc` <RcWorkspacePod>Workspace Pods</RcWorkspacePod>, then run these checks on each of those nodes. They assume `/var/lib/lxcfs`; use your directory.
+`rc` does not install or manage the LXCFS daemon. Install and start LXCFS on every <KubernetesNode>node</KubernetesNode> running <TechLinux /> `runc` <RcWorkspacePod>Workspace Pods</RcWorkspacePod>, then run these checks on each node (substitute your path if not `/var/lib/lxcfs`):
 
 <Prerequisites check="findmnt /var/lib/lxcfs
 ps -o args= -C lxcfs
 ls /var/lib/lxcfs/proc /var/lib/lxcfs/sys/devices/system/cpu/online">
 <Prerequisite title="LXCFS is mounted at the same directory on every runc node" command="findmnt /var/lib/lxcfs">
 
-Run it on the node. The file system type is `fuse.lxcfs`. `rc` reads `<dir>/proc/<file>` and `<dir>/sys/devices/system/cpu/online`.
+Run on the node. Confirm filesystem type `fuse.lxcfs`; `rc` reads `<dir>/proc/<file>` and `<dir>/sys/devices/system/cpu/online`.
 
 </Prerequisite>
 <Prerequisite title="LXCFS runs with --enable-cfs and --enable-loadavg" command="ps -o args= -C lxcfs">
 
-Run it on the node. Without `--enable-cfs`, the CPU count is the node CPU count. Without `--enable-loadavg`, `/proc/loadavg` shows the node load.
+Run on the node. Without `--enable-cfs`, CPU counts reflect the whole node; without `--enable-loadavg`, `/proc/loadavg` reflects host load.
 
 </Prerequisite>
 <Prerequisite title="LXCFS serves the files rc mounts" command="ls /var/lib/lxcfs/proc /var/lib/lxcfs/sys/devices/system/cpu/online">
 
-Run it on the node. The `proc` directory lists `meminfo`, `cpuinfo`, `stat`, `uptime`, `loadavg`, `diskstats`, and `swaps`.
+Run on the node. Confirm `proc` exposes `meminfo`, `cpuinfo`, `stat`, `uptime`, `loadavg`, `diskstats`, and `swaps`.
 
 </Prerequisite>
 </Prerequisites>
 
-Linux runtime <KubernetesPod>Pods</KubernetesPod> already use `hostPath` volumes for <RcWorktree /> hot mounts, so LXCFS adds no new Pod Security requirement.
+Linux runtime <KubernetesPod>Pods</KubernetesPod> already use `hostPath` volumes for <RcWorktree /> hot mounts, so enabling LXCFS adds no new Pod Security requirement.
 
 > [!WARNING]
-> - **A missing host file causes `FailedMount`.** `rc` mounts each file with `hostPath` type `File`. If a node does not serve a file, kubelet does not start the Pod and reports a `FailedMount` event. The Pod does not start with an empty file.
-> - **An LXCFS restart breaks running mounts.** When LXCFS restarts on a node, the mounts in running containers on that node stop working. Suspend and start the affected Workspaces to get new mounts.
+> - **A missing host file causes `FailedMount`.** `rc` mounts each file with `hostPath` type `File`. If a node does not serve a file, kubelet refuses to start the Pod and emits `FailedMount`; the Pod never starts with an empty fallback file.
+> - **An LXCFS restart breaks running mounts.** Restarting LXCFS on a node invalidates active mounts inside running containers on that node. Suspend and start affected Workspaces to re-establish mounts.
 
-## Turn on LXCFS
+## Turn on LXCFS {#turn-on-lxcfs}
 
-With <TechHelm />, set `managerConfig.config.runtime.lxcfsDir` to the LXCFS directory on your `runc` <KubernetesNode>nodes</KubernetesNode>. The default is empty, which turns LXCFS off.
+Set `managerConfig.config.runtime.lxcfsDir` in <TechHelm /> (empty by default, disabling LXCFS):
 
 ```yaml
 managerConfig:
@@ -62,9 +56,9 @@ managerConfig:
       lxcfsDir: /var/lib/lxcfs
 ```
 
-### Mixed `runc`, Kata, and gVisor clusters
+### Mixed `runc`, Kata, and gVisor clusters {#mixed-runc-kata-and-gvisor-clusters}
 
-Clear `lxcfsDir` for microVM and sandbox runtimes with `rollouts.lxcfsDir`:
+Clear `lxcfsDir` for microVM and sandbox runtimes via `rollouts.lxcfsDir`:
 
 ```diff
  managerConfig:
@@ -90,20 +84,18 @@ env:
     value: /var/lib/lxcfs
 ```
 
-An empty value turns LXCFS off. This is the default.
+An empty value disables LXCFS (default).
 
 </details>
 
-### What changes
+### What changes {#what-changes}
 
-- The setting changes only <TechLinux /> <RcWorkspace /> runtime <KubernetesPod>Pods</KubernetesPod>. <TechWindows /> and Darwin Workspaces, `WorkspaceEnvironment` editor Pods, and helper Pods do not get these mounts.
-- The `lxcfs-` prefix is reserved for volume names. If a <RcWorkspaceMount>Workspace mount</RcWorkspaceMount> name starts with `lxcfs-`, the Ready reason is `ReservedMountName`.
+- **Scope:** Applies only to <TechLinux /> <RcWorkspace /> runtime <KubernetesPod>Pods</KubernetesPod>. <TechWindows /> and Darwin Workspaces, `WorkspaceEnvironment` editor Pods, and helper Pods receive no LXCFS mounts.
+- **Reserved mount prefix:** The `lxcfs-` volume-name prefix is reserved. A <RcWorkspaceMount>Workspace mount</RcWorkspaceMount> named `lxcfs-*` fails readiness with reason `ReservedMountName`.
 
-## Existing Workspaces
+## Existing Workspaces {#existing-workspaces}
 
-The LXCFS directory is part of the runtime topology hash of a <TechLinux /> <RcWorkspace />. When the setting is empty, the hash does not change, so existing <KubernetesPod>Pods</KubernetesPod> stay as they are.
-
-When you set, change, or clear it, each running Linux Workspace follows the normal topology rules:
+The LXCFS directory is included in each <TechLinux /> <RcWorkspace />'s runtime topology hash. When unset, the hash is unchanged and running <KubernetesPod>Pods</KubernetesPod> remain untouched. Setting, changing, or clearing it follows normal topology rollover:
 
 | Workspace state | What `rc` does |
 | --- | --- |
@@ -111,9 +103,9 @@ When you set, change, or clear it, each running Linux Workspace follows the norm
 | Active executions | Keeps the Pod, and the Workspace stays Ready. `Outdated` is `True` with reason `PlanChangePending`. `rc` replaces the Pod after the executions stop. |
 | Suspended | Gets the mounts when it starts again. |
 
-The home volume and the Workspace state stay the same through the replacement.
+The home volume and Workspace state are preserved across replacement.
 
-## Next steps
+## Next steps {#next-steps}
 
-- [Choose a Runtime](../runtimes/README.md#set-lxcfs-for-each-runtime): set LXCFS for each runtime.
+- [Choose a Runtime](../runtimes/README.md#set-lxcfs-for-each-runtime): configure LXCFS per runtime.
 - [Storage archives](../../operate/storage-archive.md): choose PVC modes and archives.

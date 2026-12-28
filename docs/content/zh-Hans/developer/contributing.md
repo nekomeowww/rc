@@ -5,7 +5,7 @@ import Steps from '../../../.vitepress/components/steps/Steps.vue'
 
 # 贡献指南
 
-本页简要介绍一次改动如何进入 rc。完整规则见 [`CONTRIBUTING.md`](../../../../CONTRIBUTING.md) 和 [`AGENTS.md`](../../../../AGENTS.md)。提交第一个 Pull Request 之前请先读一遍。
+向 rc 提交代码的工作流、编码风格与仓库卫生规范。提交第一个 Pull Request 前，请通读 [`CONTRIBUTING.md`](../../../../CONTRIBUTING.md) 与 [`AGENTS.md`](../../../../AGENTS.md)。
 
 ## 从克隆到 Pull Request {#from-clone-to-pull-request}
 
@@ -19,36 +19,39 @@ cd rc
 make build
 ```
 
-`make build` 会重新生成 manifest 和 Go 代码，运行 `go fmt` 与 `go vet`，并在 `bin/` 下构建 `manager`、`rcctl` 和 `rc-kube`。
+`make build` 重新生成清单与 <TechGo /> 代码，执行 `go fmt` 与 `go vet`，并在 `bin/` 下构建 `manager`、`rcctl` 和 `rc-kube`。
 
 </Step>
 
-<Step title="先给改动分类" icon="i-lucide-list-checks">
+<Step title="明确改动类别" icon="i-lucide-list-checks">
 
-动手之前，先说明改动属于哪一类：bug 修复、仅测试、仅文档、小范围重构，或已批准的功能。都不符合时，请拆成更小的切片。见[范围纪律](#scope-discipline)。
-
-</Step>
-
-<Step title="在分支上工作" icon="i-lucide-git-branch">
-
-在主题分支上改动，不要直接改 `main`。一次只聚焦一个行为。提交信息遵循带 scope 的 [Conventional Commits](https://www.conventionalcommits.org/)，例如 `fix(workspaces): ...` 或 `refactor(devices): ...`。[release-please](https://github.com/googleapis/release-please) 会读取这些信息来生成 `CHANGELOG.md` 并决定下一个版本号。
+动工前先给改动定性：bug 修复、仅测试、仅文档、小范围重构，或已获批准的新功能。若均不符合，先拆出更小的切片（[范围纪律](#scope-discipline)）。
 
 </Step>
 
-<Step title="重新生成你动过的部分" icon="i-lucide-wand-sparkles">
+<Step title="在独立分支开发" icon="i-lucide-git-branch">
 
-修改 API 类型或 Kubebuilder marker 后运行：
+始终在主题分支上改动，不要直接提交到 `main`，每次 PR 聚焦单一行为。
+
+- **提交格式：** 遵循带 scope 的 [Conventional Commits](https://www.conventionalcommits.org/)，如 `fix(workspaces): ...` 或 `refactor(devices): ...`。
+- **版本发布：** [release-please](https://github.com/googleapis/release-please) 解析提交记录来维护 `CHANGELOG.md` 并计算下一个版本号。
+
+</Step>
+
+<Step title="重新生成派生文件" icon="i-lucide-wand-sparkles">
+
+修改 API 类型、Kubebuilder marker、元数据 YAML 或配置结构后运行：
 
 ```sh
 make manifests
 make generate
 ```
 
-`make generate` 还会重新生成标签与注解注册表、类型化配置解析器，以及文档的参考页。
+`make generate` 同步刷新标签与注解注册表、类型化 `cfval` 解析器以及参考文档页。
 
 </Step>
 
-<Step title="修复、测试与 lint" icon="i-lucide-flask-conical">
+<Step title="格式化、测试与 lint" icon="i-lucide-flask-conical">
 
 ```sh
 make lint-fix
@@ -57,24 +60,24 @@ make test
 make test-integration
 ```
 
-改动控制器、RBAC、部署或集群集成时，还要运行 `make test-e2e`。见[端到端测试](testing/e2e.md)。
+涉及控制器、RBAC、部署清单或集群集成的改动，还需运行 `make test-e2e`（[端到端测试](testing/e2e.md)）。
 
 </Step>
 
 <Step title="提交 Pull Request" icon="i-lucide-git-pull-request">
 
-说明用户可见的行为，添加或更新测试；当命令、API、生命周期规则或运维要求变化时，更新 README、示例、设计文档或 ADR。测试日志放在 Pull Request 里，不要写进文档。
+写清用户可见的行为变化，补充或更新测试；若命令、API、生命周期规则或运维要求有变，同步更新 README、示例、设计文档或 ADR。测试日志留在 Pull Request 描述中，不要写进仓库文档。
 
 </Step>
 
 </Steps>
 
 > [!TIP]
-> 报告与存储相关的测试结果时，请写明 Kubernetes 版本、CSI 驱动、StorageClass、访问模式，以及是否实际测试了 PVC 克隆。
+> 汇报存储相关测试结果时，请注明 <Kubernetes /> 版本、<KubernetesCSI /> 驱动、<KubernetesStorageClass />、访问模式，以及是否验证了 <KubernetesCSIVolumeClone />。
 
 ## 不能手改的文件 {#files-you-must-not-edit}
 
-这些文件是生成的。请修改它们的来源并运行生成器。
+下表文件均由工具生成，需修改源定义后重新运行对应命令：
 
 | 文件 | 生成方式 |
 | --- | --- |
@@ -84,52 +87,51 @@ make test-integration
 | `**/zz_generated.*.go` | `make generate` |
 | `PROJECT` | `kubebuilder` |
 
-另外两条 Kubebuilder 规则：
+Kubebuilder 约束：
 
-- 不要删除 `// +kubebuilder:scaffold:*` 注释。CLI 会在这些 marker 处注入代码。
-- 用 `kubebuilder create api` 和 `kubebuilder create webhook` 生成脚手架，不要手动创建这些文件。
-
-RBAC 来自控制器上的 `+kubebuilder:rbac` marker。添加 marker 后运行 `make manifests`，不要手改 `config/rbac/role.yaml`。
+- **保留脚手架标记：** 切勿删除 `// +kubebuilder:scaffold:*` 注释，CLI 依赖这些锚点注入代码。
+- **使用 CLI 生成脚手架：** 新增 API 与 webhook 必须通过 `kubebuilder create api` 和 `kubebuilder create webhook` 创建，勿手动建文件。
+- **通过 marker 维护 RBAC：** 在控制器上添加 `+kubebuilder:rbac` marker 后运行 `make manifests`，勿手改 `config/rbac/role.yaml`。
 
 ## 代码风格要点 {#code-style-essentials}
 
-`make lint-fix` 负责格式化。下面这些规则不会自动处理：
+机械格式交由 `make lint-fix`，下列规则需在编写时主动遵守：
 
 <Cards min="16rem">
 
-<Card icon="i-lucide-rows-3" title="换行后一行一个元素">
+<Card icon="i-lucide-rows-3" title="换行后每行一项">
 
-map、slice 或 struct 字面量换行时，每个元素或字段单独占一行。
+map、slice 或 struct 字面量跨行时，每个元素或字段独占一行。
 
 </Card>
 
 <Card icon="i-lucide-folder-code" title="控制器包布局">
 
-`controller.go`、`pass.go`、`watches.go`、`metrics.go`、`finalizer.go`、`doc.go`；其他文件命名为 `${mechanism}_${part}.go`。
+标准文件为 `controller.go`、`pass.go`、`watches.go`、`metrics.go`、`finalizer.go`、`doc.go`；其余按 `${mechanism}_${part}.go` 命名。
 
 </Card>
 
-<Card icon="i-lucide-function-square" title="名词是取值器，其余用动词">
+<Card icon="i-lucide-function-square" title="名词取值，动词执行">
 
-`Name()` 不会失败。会计算、校验或做 I/O 的函数要用动作命名，如 `ComputeBuildKey`。
+`Name()` 等取值函数不可失败；涉及计算、校验或 I/O 的函数以动作命名，如 `ComputeBuildKey`。
 
 </Card>
 
-<Card icon="i-lucide-settings-2" title="Option 只是数据">
+<Card icon="i-lucide-settings-2" title="Option 仅承载数据">
 
-构造函数叫 `New`、`NewX` 或 `NewXFromY`，可选配置用 `opts ...Option`。Option 只记录一个值。
+构造函数命名为 `New`、`NewX` 或 `NewXFromY` 并接收 `opts ...Option`。Option 只记录值，不执行副作用。
 
 </Card>
 
 <Card icon="i-lucide-message-square-text" title="Kubernetes 日志风格">
 
-首字母大写、末尾不加句号、用过去时、写出对象类型：`"Created Deployment"`。
+首字母大写、不加句号、使用过去时并点明对象类型：`"Created Deployment"`。
 
 </Card>
 
-<Card icon="i-lucide-link" title="来源出处">
+<Card icon="i-lucide-link" title="外部来源可溯">
 
-每个硬编码的外部值都带有固定版本的 `Source:` 永久链接和 `Reference:` 链接。
+硬编码的外部取值须附带固定提交的 `Source:` 永久链接与 `Reference:` 说明链接。
 
 </Card>
 
@@ -150,27 +152,31 @@ var failedReasons = map[string]struct{}{
 }
 ```
 
-完整清单见 [`AGENTS.md`](../../../../AGENTS.md) 中的 "Go API Design" 和 "Naming & Comments"：集合变换用 `lo`，只判断成员关系的 map 用 `set.Set`，空 map 和 slice 用 `make`，单纯转换用 `strconv` 而不是 `fmt`，不要对只有本包构造函数才能产生的值做 nil 检查。
+完整约定见 [`AGENTS.md`](../../../../AGENTS.md) 中的 "Go API Design" 与 "Naming & Comments"：
+
+- 集合变换优先用 `lo`，纯成员判断的 map 改用 `set.Set`。
+- 空 map 与 slice 用 `make` 构造；简单类型转换用 `strconv` 而非 `fmt`。
+- 仅由本包构造函数产生的值不做多余的 nil 检查。
 
 ## 范围纪律 {#scope-discipline}
 
-- 除非负责人点名，否则不要实现 TODO、路线图或后续阶段的设计。
-- 不要把大范围扫描仓库的发现变成顺手修改。
-- 不要把无关的清理混进行为改动里，把它记为后续事项。
-- 任务中途冒出好点子时，把它记为候选的下一个切片，先完成当前切片。
+- 未经负责人明确指定，不要擅自实现 `TODO`、路线图条目或后续阶段设计。
+- 不要在泛扫仓库时顺手夹带无关修改。
+- 不要把无关清理混入行为变更，记作后续事项即可。
+- 任务中途发现值得改进的点，记为候选下一切片，先把当前切片做完。
 
-负责人批准指的是：负责人点名了某个函数、模块或行为，接受了具体方案，或要求做某个具体的下一个切片。TODO 标记或提到未来功能的文档都不算批准。
+所谓“负责人批准”，是指明确点名函数、模块或行为，采纳具体方案，或指派下一切片。代码里的 `TODO:` 或文档中提及的未来规划不算批准。
 
 ## 代码标记 {#code-markers}
 
-当你决定*不*做读者可能期待的事情时，留下标记。延期标记要写清缺口、延期原因，以及什么条件下再做。
+当有意略过读者可能预期的处理时，留一条明确标记；延期标记须写清缺口、原因及解锁条件：
 
 | 标记 | 用途 |
 | --- | --- |
-| `TODO:` | 有意留到以后的后续工作 |
-| `REVIEW:` | 需要其他维护者或一次设计评审的问题 |
-| `NOTICE:` | 魔数、平台怪癖、安全边界、重要的外部背景 |
-| `WORKAROUND:` | 只因别处有问题才存在的代码，并写明如何移除 |
+| `TODO:` | 有意延后的后续工作 |
+| `REVIEW:` | 需其他维护者复核或设计评审的疑点 |
+| `NOTICE:` | 魔数、平台差异、安全边界或关键外部背景 |
+| `WORKAROUND:` | 仅因外部缺陷而存在的权宜代码，须注明移除条件 |
 
 ```go
 // WORKAROUND: why this code is needed.
@@ -179,13 +185,13 @@ var failedReasons = map[string]struct{}{
 // Remove when: the condition that makes this code unnecessary.
 ```
 
-在控制器中，每个 `RequeueAt` 调用和每次非缓存读取都需要各自的 `NOTICE:`。见 [reconcilex](tools/reconcilex.md)。
+控制器中，每处 `RequeueAt` 与非缓存读取都必须附带 `NOTICE:`，说明为何 watch 或缓存无法覆盖（[reconcilex](tools/reconcilex.md)）。
 
 ## 隐私数据 {#private-data}
 
-本仓库是公开的。不要把隐私数据写进代码、测试、fixture、文档、注释、提交信息或 Pull Request 文本。隐私数据指任何关于真实的人、设备、部署或网络的信息：集群、节点和命名空间名称、SSH 主机别名、主机名、私有域名和 IP、云账号 ID、本地路径、用户名、邮箱、token 以及内部任务 ID。
+本仓库完全公开，切勿在代码、测试、fixture、文档、注释、提交信息或 PR 描述中写入隐私数据，包括真实人员、设备、部署与网络信息：集群/节点/命名空间名称、<TechSSH /> 主机别名、主机名、私有域名与 IP、云账号 ID、本机路径、用户名、邮箱、令牌及内部任务 ID。
 
-请改用保留的占位值：
+统一改用保留占位值：
 
 | 类型 | 占位值 |
 | --- | --- |
@@ -194,17 +200,19 @@ var failedReasons = map[string]struct{}{
 | 地址 | `192.0.2.0/24`、`198.51.100.0/24` |
 | home 目录 | `/home/user`、`/Users/user` |
 | Kind 集群 | `rc-dev`、`kind-rc-dev` |
-| 机器 | 只写角色和硬件，例如“一台 Linux GPU 节点” |
+| 机器 | 仅描述角色与硬件，如“一台 Linux GPU 节点” |
 
-推送前检查 diff 和提交信息。如果隐私数据已经上了 GitHub，请停下来告诉维护者；未经批准不要改写已推送的历史。`safety/no-private-data` 这条 [alint](tools/alint.md) 规则会在代码、测试、文档和 manifest 中检查这类数据。
+防泄露要求：
 
-文档也不写验证日志。只在某个环境测得的数量或耗时遵循[性能结论的规则](testing/benchmarks.md#rules-for-performance-claims)。
+- **推送前自查：** 推送前检查 diff 与提交信息；[alint](tools/alint.md) 的 `safety/no-private-data` 规则覆盖代码、测试、文档与清单。
+- **已泄露处置：** 若隐私数据已推送到 GitHub，立即停止操作并通知维护者，未经批准不得改写远端历史。
+- **文档与实测数据：** 文档不收录验证日志；单环境测得的计数与耗时遵循[性能结论的规则](testing/benchmarks.md#rules-for-performance-claims)。
 
 ## 面向编码 Agent 的技能 {#skills-for-coding-agents}
 
-用于修改本仓库的 Agent 技能放在 `.agents/skills/`（`.claude/skills` 链接到这里）：
+面向本仓库的 Agent 技能存放在 `.agents/skills/`（`.claude/skills` 软链至此）：
 
-- `create-pr` 准备 Pull Request，并披露调用方可见的变化：Go API、CRD 字段、CLI 命令和线上格式。
-- `use-testify` 介绍如何用 testify 编写 Go 测试。
-- `use-buf` 和 `use-buf-plugins` 覆盖 `apis/proto/` 与 `buf*.yaml` 文件。
-- `alint-style-miner` 把评审意见整理成 [alint](tools/alint.md) 规则。
+- `create-pr`：整理 Pull Request，并披露 <TechGo /> API、<KubernetesCRD /> 字段、CLI 命令与线上格式的调用方可见变更。
+- `use-testify`：使用 `testify` 编写 <TechGo /> 单元测试的规范。
+- `use-buf` 与 `use-buf-plugins`：维护 `apis/proto/` 与 `buf*.yaml` 的工作流。
+- `alint-style-miner`：将反复出现的评审意见提炼并校准为 [alint](tools/alint.md) 规则。

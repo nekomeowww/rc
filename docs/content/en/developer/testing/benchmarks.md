@@ -1,13 +1,10 @@
 # Benchmarks
 
-rc has two kinds of benchmarks: Go micro-benchmarks next to the code, and a
-Workspace lifecycle benchmark that runs the manager in a Kind cluster.
+Performance work in rc uses two layers: <TechGo /> micro-benchmarks colocated with library code, and a <RcWorkspace /> lifecycle benchmark driving the <RcManager>manager</RcManager> inside an audited Kind cluster.
 
-## Go micro-benchmarks
+## Go micro-benchmarks {#go-micro-benchmarks}
 
-A micro-benchmark is a `func BenchmarkX(b *testing.B)` in an ordinary
-`_test.go` file. It measures one pure function, such as hashing a Pod's claims
-or merging a RuntimeClass override. These packages have benchmarks today:
+Micro-benchmarks are standard `func BenchmarkX(b *testing.B)` functions in `_test.go` files measuring pure functions (such as hashing <KubernetesPod /> claims or merging <KubernetesRuntimeClass /> overrides):
 
 | Package | Benchmarks |
 | --- | --- |
@@ -17,7 +14,7 @@ or merging a RuntimeClass override. These packages have benchmarks today:
 | `pkg/k8s/runtimedef` | `BenchmarkResolveDefault`, `BenchmarkApplyOverride` |
 | `pkg/needy` | `BenchmarkComposeLaunchProfiles`, `BenchmarkBridgeDialEndpoint` |
 
-There is no make target for them. Run them with `go test`:
+No Make target wraps them—invoke `go test` directly (`-run '^$'` skips unit tests):
 
 ::: code-group
 
@@ -35,8 +32,7 @@ go test -run '^$' -bench . -benchmem -count 10 ./pkg/k8s/podresize/ > new.txt
 
 :::
 
-`-run '^$'` skips the ordinary tests. Write the loop with `b.Loop()`, as the
-existing benchmarks do:
+Write benchmark loops with `b.Loop()`, matching existing benchmarks:
 
 ```go
 func BenchmarkNonResizableResources(b *testing.B) {
@@ -50,50 +46,36 @@ func BenchmarkNonResizableResources(b *testing.B) {
 }
 ```
 
-To compare two revisions, run the same command with `-count` on each, on the
-same machine, and compare the two outputs with a tool such as
-[benchstat](https://pkg.go.dev/golang.org/x/perf/cmd/benchstat). The
-repository does not pin benchstat or any other comparison tool.
+To compare two revisions, run the same `-count` command on both revisions on the same machine and diff the outputs with a statistical tool such as [benchstat](https://pkg.go.dev/golang.org/x/perf/cmd/benchstat) (not pinned in this repository).
 
-## Workspace lifecycle benchmark
+## Workspace lifecycle benchmark {#workspace-lifecycle-benchmark}
 
-The lifecycle benchmark compares the reconcile cost of two manager revisions.
-Its Ginkgo specs carry the `bench` label.
-Its method is described in
-[`2026-12-24-lifecycle-benchmark-note.md`](../../../../ai/references/workspaces/2026-12-24-lifecycle-benchmark-note.md).
+The lifecycle benchmark measures reconcile cost across manager revisions using Ginkgo specs labeled `bench`. Methodology: [`2026-12-24-lifecycle-benchmark-note.md`](../../../../ai/references/workspaces/2026-12-24-lifecycle-benchmark-note.md).
 
 | Spec file | Nodes | Isolates |
 | --- | --- | --- |
-| `test/e2e/kwok/bench_test.go` | kwok fake Nodes | Controller cost; Pods become Ready without a container |
-| `test/e2e/bench_test.go` | The Kind Node | The full path with real runtime Pods |
+| `test/e2e/kwok/bench_test.go` | kwok simulated <KubernetesNode>Nodes</KubernetesNode> | Controller overhead; <KubernetesPod>Pods</KubernetesPod> reach Ready without starting containers |
+| `test/e2e/bench_test.go` | Real Kind <KubernetesNode /> | End-to-end path with real runtime <KubernetesPod>Pods</KubernetesPod> |
 
-The driver, metric and audit parsers, and the report writer are in
-`test/utils/bench`. The specs run only when `RC_BENCH=1` is set, so the
-ordinary e2e runs skip them. The make targets set it for you.
+The driver, metric/audit parsers, and report writer live in `test/utils/bench`. Specs execute only when `RC_BENCH=1` is set (automatically set by the Make targets), so ordinary e2e runs skip them.
 
-### Variants
+### Variants {#variants}
 
-| Variant | Workspaces | What it does |
+| Variant | Workspaces | Workload |
 | --- | --- | --- |
 | `sequential` | 1 | `BENCH_CYCLES` loops of create, suspend, wake, delete |
-| `concurrent` | `BENCH_CONCURRENCY` | The same loops, all Workspaces moving through each phase together |
-| `steady` | `BENCH_STEADY_COUNT` | Ready Workspaces sit unchanged for `BENCH_STEADY_SECONDS` |
+| `concurrent` | `BENCH_CONCURRENCY` | Same loops with all <RcWorkspace>Workspaces</RcWorkspace> advancing through each phase together |
+| `steady` | `BENCH_STEADY_COUNT` | Ready <RcWorkspace>Workspaces</RcWorkspace> held unchanged for `BENCH_STEADY_SECONDS` |
 
-The defaults are 5 cycles, 5 concurrent Workspaces, and 3 Workspaces for 60
-seconds.
+Defaults: 5 cycles, 5 concurrent Workspaces, and 3 steady Workspaces for 60 seconds.
 
-### What it measures
+### What it measures {#what-it-measures}
 
-- **Latency** from the API write to the state seen through a Workspace watch,
-  as p50, p95, and max per phase.
-- **Manager metrics**, scraped before and after each phase:
-  `controller_runtime_reconcile_total`, reconcile errors and time, work queue
-  adds, retries, depth, and queue time, and `rest_client_requests_total`.
-- **API server requests** from the manager's ServiceAccount, read from the
-  audit log of the benchmark cluster. An audited `get` or `list` is an
-  uncached read, because cached reads never reach the API server.
+- **Latency:** API write to observed target state on a <RcWorkspace /> watch—reported as p50, p95, and max per phase.
+- **Manager metrics:** Scraped before and after each phase—`controller_runtime_reconcile_total`, reconcile errors and duration, work-queue adds/retries/depth/latency, and `rest_client_requests_total`.
+- **API server requests:** Extracted from the benchmark cluster audit log for the manager's <KubernetesServiceAccount />. Any audited `get` or `list` is an uncached read, because cached reads never hit the API server.
 
-### Run it
+### Run it {#run-it}
 
 ::: code-group
 
@@ -115,53 +97,35 @@ E2E_SKIP_IMAGE_BUILD=1 E2E_SKIP_CLEANUP=1 make bench-e2e-kwok
 
 :::
 
-The targets create an audited Kind cluster from `test/e2e/bench/kind-audit.yaml`
-(`rc-bench-kwok` or `rc-bench-kind`), run the specs with one Ginkgo process,
-and delete the cluster unless `E2E_SKIP_CLEANUP` is set.
-`make setup-bench-e2e-kwok` and `make setup-bench-e2e-kind` only create the
-cluster and print how long that took.
+- **Cluster lifecycle:** Targets provision an audited Kind cluster from `test/e2e/bench/kind-audit.yaml` (`rc-bench-kwok` or `rc-bench-kind`), run specs with a single Ginkgo worker, and tear down the cluster unless `E2E_SKIP_CLEANUP` is set. `make setup-bench-e2e-kwok` and `make setup-bench-e2e-kind` only create the cluster and print setup time.
+- **Artifacts:** Reports write to `bin/bench/<kwok|kind>/results.json` (per-phase raw latencies and metric deltas) and `results.md` (summary tables). Override the base path with `BENCH_OUTPUT_DIR`.
 
-Results go to `bin/bench/<kwok|kind>/results.json` and `results.md`.
-`BENCH_OUTPUT_DIR` changes the base directory. The JSON has every phase with
-its raw latencies and metric differences; the Markdown has summary tables.
+### Compare two revisions {#compare-two-revisions}
 
-### Compare two revisions
+Run the identical target on each revision on the same host and diff the two `results.json` files. Reconciles per operation, audited reads/writes per operation, and steady-state request counts are far less noisy than wall-clock latency.
 
-Run the same target on each revision, on the same machine, and compare the
-two `results.json` files. Reconciles per operation, audited reads and writes
-per operation, and the steady-state request count are more stable than
-latency.
-
-## Rules for performance claims
+## Rules for performance claims {#rules-for-performance-claims}
 
 <Cards min="16rem">
 
 <Card icon="i-lucide-map-pin-off" title="No environment numbers in the repo">
 
-Counts or timings from one machine stay out of docs, comments, and fixtures,
-unless the doc explains how to reproduce them. Keep results with the work
-that produced them, such as the pull request.
+Keep single-machine counts and timings out of docs, comments, and fixtures unless the doc explains how to reproduce them. Attach results to the pull request that produced them.
 
 </Card>
 
 <Card icon="i-lucide-sigma" title="Show the spread">
 
-Benchmark docs report sample size and spread (range, standard deviation, or
-percentiles), and a relative delta for a before and after comparison.
+Benchmark reports state sample size and dispersion (range, standard deviation, or percentiles), plus relative deltas for before/after comparisons.
 
 </Card>
 
 <Card icon="i-lucide-badge-check" title="Name the evidence level">
 
-A public capability claim names its evidence level and links to current
-evidence. A live probe is not a support claim, and compilation is not
-behavior.
+Public capability claims specify their evidence level and link to current evidence. A live probe is not a support claim, and compilation is not runtime behavior.
 
 </Card>
 
 </Cards>
 
-The `docs/rigorous-benchmarks` [alint](../tools/alint.md) rule checks benchmark
-docs for sample size, spread, relative deltas, and methodology folded into
-`<details>` after the headline results. Machines are described as in
-[Private data](../contributing.md#private-data).
+The `docs/rigorous-benchmarks` [alint](../tools/alint.md) rule verifies sample size, dispersion, relative deltas, and methodology folded inside `<details>` after headline results. Describe hardware following [Private data](../contributing.md#private-data).

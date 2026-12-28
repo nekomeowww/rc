@@ -1,8 +1,6 @@
 # Registries and Upgrades
 
-This page helps you pull `rc` images from a private registry, manage the <KubernetesCRD>CRDs</KubernetesCRD> with <TechHelm />, and upgrade or roll back `rc` safely.
-
-Use it when your cluster cannot pull from public registries, when autoscaled <KubernetesNode>nodes</KubernetesNode> hit registry rate limits, and before every `rc` upgrade.
+Mirror `rc` container images into a private registry, manage <KubernetesCRD>CRDs</KubernetesCRD> cleanly through <TechHelm />, and execute safe cluster upgrades and rollbacks without hitting public registry rate limits during <KubernetesNode>node</KubernetesNode> scale-out.
 
 ## Prerequisites {#prerequisites}
 
@@ -30,25 +28,25 @@ You have push access to the registry, and every node can pull from it.
 </Prerequisites>
 
 > [!WARNING]
-> `rc` `v0.52.2` and later mount `rc-kube` and `tini` into every <TechLinux /> <RcWorkspacePod />, and `env-tools` into `WorkspaceEnvironment` build Pods, with `ImageVolume`. The old `rc-kube-install` init container is gone. Upgrade kubelet and `containerd` on every Linux node before you upgrade `rc` past this version. On an older <KubernetesNode>node</KubernetesNode>, <KubernetesPod>Pods</KubernetesPod> stay in `ContainerCreating` with kubelet errors about an unsupported `image` volume source or a `subPath` on an image volume.
+> `rc` `v0.52.2` and later mount <RcKube /> and `tini` into every <TechLinux /> <RcWorkspacePod />, and `env-tools` into <RcWorkspaceEnvironment /> build Pods, via <KubernetesImageVolume />. The legacy `rc-kube-install` init container is removed. Upgrade kubelet and <TechContainerd /> on every Linux <KubernetesNode>node</KubernetesNode> before upgrading `rc`; older nodes stall <KubernetesPod>Pods</KubernetesPod> in `ContainerCreating` with kubelet errors for unsupported `image` volume sources or `subPath` on an image volume.
 
-## Mirror images to a private registry
+## Mirror images to a private registry {#mirror-images-to-a-private-registry}
 
-In production or air-gapped clusters, mirror these 9 images into your registry, so that new <KubernetesNode>nodes</KubernetesNode> do not pull from public registries during scale-out. Each row names the value that points `rc` at your copy.
+For production or air-gapped clusters, mirror these 9 images so autoscaled <KubernetesNode>nodes</KubernetesNode> never pull from public registries. Each row lists the Helm value that redirects `rc` to your mirror.
 
-| # | Image | Used for | Value |
+| # | Image | Used for | Helm value |
 | --- | --- | --- | --- |
 | 1 | `ghcr.io/nekomeowww/rc/controller:<version>` | <RcManager>Controller manager</RcManager> and <RcSandboxGateway /> | `image.repository` and `image.tag` |
-| 2 | `ghcr.io/nekomeowww/rc/rc-kube:<version>` | `rc-kube` and `tini`, mounted with `ImageVolume` | `managerConfig.config.runtime.rcKubeImage` |
-| 3 | `ghcr.io/nekomeowww/rc/env-tools:<version>` | `WorkspaceEnvironment` build tools, mounted with `ImageVolume` | `managerConfig.config.runtime.envToolsImage` |
+| 2 | `ghcr.io/nekomeowww/rc/rc-kube:<version>` | `rc-kube` and `tini`, mounted via `ImageVolume` | `managerConfig.config.runtime.rcKubeImage` |
+| 3 | `ghcr.io/nekomeowww/rc/env-tools:<version>` | `WorkspaceEnvironment` build tools, mounted via `ImageVolume` | `managerConfig.config.runtime.envToolsImage` |
 | 4 | `ghcr.io/nekomeowww/rc/block-archive:<version>` | `ext4-block` archiver (`partclone.ext4` and `zstd`) | `managerConfig.config.storageArchive.blockArchiveImage` |
 | 5 | `ghcr.io/nekomeowww/rc/runner:<version>` | Default <TechLinux /> <RcWorkspace /> runner | `managerConfig.config.runtime.runnerImage` |
 | 6 | `ghcr.io/nekomeowww/rc/runner-wayland:<version>` | Optional headless Wayland GUI and Computer Use runner | `Workspace.spec.image` |
-| 7 | `docker.io/library/docker:<tag>-dind` | <TechDocker>Docker-in-Docker</TechDocker> sidecar. The chart sets `docker:29-dind`; the built-in default is `docker:28-dind`. | `managerConfig.config.docker.dindImage` |
+| 7 | `docker.io/library/docker:<tag>-dind` | <TechDocker>Docker-in-Docker</TechDocker> sidecar (chart defaults to `docker:29-dind`; binary default is `docker:28-dind`) | `managerConfig.config.docker.dindImage` |
 | 8 | `docker.io/kopia/kopia:0.22.3` | Kopia archive and restore <KubernetesJob>Jobs</KubernetesJob> | `managerConfig.config.storageArchive.kopia.image` |
 | 9 | `registry.k8s.io/pause:3.10` | Holds a node-local <KubernetesPVC /> during archive Jobs | `managerConfig.config.storageArchive.holdImage` |
 
-For tags and platforms, see [Published container images](../deploy/installation.md#published-container-images).
+Tags and supported platforms: [Published container images](../deploy/installation.md#published-container-images).
 
 <details>
 <summary>Helm values for a private mirror and <code>docker.registryMirror</code></summary>
@@ -77,9 +75,9 @@ managerConfig:
 
 </details>
 
-## Helm CRD lifecycle
+## Helm CRD lifecycle {#helm-crd-lifecycle}
 
-The `charts/rc` OCI chart (`oci://ghcr.io/nekomeowww/rc/charts/rc`) follows the cert-manager <KubernetesCRD /> pattern. Release CI packs the generated CRDs from `config/crd/bases/` into the chart. <TechGit /> keeps one source of truth in `config/crd/bases/`.
+The `charts/rc` OCI chart (`oci://ghcr.io/nekomeowww/rc/charts/rc`) follows the cert-manager <KubernetesCRD /> lifecycle pattern. Release CI bundles the generated CRDs from `config/crd/bases/` into the chart, keeping `config/crd/bases/` as the single source of truth in <TechGit />.
 
 ```yaml
 crds:
@@ -91,14 +89,14 @@ crds:
   keep: true
 ```
 
-| Setup | Values | What you do |
+| Setup | Values | Operator action |
 | --- | --- | --- |
-| Standard <TechHelm /> install (recommended) | `crds.enabled: true`, `crds.keep: true` (defaults) | `helm upgrade --install` upgrades the CRDs and keeps them on `helm uninstall`. |
-| GitOps or external CRD management | `crds.enabled: false` | Run `kubectl apply --server-side -f config/crd/bases/` before you upgrade the controller. |
+| Standard <TechHelm /> install (recommended) | `crds.enabled: true`, `crds.keep: true` (defaults) | `helm upgrade --install` upgrades CRDs and retains them on `helm uninstall`. |
+| GitOps or external CRD management | `crds.enabled: false` | Run `kubectl apply --server-side -f config/crd/bases/` before upgrading the controller. |
 
-## Upgrade `rc`
+## Upgrade `rc` {#upgrade-rc}
 
-### 1. Back up the current state
+### 1. Back up the current state {#_1-back-up-the-current-state}
 
 ```sh
 kubectl -n rc-system get configmap rc-manager-config -o yaml > rc-manager-config.backup.yaml
@@ -106,15 +104,15 @@ kubectl -n rc-system get deployment rc-controller-manager \
   -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}' > rc-controller-image.backup.txt
 ```
 
-### 2. Check the cluster with the new `rcctl`
+### 2. Check the cluster with the new `rcctl` {#_2-check-the-cluster-with-the-new-rcctl}
 
-Run the `rcctl` of the target release against the cluster. It checks the current <RcRuntimeDefinition>RuntimeDefinitions</RcRuntimeDefinition>, <RcWorkspace>Workspaces</RcWorkspace>, <RcDevice>Devices</RcDevice>, and manager config with the new rules. It reports ties, conflicts, definitions that relied on stacking, and removed manager config fields. Fix them before you upgrade. See [Doctor](doctor.md#check-runtimedefinitions-before-an-upgrade).
+Run the target release's <Rcctl /> against the cluster before upgrading. It evaluates live <RcRuntimeDefinition>RuntimeDefinitions</RcRuntimeDefinition>, <RcWorkspace>Workspaces</RcWorkspace>, <RcDevice>Devices</RcDevice>, and `rc-manager-config` under the new rules—flagging ties, scheduling conflicts, legacy stacking, and removed manager config fields ([Doctor](doctor.md#check-runtimedefinitions-before-an-upgrade)). Resolve all blocking findings first.
 
 ```sh
 rcctl doctor -A
 ```
 
-### 3. Upgrade the Helm release
+### 3. Upgrade the Helm release {#_3-upgrade-the-helm-release}
 
 ```sh
 helm upgrade --install rc oci://ghcr.io/nekomeowww/rc/charts/rc \
@@ -124,7 +122,7 @@ helm upgrade --install rc oci://ghcr.io/nekomeowww/rc/charts/rc \
 kubectl rollout status deployment/rc-controller-manager -n rc-system
 ```
 
-Check that `rc-manager-config` reloaded without `ConfigReloadFailed` warnings:
+Verify that `rc-manager-config` reloaded cleanly with no `ConfigReloadFailed` events:
 
 ```sh
 kubectl -n rc-system get events \
@@ -132,9 +130,9 @@ kubectl -n rc-system get events \
   --sort-by=.lastTimestamp | tail -n 5
 ```
 
-### 4. Smoke-test every runtime
+### 4. Smoke-test every runtime {#_4-smoke-test-every-runtime}
 
-Run a smoke <RcWorkspace /> on each runtime in your cluster (for example `runc`, `kata-clh-runtime-rs`, and `gvisor`; add `--runtime-class` for each):
+Run a smoke <RcWorkspace /> on each runtime enabled in the cluster (for example `runc`, `kata-clh-runtime-rs`, and `gvisor`; pass `--runtime-class` for each):
 
 ```sh
 kubectl create namespace smoke-test --dry-run=client -o yaml | kubectl apply -f -
@@ -145,12 +143,12 @@ rcctl -n smoke-test doctor
 rcctl -n smoke-test workspace delete upgrade-smoke
 ```
 
-Watch the [key metrics](observability.md#key-metrics) while the new version takes traffic.
+Monitor [key metrics](observability.md#key-metrics) as the upgraded controller handles live traffic.
 
-## Roll back
+## Roll back {#roll-back}
 
 > [!WARNING]
-> Never delete <KubernetesCRD>CRDs</KubernetesCRD> during a rollback. CRD schemas only add fields across minor versions. Deleting a CRD deletes every `Workspace`, `Repository`, `Worktree`, and `WorkspaceEnvironment` object of that kind.
+> Never delete <KubernetesCRD>CRDs</KubernetesCRD> during a rollback. CRD schemas are additive across minor releases; deleting a CRD wipes every `Workspace`, `Repository`, `Worktree`, and `WorkspaceEnvironment` of that kind.
 
 <details>
 <summary>Rollback commands (Helm and Kustomize)</summary>
@@ -169,8 +167,8 @@ kubectl rollout status deployment/rc-controller-manager -n rc-system
 
 </details>
 
-## Next steps
+## Next steps {#next-steps}
 
-- [Progressive Rollouts](../../configuration/rollouts.md): move image versions to a cohort first.
-- [Observability](observability.md): metrics to watch during an upgrade.
-- [Doctor](doctor.md): diagnose problems after an upgrade.
+- [Progressive Rollouts](../../configuration/rollouts.md): roll out new runner images to a canary cohort first.
+- [Observability](observability.md): metrics and alerts to watch during upgrades.
+- [Doctor](doctor.md): diagnose post-upgrade issues.

@@ -1,7 +1,6 @@
 # Node.js and Python in one Workspace {#example-nodejs-and-python}
 
-Goal: one <RcWorkspace /> with a <TechPython /> environment and a <TechNodejs /> environment.
-Shells start with Python, and you switch to Node.js when you need it.
+When a project mixes a <TechPython /> backend with <TechNodejs /> frontend tooling, mount both as separate <RcPrefixEnvironment>Prefix environments</RcPrefixEnvironment> in a single <RcWorkspace />. Shells activate Python by default, and <RcEnva /> switches to Node.js whenever you need it.
 
 ## Prerequisites {#prerequisites}
 
@@ -9,27 +8,26 @@ Shells start with Python, and you switch to Node.js when you need it.
 kubectl get storageclass">
 <Prerequisite title="rcctl reaches the namespace" command="rcctl -n <namespace> env list">
 
-`rcctl` is installed and your kubeconfig points at the cluster. See [Command Line Interface](../../cli/README.md#install).
+Ensure <Rcctl /> is installed and your kubeconfig points at the target cluster. See [Command Line Interface](../../cli/README.md#install).
 
 </Prerequisite>
 <Prerequisite title="A StorageClass that can clone volumes" command="kubectl get storageclass">
 
-A <KubernetesCSI>CSI driver</KubernetesCSI> must provision it. Pass it with `--storage-class`, or make it the default. Kind's `standard` class cannot clone. See [StorageClass requirements](../../operate/storage-volumes.md#storageclass-requirements).
+Use a <KubernetesStorageClass /> backed by a <KubernetesCSI>CSI driver</KubernetesCSI> that supports <KubernetesCSIVolumeClone>volume cloning</KubernetesCSIVolumeClone> (pass it via `--storage-class` or set it as default; Kind's `standard` class cannot clone). See [StorageClass requirements](../../operate/storage-volumes.md#storageclass-requirements).
 
 </Prerequisite>
 <Prerequisite title="Build Pods can reach the package sources">
 
-A build downloads what the <RcEnvSpec /> names, such as conda-forge packages or tool releases, from inside the cluster.
+Each <RcEnvironmentBuild>environment build</RcEnvironmentBuild> downloads what the <RcEnvSpec /> declares (such as conda-forge packages or tool releases) from inside the cluster.
 
 </Prerequisite>
 </Prerequisites>
 
 ## Steps {#steps}
 
-1. Create the `py` environment from
-   [Build an environment from an EnvSpec](../build.md#build-an-environment-from-an-envspec).
+1. Build the `py` environment first by following [Build an environment from an EnvSpec](../build.md#build-an-environment-from-an-envspec).
 
-2. Create a `node` <RcPrefixEnvironment /> and build it from a proto overlay:
+2. Create a `node` <RcPrefixEnvironment /> and build it from a `proto` overlay:
 
    ```yaml
    # node.envspec.yaml
@@ -56,12 +54,9 @@ A build downloads what the <RcEnvSpec /> names, such as conda-forge packages or 
    rcctl -n development env build node --file node.envspec.yaml --wait
    ```
 
-   The overlay installs <TechNodejs /> under `/opt/rc/envs/node/node`. The <RcActivation>activation</RcActivation>
-   puts its `bin` directories on `PATH` and sets `PROTO_HOME` and `NODE_ENV`.
+   The overlay installs <TechNodejs /> under `/opt/rc/envs/node/node`, and <RcActivation>activation</RcActivation> adds its `bin` directories to `PATH` while exporting `PROTO_HOME` and `NODE_ENV`.
 
-3. Create a <RcWorkspace /> with both, <TechPython /> as the default. You can
-   add your <RcHomeEnvironment /> from [Interactive Setup](../capture.md)
-   with another `--env dev`:
+3. Create a <RcWorkspace /> attaching both environments with `py` as the default (append `--env dev` if you also want the <RcHomeEnvironment /> from [Interactive Setup](../capture.md)):
 
    ```sh
    rcctl -n development workspace create polyglot \
@@ -70,7 +65,7 @@ A build downloads what the <RcEnvSpec /> names, such as conda-forge packages or 
      --storage-class csi-hostpath-sc
    ```
 
-4. Switch in a shell:
+4. Open a shell and switch between environments with <RcEnva />:
 
    ```sh
    rcctl -n development exec -it polyglot -- bash
@@ -85,8 +80,7 @@ A build downloads what the <RcEnvSpec /> names, such as conda-forge packages or 
    exit                   # leave the node subshell, back to py
    ```
 
-   A command started without a shell runs with `py` active. To run one with
-   `node`, use `enva run`:
+   Commands started without an interactive shell run with `py` active. Wrap a one-off command with `enva run` to execute it under `node`:
 
    ```sh
    rcctl -n development exec polyglot -- enva run node -- npm --version
@@ -94,6 +88,6 @@ A build downloads what the <RcEnvSpec /> names, such as conda-forge packages or 
 
 ## Next steps {#next-steps}
 
-- [Examples](README.md): the other examples.
-- [Attach environments to a Workspace](../use.md#attach-environments-to-a-workspace): how Workspaces use Environments.
-- [EnvSpec reference](../../../reference/envspec.md): every field of the file.
+- [Examples](README.md): the other environment recipes.
+- [Attach environments to a Workspace](../use.md#attach-environments-to-a-workspace): how Workspaces mount and activate Environments.
+- [EnvSpec reference](../../../reference/envspec.md): full schema for every field.

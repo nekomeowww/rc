@@ -3,97 +3,90 @@ import DevLoop from '../../../.vitepress/components/developer/DevLoop.vue'
 
 const loop = [
   { icon: 'i-lucide-git-fork', title: 'Clone and build', command: 'make build', desc: 'Builds manager, rcctl, and rc-kube into bin/.' },
-  { icon: 'i-lucide-container', title: 'Run on Kind', command: 'make setup-kind', desc: 'A local cluster with CSI volume cloning.' },
-  { icon: 'i-lucide-flask-conical', title: 'Test', command: 'make test', desc: 'Then make test-integration for envtest.' },
-  { icon: 'i-lucide-scan-search', title: 'Lint', command: 'make lint', desc: 'golangci-lint, test layout, import boundaries.' },
-  { icon: 'i-lucide-wand-sparkles', title: 'Generate', command: 'make manifests generate', desc: 'After API types, markers, labels, or config fields change.' },
-  { icon: 'i-lucide-git-pull-request', title: 'Open a PR', command: 'make test-e2e', desc: 'E2E for controller, RBAC, or deployment changes.' },
+  { icon: 'i-lucide-container', title: 'Run on Kind', command: 'make setup-kind', desc: 'Creates a local Kind cluster with CSI volume cloning.' },
+  { icon: 'i-lucide-flask-conical', title: 'Test', command: 'make test', desc: 'Runs unit tests; follow with make test-integration for envtest.' },
+  { icon: 'i-lucide-scan-search', title: 'Lint', command: 'make lint', desc: 'Runs golangci-lint, test layout checks, and import boundaries.' },
+  { icon: 'i-lucide-wand-sparkles', title: 'Generate', command: 'make manifests generate', desc: 'Regenerates CRDs, RBAC, metadata, cfval, and reference docs.' },
+  { icon: 'i-lucide-git-pull-request', title: 'Open a PR', command: 'make test-e2e', desc: 'Required for controller, RBAC, or deployment changes.' },
 ]
 </script>
 
 # Developer Guide
 
-This tab is for people who change rc itself: the manager, `rc-kube`, `rcctl`,
-the CRDs, the Helm chart, and these docs. If you only want to run rc, start
-with the [Guide](../guide/get-started/README.md) instead.
+Contributor reference for modifying rc itself: <RcManager />, <RcKube />, <Rcctl />, <KubernetesCRD>CRDs</KubernetesCRD>, the <TechHelm /> chart, and this documentation site. To install and operate rc, see the [Guide](../guide/get-started/README.md).
 
-The pages here summarize the rules in
-[`CONTRIBUTING.md`](../../../../CONTRIBUTING.md) and
-[`AGENTS.md`](../../../../AGENTS.md). Those two files are the source of truth.
-When a page here and those files disagree, the files win.
+[`CONTRIBUTING.md`](../../../../CONTRIBUTING.md) and [`AGENTS.md`](../../../../AGENTS.md) are the authoritative sources for repository rules; if anything here diverges, those two files win.
 
-## The development loop
+## The development loop {#the-development-loop}
 
 <DevLoop :steps="loop" label="Development loop" />
 
-[Contributing](contributing.md) walks through each step.
+- **Step-by-step workflow:** [Contributing](contributing.md) walks through each stage from clone to pull request.
+- **Makefile targets:** Run `make help` to list every target and its description.
+- **Tooling versions:** Targets automatically download pinned copies of Kustomize, `controller-gen`, `setup-envtest`, and `golangci-lint` into `bin/` on first use.
 
-Run `make help` to list every target with its description. The Makefile
-downloads project-scoped versions of Kustomize, controller-gen, setup-envtest,
-and golangci-lint into `bin/` when a target needs them.
+## What you need {#what-you-need}
 
-## What you need
+- **<TechGo />:** 1.26 or newer (matching `go.mod`)
+- **<TechDocker />:** Engine with BuildKit enabled
+- **<KubernetesKubectl />**
+- **[Kind](https://kind.sigs.k8s.io/)**
 
-- Go 1.26 or newer, matching `go.mod`
-- Docker with BuildKit support
-- `kubectl`
-- [Kind](https://kind.sigs.k8s.io/)
-
-## Pages in this tab
+## Pages in this tab {#pages-in-this-tab}
 
 <Cards min="15rem">
 
 <Card icon="i-lucide-hand-heart" title="Contributing" link="contributing.md">
 
-The workflow from branch to pull request, code style, scope rules, and the files you must not edit.
+Branch-to-PR workflow, code style, scope rules, and generated files not to edit by hand.
 
 </Card>
 
 <Card icon="i-lucide-folder-tree" title="Project Structure" link="project-structure.md">
 
-An expandable map of the repository, package naming, and the process zones that limit imports.
+Expandable repository map, package naming tiers, and process-zone import boundaries.
 
 </Card>
 
 <Card icon="i-lucide-flask-conical" title="Unit & Integration Tests" link="testing/README.md">
 
-`make test`, envtest with `make test-integration`, test file layout, and regression tests.
+`make test`, envtest via `make test-integration`, test file pairing, and regression tests.
 
 </Card>
 
 <Card icon="i-lucide-container" title="End-to-End Tests" link="testing/e2e.md">
 
-The two Kind suites, their make targets and variables, and the CI workflow that runs them.
+The runtime and kwok Kind suites, Make targets, environment variables, and CI jobs.
 
 </Card>
 
 <Card icon="i-lucide-gauge" title="Benchmarks" link="testing/benchmarks.md">
 
-Go micro-benchmarks, the Workspace lifecycle benchmark, and the rules for performance claims.
+Go micro-benchmarks, the Workspace lifecycle benchmark, and performance reporting rules.
 
 </Card>
 
 <Card icon="i-lucide-sparkles" title="alint" link="tools/alint.md">
 
-Model-based lint rules for design, safety, controllers, tests, and docs.
+Model-based lint rules covering design, safety, controllers, tests, and docs.
 
 </Card>
 
 <Card icon="i-lucide-layers" title="cfval" link="tools/cfval.md">
 
-Typed configuration layers that remember where each value came from.
+Typed configuration layering with per-field origin tracking and zero runtime reflection.
 
 </Card>
 
 <Card icon="i-lucide-tags" title="metadatagen" link="tools/metadatagen.md">
 
-One YAML registry for every label and annotation, generated into Go and docs.
+Single YAML registry for all rc labels and annotations, generating Go constants and reference docs.
 
 </Card>
 
 <Card icon="i-lucide-table-properties" title="reconcilex" link="tools/reconcilex.md">
 
-The phase-table reconciler that every rc controller runs on.
+The phase-table reconciler powering every rc controller.
 
 </Card>
 

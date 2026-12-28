@@ -5,13 +5,7 @@ import VariantTabs from '../../../../../.vitepress/components/environments/Varia
 
 # A PyTorch environment {#example-pytorch}
 
-Goal: a `torch` <RcPrefixEnvironment /> with <TechPython /> and <TechPyTorch />, for
-CPU-only <RcWorkspace>Workspaces</RcWorkspace> or for Workspaces with an NVIDIA GPU.
-
-rc installs Python packages through a `pixi` overlay. There is no `uv` or
-`pip` overlay kind. The overlay below takes PyTorch from conda-forge, which
-also ships the CUDA libraries, so the <RcRunnerImage>runner image</RcRunnerImage> does not need a CUDA
-toolkit.
+Build a shared <TechPython /> and <TechPyTorch /> <RcPrefixEnvironment /> for either CPU-only notebooks or NVIDIA GPU training <RcWorkspace>Workspaces</RcWorkspace>. Python packages in `rc` install through a `pixi` overlay (there is no `uv` or `pip` overlay kind); pulling PyTorch from conda-forge bundles the CUDA libraries directly, so the <RcRunnerImage>runner image</RcRunnerImage> needs no pre-installed CUDA toolkit.
 
 ## Prerequisites {#prerequisites}
 
@@ -20,29 +14,29 @@ kubectl get storageclass
 kubectl get nodes -o custom-columns='NAME:.metadata.name,GPU:.status.allocatable.nvidia\.com/gpu'">
 <Prerequisite title="rcctl reaches the namespace" command="rcctl -n <namespace> env list">
 
-`rcctl` is installed and your kubeconfig points at the cluster. See [Command Line Interface](../../cli/README.md#install).
+Ensure <Rcctl /> is installed and your kubeconfig points at the target cluster. See [Command Line Interface](../../cli/README.md#install).
 
 </Prerequisite>
 <Prerequisite title="A StorageClass that can clone volumes" command="kubectl get storageclass">
 
-A <KubernetesCSI>CSI driver</KubernetesCSI> must provision it. Pass it with `--storage-class`, or make it the default. Kind's `standard` class cannot clone. See [StorageClass requirements](../../operate/storage-volumes.md#storageclass-requirements).
+Use a <KubernetesStorageClass /> backed by a <KubernetesCSI>CSI driver</KubernetesCSI> that supports <KubernetesCSIVolumeClone>volume cloning</KubernetesCSIVolumeClone> (pass it via `--storage-class` or set it as default; Kind's `standard` class cannot clone). See [StorageClass requirements](../../operate/storage-volumes.md#storageclass-requirements).
 
 </Prerequisite>
 <Prerequisite title="Build Pods can reach the package sources">
 
-A build downloads what the <RcEnvSpec /> names, such as conda-forge packages or tool releases, from inside the cluster.
+Each <RcEnvironmentBuild>environment build</RcEnvironmentBuild> downloads conda-forge packages declared in the <RcEnvSpec /> from inside the cluster.
 
 </Prerequisite>
 <Prerequisite title="A GPU node, for the GPU variant" command="kubectl get nodes -o custom-columns='NAME:.metadata.name,GPU:.status.allocatable.nvidia\.com/gpu'">
 
-At least one <KubernetesNode>node</KubernetesNode> lists allocatable `nvidia.com/gpu`. Skip this for CPU-only Workspaces. See [GPUs](../../deploy/features/gpu.md).
+At least one <KubernetesNode>node</KubernetesNode> must advertise allocatable `nvidia.com/gpu` (skip this for CPU-only Workspaces). See [GPUs](../../deploy/features/gpu.md).
 
 </Prerequisite>
 </Prerequisites>
 
 ## Steps {#steps}
 
-1. Write the <RcEnvSpec />. Pick the variant you need:
+1. Write the <RcEnvSpec /> for your target hardware:
 
    <VariantTabs :labels="['CPU', 'GPU (CUDA)']" group="torch">
    <VariantTab label="CPU">
@@ -105,8 +99,7 @@ At least one <KubernetesNode>node</KubernetesNode> lists allocatable `nvidia.com
    </VariantTab>
    </VariantTabs>
 
-2. Create and build the <RcWorkspaceEnvironment>Environment</RcWorkspaceEnvironment>. A CUDA build of <TechPyTorch /> takes several
-   GiB, so give the volume room:
+2. Create and build the <RcWorkspaceEnvironment>Environment</RcWorkspaceEnvironment> (size the volume generously for CUDA builds of <TechPyTorch />, which span several GiB):
 
    <VariantTabs :labels="['CPU', 'GPU (CUDA)']" group="torch">
    <VariantTab label="CPU">
@@ -129,11 +122,9 @@ At least one <KubernetesNode>node</KubernetesNode> lists allocatable `nvidia.com
    </VariantTab>
    </VariantTabs>
 
-   The overlay installs into `/opt/rc/envs/<name>/python`. Its <RcActivation>activation</RcActivation> puts
-   the pixi environment's `bin` on `PATH` and sets `CONDA_PREFIX`.
+   The overlay installs into `/opt/rc/envs/<name>/python`, and <RcActivation>activation</RcActivation> puts the pixi environment's `bin` directory on `PATH` while exporting `CONDA_PREFIX`.
 
-3. Attach it as the default environment. For the GPU variant, ask for a GPU
-   with `--gpu` (see [GPUs](../../deploy/features/gpu.md)):
+3. Attach the environment as default (pass `--gpu` for the CUDA variant; see [GPUs](../../deploy/features/gpu.md)):
 
    <VariantTabs :labels="['CPU', 'GPU (CUDA)']" group="torch">
    <VariantTab label="CPU">
@@ -158,41 +149,25 @@ At least one <KubernetesNode>node</KubernetesNode> lists allocatable `nvidia.com
    </VariantTab>
    </VariantTabs>
 
-4. Check that PyTorch loads and, on a GPU <RcWorkspace />, sees the GPU:
+4. Verify that PyTorch imports cleanly and—on a GPU <RcWorkspace />—detects CUDA:
 
    ```sh
    rcctl -n development exec train -- nvidia-smi
    rcctl -n development exec train -- python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
    ```
 
-   On the GPU Workspace the last line ends with `True`. On a CPU Workspace,
-   run the `python` command in `notebook`. It prints `False`.
+   Expect `True` on `train`. For the CPU variant, run the `python` check in `notebook` and expect `False`.
 
 Caveats:
 
-- **Driver.** The NVIDIA driver on the <KubernetesNode>node</KubernetesNode> must support the CUDA version
-  that `cuda-version` pins. The `CUDA Version` in the header of `nvidia-smi`
-  is the newest one the driver supports. rc does not check this:
-  `platform.cudaDriverMin` is rejected at this revision. If
-  `torch.cuda.is_available()` prints `False`, check that the Workspace asked
-  for a GPU, that it uses the CUDA variant, and that the driver is new enough.
-- **Runtime class.** <TechGvisor /> and <TechKata /> need their own GPU support. See
-  [Match the runtime](../../deploy/features/gpu.md#match-the-runtime).
-- **Size and downloads.** The <RcEnvironmentRevision>revision</RcEnvironmentRevision> keeps only the installed environment,
-  not pixi's download cache, so each build downloads the packages again.
-  Every Workspace gets a <KubernetesCSIVolumeClone>clone</KubernetesCSIVolumeClone> of the volume.
-- **Repeatable builds.** Without a `pixi.lock`, each build resolves the newest
-  versions. Run `pixi lock` locally and add `pixi.lock` under `files`. An
-  overlay's files can hold at most 192 KiB, so keep `platforms` to the ones
-  you use.
-- **Read-only.** The Prefix directory is read-only in Workspaces, so
-  `pip install` into it fails. Add packages to `pixi.toml`, or to
-  `[pypi-dependencies]` for PyPI packages, and build again. PyTorch's own
-  caches, such as downloaded weights in `~/.cache/torch`, go to the writable
-  home.
+- **Driver compatibility:** The NVIDIA driver on the <KubernetesNode>node</KubernetesNode> must support the CUDA version pinned by `cuda-version` (check `CUDA Version` in the `nvidia-smi` header). `rc` does not enforce this yet (`platform.cudaDriverMin` is rejected in the current release). If `torch.cuda.is_available()` returns `False`, confirm the Workspace requested `--gpu`, uses `torch-cuda`, and lands on a node with a compatible driver.
+- **Runtime class:** <TechGvisor /> and <TechKata /> require their own GPU configuration. See [Match the runtime](../../deploy/features/gpu.md#match-the-runtime).
+- **Storage and rebuilds:** Each <RcEnvironmentRevision>revision</RcEnvironmentRevision> retains only the installed environment—not pixi's download cache—so rebuilds re-download packages. Each Workspace mounts a <KubernetesCSIVolumeClone>volume clone</KubernetesCSIVolumeClone> of that revision.
+- **Reproducible builds:** Without `pixi.lock`, every build resolves the latest matching versions. Run `pixi lock` locally and include `pixi.lock` under `files`; keep `platforms` minimal because an overlay's `files` are capped at 192 KiB.
+- **Read-only Prefix:** Prefix directories are read-only in Workspaces, so `pip install` into the environment fails. Add new dependencies to `pixi.toml` (or `[pypi-dependencies]` for PyPI packages) and rebuild. Runtime caches such as `~/.cache/torch` write to the writable home volume.
 
 ## Next steps {#next-steps}
 
-- [Examples](README.md): the other examples.
-- [Attach environments to a Workspace](../use.md#attach-environments-to-a-workspace): how Workspaces use Environments.
-- [EnvSpec reference](../../../reference/envspec.md): every field of the file.
+- [Examples](README.md): the other environment recipes.
+- [Attach environments to a Workspace](../use.md#attach-environments-to-a-workspace): how Workspaces mount and activate Environments.
+- [EnvSpec reference](../../../reference/envspec.md): full schema for every field.

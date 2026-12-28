@@ -20,25 +20,23 @@ const markLabels = { yes: 'Supported:', no: 'Not supported:', partial: 'With a c
 
 # Sysbox
 
-This page helps you run <RcWorkspace>Workspaces</RcWorkspace> on Sysbox, a container runtime that runs <TechDocker /> inside a container without `privileged: true`.
+Sysbox (`sysbox-runc`) is an OCI runtime from Nestybox that runs each <KubernetesPod /> in a <TechLinux /> user namespace (`hostUsers: false`), allowing <TechDocker /> (`dockerd`) to run inside a <RcWorkspace /> without `privileged: true` while still sharing the host kernel.
 
 <RuntimeHero logo="sysbox" kind="Container runtime, user namespace" :badges="['GA']" runtime="sysbox" runtime-class-label="RuntimeClass" runtime-class="`sysbox*`, for example `sysbox-runc`" :items="items" :labels="markLabels" />
 
-Sysbox is an OCI runtime from Nestybox (`sysbox-runc`). It runs each <KubernetesPod /> in a <TechLinux /> user namespace, so root in the container is not root on the <KubernetesNode>node</KubernetesNode>. That lets `dockerd` run in a Workspace without a privileged container. Processes still share the host kernel.
+## When to choose it {#when-to-choose-it}
 
-## When to choose it
+- Any <RcWorkspace>Workspaces</RcWorkspace> needing <TechDocker /> on <KubernetesNode>nodes</KubernetesNode> without `/dev/kvm`, where [Kata](kata.md) cannot run.
+- Docker Workspaces where privileged host containers (as required on [runc](runc.md)) are disallowed.
+- Docker with GPUs: pairing <KubernetesDRA /> `HostDevice` GPUs with `docker.lazy: true` causes `rc` to write a CDI spec into the Docker sidecar so `docker run --device nvidia.com/gpu=all` works out of the box ([GPUs](../features/gpu.md)).
 
-- Workspaces that need <TechDocker />, on <KubernetesNode>nodes</KubernetesNode> without `/dev/kvm`, where [Kata](kata.md) cannot run.
-- Docker <RcWorkspace>Workspaces</RcWorkspace> that must not use a privileged container on the host, which [runc](runc.md) needs.
-- Docker with GPUs: with <KubernetesDRA /> `HostDevice` GPUs and `docker.lazy: true`, rc writes a CDI spec into the Docker sidecar, so `docker run --device nvidia.com/gpu=all` works. See [GPUs](../features/gpu.md).
+`rc` does not rate Sysbox for untrusted code. For untrusted agents, choose [Kata](kata.md) or [gVisor](gvisor.md), and consult the Sysbox documentation for its threat model.
 
-rc does not rate Sysbox for untrusted code. For agents you do not trust, see [Kata](kata.md) or [gVisor](gvisor.md), and read the Sysbox documentation for its own threat model.
+## Prerequisites {#prerequisites}
 
-## Prerequisites
-
-- A cluster that meets the [Support Matrix](../support-matrix.md), and that runs <KubernetesPod>Pods</KubernetesPod> with `hostUsers: false` (<Kubernetes /> user namespaces).
-- Sysbox installed on the <KubernetesNode>nodes</KubernetesNode> that run Sysbox <RcWorkspace>Workspaces</RcWorkspace>. rc and its <TechHelm>Helm chart</TechHelm> do not install it. See the Sysbox [Kubernetes guide](https://github.com/nestybox/sysbox/blob/v0.6.7/docs/user-guide/k8s.md), which is the reference the preset cites.
-- A <KubernetesRuntimeClass /> whose name starts with `sysbox`, so rc picks the Sysbox preset:
+- A cluster meeting the [Support Matrix](../support-matrix.md) with <Kubernetes /> user namespace support (`hostUsers: false` on <KubernetesPod>Pods</KubernetesPod>).
+- Sysbox installed on target <KubernetesNode>nodes</KubernetesNode>. Neither `rc` nor its <TechHelm>Helm chart</TechHelm> installs Sysbox; follow the Sysbox [Kubernetes guide](https://github.com/nestybox/sysbox/blob/v0.6.7/docs/user-guide/k8s.md) cited by the preset.
+- A <KubernetesRuntimeClass /> prefixed with `sysbox` so `rc` selects the Sysbox preset:
 
 ```yaml
 apiVersion: node.k8s.io/v1
@@ -48,23 +46,23 @@ metadata:
 handler: sysbox-runc
 ```
 
-## What rc applies
+## What rc applies {#what-rc-applies}
 
-| Setting | Preset value | What it means |
+| Setting | Preset value | Effect |
 | --- | --- | --- |
-| <KubernetesPod /> `hostUsers` | `false` | Every Sysbox <RcWorkspacePod /> runs in a user namespace. |
-| <TechDocker /> | `unprivileged` | The `dockerd` sidecar runs as root, without `privileged: true`. Docker storage cannot use `Block`. |
-| GPU | `hostDevice` | Host GPU device nodes. With <KubernetesDRA />, use `driverType: HostDevice`. |
-| datad identity | `CSI`, `PodCertificate` | Either SPIFFE delivery mode works. |
-| CPU and memory resize | `rebuild` | A resource change replaces the Pod. |
-| Home volume modes | `Filesystem` | A `Block` mode from the <RcWorkspace /> spec, a rollout rule, or an existing <KubernetesPVC /> fails. |
-| <TechLXCFS /> | not supported | rc does not mount LXCFS, even when `runtime.lxcfsDir` is set. |
+| <KubernetesPod /> `hostUsers` | `false` | Every Sysbox <RcWorkspacePod /> runs in a user namespace |
+| <TechDocker /> | `unprivileged` | `dockerd` sidecar runs as container root without `privileged: true`; Docker storage cannot use `Block` |
+| GPU | `hostDevice` | Host GPU device nodes; with <KubernetesDRA />, set `driverType: HostDevice` |
+| <RcDatad /> identity | `CSI`, `PodCertificate` | Both SPIFFE delivery modes supported |
+| CPU and memory resize | `rebuild` | Resource changes replace the Pod |
+| Home volume modes | `Filesystem` | Explicit `Block` mode (from the <RcWorkspace /> spec, rollout rule, or existing <KubernetesPVC />) fails |
+| <TechLXCFS /> | not supported | `rc` skips mounting LXCFS even when `runtime.lxcfsDir` is set |
 
-Source: [`pkg/k8s/runtimedef/defaults.go`](../../../../../../pkg/k8s/runtimedef/defaults.go). Every field is explained in the [RuntimeDefinition reference](../../../configuration/runtime-definitions.md#capabilities).
+Source: [`pkg/k8s/runtimedef/defaults.go`](../../../../../../pkg/k8s/runtimedef/defaults.go); field descriptions: [RuntimeDefinition capabilities](../../../configuration/runtime-definitions.md#capabilities).
 
-## Deploy Sysbox with Docker and DRA GPUs
+## Deploy Sysbox with Docker and DRA GPUs {#deploy-sysbox-with-docker-and-dra-gpus}
 
-`charts/rc/examples/values-sysbox-dra-gpu.yaml` is a complete preset. It sends <TechDocker /> <RcWorkspace>Workspaces</RcWorkspace> to Sysbox, turns Docker on by default, and requests GPUs through <KubernetesDRA />:
+The `charts/rc/examples/values-sysbox-dra-gpu.yaml` preset enables Sysbox, <TechDocker />, and <KubernetesDRA /> GPUs by default:
 
 ```yaml
 managerConfig:
@@ -93,9 +91,9 @@ managerConfig:
           volumeMode: Filesystem
 ```
 
-Leave out the `gpu` block if you do not use GPUs. The preset also adds a <RcRuntimeDefinition /> that sends only GPU Workspaces to GPU <KubernetesNode>nodes</KubernetesNode>. See [GPU workloads on Sysbox](../../../configuration/runtime-definitions.md#gpu-workloads-on-sysbox).
+Omit the `gpu` block on clusters without GPUs. The preset also includes a <RcRuntimeDefinition /> that routes GPU Workspaces to GPU <KubernetesNode>nodes</KubernetesNode> ([GPU workloads on Sysbox](../../../configuration/runtime-definitions.md#gpu-workloads-on-sysbox)).
 
-## Select it for a Workspace
+## Select it for a Workspace {#select-it-for-a-workspace}
 
 ```yaml
 apiVersion: workspaces.rc.ayaka.io/v1alpha1
@@ -112,15 +110,15 @@ spec:
     size: 20Gi
 ```
 
-Or with `rcctl`:
+Or with <Rcctl />:
 
 ```sh
 rcctl -n team-a workspace create dev --runtime-class sysbox-runc --docker
 ```
 
-`docker.runtimeClass: sysbox-runc` sends every <RcWorkspace /> that enables <TechDocker /> and sets no <KubernetesRuntimeClass /> to Sysbox. A <RcWorkspaceWarmPool /> takes `spec.runtimeClassName` the same way.
+Setting `docker.runtimeClass: sysbox-runc` routes every <RcWorkspace /> with <TechDocker /> enabled and no explicit <KubernetesRuntimeClass /> to Sysbox. A <RcWorkspaceWarmPool /> uses `spec.runtimeClassName` the same way.
 
-## Verify
+## Verify {#verify}
 
 ```sh
 POD="$(kubectl -n team-a get workspace dev -o jsonpath='{.status.podName}')"
@@ -139,20 +137,20 @@ rcctl -n team-a workspace get dev
 rcctl -n team-a exec dev -- docker info --format '{{.ServerVersion}}'
 ```
 
-## Evidence and limitations
+## Evidence and limitations {#evidence-and-limitations}
 
-Sysbox is GA and tested by the maintainers. In the repository:
+Sysbox is GA and tested by the maintainers. Automated repository coverage includes:
 
-- Unit tests in [`defaults_test.go`](../../../../../../pkg/k8s/runtimedef/defaults_test.go) check the preset: unprivileged <TechDocker />, `hostUsers: false`, and host-device GPUs.
-- The kwok e2e test [`runtime_profiles_dra_test.go`](../../../../../../test/e2e/kwok/runtime_profiles_dra_test.go) creates Sysbox <RcWorkspace>Workspaces</RcWorkspace> on simulated <KubernetesNode>nodes</KubernetesNode>. It checks the rendered <KubernetesPod /> (`runtimeClassName`, `hostUsers: false`, a `docker` sidecar that is not privileged), a <RcRuntimeDefinition /> matched by CEL `when`, and <KubernetesDRA /> claims on both the runtime container and the Docker sidecar.
+- **Unit tests ([`defaults_test.go`](../../../../../../pkg/k8s/runtimedef/defaults_test.go)):** Verify the Sysbox preset (`unprivileged` <TechDocker />, `hostUsers: false`, and `hostDevice` GPUs).
+- **kwok e2e test ([`runtime_profiles_dra_test.go`](../../../../../../test/e2e/kwok/runtime_profiles_dra_test.go)):** Renders Sysbox <RcWorkspace>Workspaces</RcWorkspace> on simulated <KubernetesNode>nodes</KubernetesNode>, verifying `runtimeClassName`, `hostUsers: false`, an unprivileged `docker` sidecar, CEL `when` matching on a <RcRuntimeDefinition />, and <KubernetesDRA /> claims attached to both the runtime container and the Docker sidecar.
 
 Limitations:
 
-- Processes share the host kernel. rc does not rate Sysbox for untrusted code.
-- No `Block` volumes, so no `ext4-block` archives and no `Block` Docker storage.
-- No column in the [Support Matrix](../support-matrix.md) yet, and no reference baseline on [Performance](../../operate/performance.md).
+- **Shared host kernel:** `rc` does not rate Sysbox for untrusted code.
+- **No `Block` volumes:** `ext4-block` archives and `Block` Docker storage are unavailable.
+- **Matrix & baselines:** Not yet listed in the [Support Matrix](../support-matrix.md) or [Performance](../../operate/performance.md) baselines.
 
-## See also
+## See also {#see-also}
 
 - [Choose a Runtime](README.md)
 - [Docker (DinD)](../features/docker.md)

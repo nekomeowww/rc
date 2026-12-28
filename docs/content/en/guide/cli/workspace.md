@@ -1,8 +1,6 @@
 # `rcctl workspace` {#create-a-persistent-workspace}
 
-A <RcWorkspace /> is a persistent development machine. Create one, mount
-a <RcWorktree />, and run a command in it
-([reference](../../reference/cli/rcctl.md#rcctl-workspace)):
+Spin up a persistent <RcWorkspace /> with its own home volume, attach <RcWorktree>Worktrees</RcWorktree>, and control its lifecycle from the terminal.
 
 ```sh
 rcctl -n development workspace create dev \
@@ -16,22 +14,22 @@ rcctl -n development workspace default dev
 rcctl -n development exec -it --agent-credential codex --cwd /workspace/rc dev -- codex
 ```
 
-Useful `workspace create` flags:
+Common `workspace create` flags:
 
 | Flag | Meaning |
 | --- | --- |
-| `--image`, `--storage-class`, `--size` | <RcRunnerImage>Runner image</RcRunnerImage>, <KubernetesStorageClass />, and home volume size (default `20Gi`) of a Workspace without a <RcHomeEnvironment /> |
-| `--env`, `--default-env` | <RcWorkspaceEnvironment>WorkspaceEnvironments</RcWorkspaceEnvironment> to mount, and the <RcPrefixEnvironment /> new shells activate. See [Environments](../environments/README.md). |
-| `--cpu`, `--memory` | Requests of the runtime container |
-| `--cpu-limit`, `--memory-limit` | Limits of the runtime container. Unset values are left to the cluster's defaults. |
-| `--gpu`, `--gpu-vram`, `--gpu-cores` | GPU count, memory per GPU, and compute share. See [GPUs](../deploy/features/gpu.md). |
-| `--os`, `--runtime-class` | Runtime OS (`linux`, `windows`, or `darwin`) and <KubernetesRuntimeClass />. See [Devices & Runtimes](../deploy/targets/devices.md). |
-| `--idle-timeout`, `--max-run-duration`, `--delete-after-suspended` | Automatic suspension and deletion. See [Lifetimes and auto-suspension](#lifetimes-and-auto-suspension). |
-| `--warm-pool` | A <RcWorkspaceWarmPool /> to claim a pre-started <KubernetesPod /> from. See [Warm pools](../operate/warm-pools.md). |
-| `--docker` | An isolated <TechDocker /> daemon in the Workspace. See [Docker (DinD)](../deploy/features/docker.md). |
-| `--npm-registry` | An npm registry for every process. See [Cache npm packages](run-and-exec.md#cache-npm-packages). |
+| `--image`, `--storage-class`, `--size` | <RcRunnerImage>Runner image</RcRunnerImage>, <KubernetesStorageClass />, and home volume size (default `20Gi`) when not starting from a <RcHomeEnvironment /> |
+| `--env`, `--default-env` | <RcWorkspaceEnvironment>WorkspaceEnvironments</RcWorkspaceEnvironment> to mount, and the <RcPrefixEnvironment /> new shells activate ([Environments](../environments/README.md)) |
+| `--cpu`, `--memory` | Resource requests for the runtime container |
+| `--cpu-limit`, `--memory-limit` | Resource limits for the runtime container; unset values defer to cluster defaults |
+| `--gpu`, `--gpu-vram`, `--gpu-cores` | GPU count, memory per GPU, and compute share ([GPUs](../deploy/features/gpu.md)) |
+| `--os`, `--runtime-class` | Target OS (`linux`, `windows`, or `darwin`) and <KubernetesRuntimeClass /> ([Devices & Runtimes](../deploy/targets/devices.md)) |
+| `--idle-timeout`, `--max-run-duration`, `--delete-after-suspended` | Automatic suspension and cleanup ([Lifetimes and auto-suspension](#lifetimes-and-auto-suspension)) |
+| `--warm-pool` | <RcWorkspaceWarmPool /> to claim a pre-started <KubernetesPod /> from ([Warm pools](../operate/warm-pools.md)) |
+| `--docker` | Isolated <TechDocker /> daemon inside the Workspace ([Docker (DinD)](../deploy/features/docker.md)) |
+| `--npm-registry` | npm registry applied to every process ([Cache npm packages](run-and-exec.md#cache-npm-packages)) |
 
-Day-to-day Workspace commands:
+Day-to-day lifecycle commands:
 
 ```sh
 rcctl -n development workspace list
@@ -44,43 +42,30 @@ rcctl -n development workspace delete dev
 
 ## Choose a runner image {#choose-a-runner-image}
 
-The <RcRunnerImage>runner image</RcRunnerImage> is the container image of the <RcWorkspacePod />. Use the runner
-image of the rc release that your controller runs. On <TechLinux />, the controller
-injects `rc-kube` and `tini` into every Workspace and environment Pod, so most
-images work as runner images. See [Operations](../operate/README.md) for the
-requirements of a custom Linux image.
+The <RcRunnerImage>runner image</RcRunnerImage> supplies the container filesystem for the <RcWorkspacePod />. Match it to the `rc` release running on your <RcManager>controller</RcManager>:
 
-For interactive `bash` or `zsh`, the image's startup files, or your own,
-should source `/run/rc/env/profile.sh`. The rc runner image does this. See
-[Activate environments in a shell](../environments/use.md#activate-environments-in-a-shell).
+- On <TechLinux />, the controller injects <RcKube>rc-kube</RcKube> and `tini` into every Workspace and environment Pod, so most standard Linux images work out of the box ([custom Linux image requirements](../operate/README.md)).
+- For interactive `bash` or `zsh` shells, source `/run/rc/env/profile.sh` in the image's or user's shell startup files—the official `rc` runner image already includes this ([activate environments in a shell](../environments/use.md#activate-environments-in-a-shell)).
 
 ## Mount Worktrees {#mount-worktrees}
 
-`workspace mount worktree` mounts one or more <RcWorktree>Worktrees</RcWorktree> in a single <RcWorkspace />
-update. Give each one a path below `/workspace` with `WORKTREE=PATH`. Without a
-path, the Worktree is mounted at its own name. `--name` and `--path` apply only
-when you give one Worktree:
+Mount one or more <RcWorktree>Worktrees</RcWorktree> in a single <RcWorkspace /> update using `WORKTREE=PATH` to set each mount path under `/workspace` (omitting `=PATH` mounts at the Worktree's own name; `--name` and `--path` apply only when mounting a single Worktree):
 
 ```sh
 rcctl -n development workspace mount worktree rc-docs=rc rc-api=api --workspace dev
 ```
 
-`workspace mount repo REPOSITORY` creates a new writable Worktree and mounts
-it. With `--read-only`, it mounts the <RcRepository />'s parent <KubernetesPVC /> itself, without
-a Worktree. `workspace unmount WORKSPACE MOUNT` removes a mount.
+- Use `workspace mount repo REPOSITORY` to create and mount a new writable Worktree in one step, or add `--read-only` to mount the <RcRepository />'s parent <KubernetesPVC /> directly without creating a Worktree.
+- Remove a mount with `workspace unmount WORKSPACE MOUNT`.
 
-On <TechLinux />, rc mounts a ready Worktree into a running Workspace without
-restarting its <KubernetesPod />:
+On <TechLinux />, ready Worktrees hot-mount into a running Workspace without restarting its <KubernetesPod />—preserving your home directory, caches, and active processes:
 
 ```sh
 rcctl -n development workspace create dev-hot --env prepared
 rcctl -n development workspace mount worktree rc-docs --workspace dev-hot --path rc
 ```
 
-The Workspace keeps its home directory, caches, and running processes when you
-add a Worktree. Stop active processes before you unmount a Worktree, or pass
-`--force` to stop them. <TechWindows /> Workspaces replace the <RcWorkspacePod /> for every
-mount change.
+Stop active processes before unmounting a Worktree, or pass `--force` to stop them automatically. On <TechWindows />, every mount change replaces the <RcWorkspacePod />.
 
 ## Lifetimes and auto-suspension {#lifetimes-and-auto-suspension}
 
@@ -90,18 +75,12 @@ mount change.
 | `rcctl run --name <name>` | Retained | Pass `--rm` to make it temporary. |
 | `rcctl workspace create` | Retained | Opt into automatic cleanup with `--idle-timeout` and `--delete-after-suspended`. |
 
-- Worktrees created by `run --repo` are owned by the new <RcWorkspace /> and are
-  deleted with it. Existing <RcWorktree>Worktrees</RcWorktree> selected with `--worktree` are never
-  deleted by Workspace cleanup.
-- A long-lived Workspace can set `--idle-timeout=1h
-  --delete-after-suspended=168h` to suspend compute when idle and then delete
-  its owned storage after a grace period, and `--max-run-duration=8h` as a
-  hard cap on each start, even while busy.
-- A resident service inside a Workspace can report activity with
-  `rc-kube process touch`, so idle suspension waits for it.
+- **Worktree ownership**: Worktrees created by `run --repo` belong to the new <RcWorkspace /> and are deleted alongside it. Existing <RcWorktree>Worktrees</RcWorktree> mounted via `--worktree` are never removed by Workspace cleanup.
+- **Idle suspension and run caps**: combine `--idle-timeout=1h --delete-after-suspended=168h` to suspend idle compute and clean up owned storage after a grace period, and add `--max-run-duration=8h` as a hard per-start cap that applies even while active.
+- **Activity reporting**: resident services inside a Workspace can call `rc-kube process touch` to report activity and postpone idle suspension.
 
 ## Next steps {#next-steps}
 
 - [`rcctl workspace` reference](../../reference/cli/rcctl.md#rcctl-workspace): every subcommand and flag.
-- [`rcctl run` and `rcctl exec`](run-and-exec.md): run commands in <RcWorkspace>Workspaces</RcWorkspace>.
-- [Attach environments to a Workspace](../environments/use.md#attach-environments-to-a-workspace): Home and Prefix environments.
+- [`rcctl run` and `rcctl exec`](run-and-exec.md): run one-off or interactive commands in <RcWorkspace>Workspaces</RcWorkspace>.
+- [Attach environments to a Workspace](../environments/use.md#attach-environments-to-a-workspace): combine Home and Prefix environments.

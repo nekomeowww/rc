@@ -1,21 +1,9 @@
 # Set up a Workspace from a Dev Container {#example-devcontainer}
 
-Goal: reuse a project's `.devcontainer/devcontainer.json`, with its
-image, <TechDevContainer>Dev Container Features</TechDevContainer>, variables,
-and `postCreateCommand`, as a <RcHomeEnvironment />.
+Bring an existing repository's `.devcontainer/devcontainer.json`—base image, <TechDevContainer>Dev Container Features</TechDevContainer>, `remoteEnv`, and `postCreateCommand`—into `rc` as a reusable <RcHomeEnvironment />. Because Features install as `root` into the root filesystem just like system packages, `rc` captures them into an OCI image and needs a writable registry (see [System packages and dotfiles](system-packages-and-dotfiles.md)).
 
 > [!NOTE]
-> rc has no command that reads `devcontainer.json` yet. `rcctl env build`
-> takes only an <RcEnvSpec />. The <RcEnva /> library has a converter
-> (`envspec.NewFromDevcontainer` in
-> [`enva/pkg/envspec`](../../../../../../enva/pkg/envspec/devcontainer.go)), but
-> `rcctl` and `rc-kube` do not call it. Translate the file by hand with the
-> table in step 2. The table follows the converter's rules.
-
-Features install as root into the root filesystem, like system packages. rc
-keeps them by capturing an image, so this <RcWorkspaceEnvironment>Environment</RcWorkspaceEnvironment> needs an OCI registry
-you can push to, as in
-[System packages and dotfiles](system-packages-and-dotfiles.md).
+> `rcctl env build` only accepts an <RcEnvSpec /> today—it does not read `devcontainer.json` directly. The <RcEnva /> library includes a converter (`envspec.NewFromDevcontainer` in [`enva/pkg/envspec`](../../../../../../enva/pkg/envspec/devcontainer.go)), though neither `rcctl` nor `rc-kube` invokes it yet. Use the mapping table in step 2, which matches the converter's exact rules.
 
 ## Prerequisites {#prerequisites}
 
@@ -24,34 +12,34 @@ kubectl get storageclass
 kubectl -n <namespace> get secret registry-push -o jsonpath='{.type}'">
 <Prerequisite title="rcctl reaches the namespace" command="rcctl -n <namespace> env list">
 
-`rcctl` is installed and your kubeconfig points at the cluster. See [Command Line Interface](../../cli/README.md#install).
+Ensure <Rcctl /> is installed and your kubeconfig points at the target cluster. See [Command Line Interface](../../cli/README.md#install).
 
 </Prerequisite>
 <Prerequisite title="A StorageClass that can clone volumes" command="kubectl get storageclass">
 
-A <KubernetesCSI>CSI driver</KubernetesCSI> must provision it. Pass it with `--storage-class`, or make it the default. Kind's `standard` class cannot clone. See [StorageClass requirements](../../operate/storage-volumes.md#storageclass-requirements).
+Use a <KubernetesStorageClass /> backed by a <KubernetesCSI>CSI driver</KubernetesCSI> that supports <KubernetesCSIVolumeClone>volume cloning</KubernetesCSIVolumeClone> (pass it via `--storage-class` or set it as default; Kind's `standard` class cannot clone). See [StorageClass requirements](../../operate/storage-volumes.md#storageclass-requirements).
 
 </Prerequisite>
 <Prerequisite title="An OCI registry you can push to">
 
-rc captures the system part into an image there, for example `registry.example.com/envs/<name>`. You need a user name and token with push access.
+Captured system layers are pushed as images (for example `registry.example.com/envs/<name>`), so you need credentials with push access.
 
 </Prerequisite>
 <Prerequisite title="A push Secret for the registry" command="kubectl -n <namespace> get secret registry-push -o jsonpath='{.type}'">
 
-The command prints `kubernetes.io/dockerconfigjson`. Create it as in [System packages and dotfiles](system-packages-and-dotfiles.md).
+Expect `kubernetes.io/dockerconfigjson`. Create it following [System packages and dotfiles](system-packages-and-dotfiles.md).
 
 </Prerequisite>
 <Prerequisite title="Build Pods can reach the package sources">
 
-A build downloads what the <RcEnvSpec /> names, such as conda-forge packages or tool releases, from inside the cluster.
+Each <RcEnvironmentBuild>environment build</RcEnvironmentBuild> downloads declared Features and packages from inside the cluster.
 
 </Prerequisite>
 </Prerequisites>
 
 ## Steps {#steps}
 
-1. Start from the `devcontainer.json`:
+1. Start from the project's `devcontainer.json`:
 
    ```jsonc
    // .devcontainer/devcontainer.json
@@ -80,19 +68,19 @@ A build downloads what the <RcEnvSpec /> names, such as conda-forge packages or 
    }
    ```
 
-2. Map each key to the <RcEnvSpec />:
+2. Translate each supported key into an <RcEnvSpec />:
 
    | `devcontainer.json` | EnvSpec | Notes |
    | --- | --- | --- |
    | `image` | `base.image`, and `--image` of the <RcWorkspaceEnvironment>Environment</RcWorkspaceEnvironment> | Both must name the same image, because the capture adds its layer on top of the image the build <KubernetesPod /> runs. |
    | `features` | `system.layers[].feature` (`ref`, `with`) | One layer per Feature. A string value, such as `"22"`, is short for `{"version": "22"}`. Options are strings, booleans, or integers. |
-   | `remoteEnv` | `runtime.env`, each with `type: literal` | Leave out variables with an empty value. |
-   | `postCreateCommand` | `userSpace.setup` | A string becomes one step. An array becomes one quoted command line. An object becomes one step per key, named after the key. |
-   | `workspaceFolder` | leave it out | It would be `runtime.workdir`, which builds reject with reason `UnsupportedRuntime`. |
-   | `build.dockerfile`, `dockerFile`, `dockerComposeFile` | not supported | An EnvSpec builds on an image. It has no Dockerfile or Compose source. Build the image first and name it in `image`. |
-   | Anything else, such as `forwardPorts`, `customizations`, `mounts`, `runArgs`, `containerEnv`, `remoteUser`, `onCreateCommand`, or `postStartCommand` | leave it out | The converter ignores these keys. An EnvSpec rejects unknown fields, so do not copy them in. |
+   | `remoteEnv` | `runtime.env`, each with `type: literal` | Omit variables with an empty value. |
+   | `postCreateCommand` | `userSpace.setup` | A string becomes one step; an array becomes one quoted command line; an object becomes one named step per key. |
+   | `workspaceFolder` | omit | Maps to `runtime.workdir`, which builds reject with `UnsupportedRuntime`. |
+   | `build.dockerfile`, `dockerFile`, `dockerComposeFile` | not supported | EnvSpec builds on a prebuilt image. Build and push the image first, then reference it in `image`. |
+   | Everything else (`forwardPorts`, `customizations`, `mounts`, `runArgs`, `containerEnv`, `remoteUser`, `onCreateCommand`, `postStartCommand`, etc.) | omit | Ignored by the converter and rejected as unknown fields by EnvSpec validation. |
 
-   The result:
+   The translated spec:
 
    ```yaml
    # webapp.envspec.yaml
@@ -121,9 +109,7 @@ A build downloads what the <RcEnvSpec /> names, such as conda-forge packages or 
          value: vim
    ```
 
-3. Create the <RcHomeEnvironment /> with the same image, and point
-   `spec.distribution.image` at a repository. The push <KubernetesSecret /> is the one from
-   [System packages and dotfiles](system-packages-and-dotfiles.md):
+3. Create the <RcHomeEnvironment /> using the same `--image`, and patch `spec.distribution.image` with the push <KubernetesSecret /> created in [System packages and dotfiles](system-packages-and-dotfiles.md):
 
    ```sh
    rcctl -n development env create webapp \
@@ -138,15 +124,14 @@ A build downloads what the <RcEnvSpec /> names, such as conda-forge packages or 
    }'
    ```
 
-4. Build it. The capture pulls each Feature, runs its `install.sh` as root,
-   and pushes the image. Then the setup steps run in the home:
+4. Build the environment. The capture pulls each Feature, runs its `install.sh` as `root`, pushes the resulting image, and then executes `userSpace.setup` in the home volume:
 
    ```sh
    rcctl -n development env build webapp --file webapp.envspec.yaml --wait
    rcctl -n development env get webapp     # the revision lists its image
    ```
 
-5. Create a <RcWorkspace /> from it and check:
+5. Create a <RcWorkspace /> from `webapp` and verify the installed CLI, Git config, and environment variable:
 
    ```sh
    rcctl -n development workspace create web --env webapp
@@ -155,37 +140,21 @@ A build downloads what the <RcEnvSpec /> names, such as conda-forge packages or 
    rcctl -n development exec web -- sh -c 'echo "$EDITOR"'                    # vim
    ```
 
-How rc runs Features:
+How `rc` executes Features:
 
-- **Order.** rc installs Features after `system.packages`. Features are sorted
-  by their `installsAfter` and `dependsOn` metadata, and otherwise keep the
-  order of `system.layers`. A Feature that `dependsOn` lists is not fetched
-  for you. List it in the EnvSpec too.
-- **Users.** The install script runs with `agent` (home `/home/agent`) as both
-  the remote user and the container user. The rc <RcRunnerImage>runner image</RcRunnerImage> has this user.
-- **Variables.** A Feature's `containerEnv` applies to the later steps and to
-  the captured image.
-- **Rejected Features.** A Feature whose metadata asks for `privileged`,
-  `capAdd`, `securityOpt`, `mounts`, or an `entrypoint` fails the build with
-  `dev container feature "ID" is disallowed: forbidden fields [...]`. Read
-  the message with `rcctl env build --wait` or `rcctl env logs`. For <TechDocker /> in
-  a Workspace, use rc's [Docker feature](../../deploy/features/docker.md) instead of
-  a Docker-in-Docker Feature.
+- **Order:** Features install after `system.packages`, sorted by `installsAfter` and `dependsOn` metadata (and otherwise in `system.layers` order). Dependencies listed in `dependsOn` are not fetched automatically—declare them explicitly in `system.layers`.
+- **Users:** Install scripts run with `agent` (home `/home/agent`) as both remote user and container user, matching the `rc` <RcRunnerImage>runner image</RcRunnerImage>.
+- **Variables:** A Feature's `containerEnv` propagates to subsequent steps and into the captured image.
+- **Disallowed options:** Features requesting `privileged`, `capAdd`, `securityOpt`, `mounts`, or `entrypoint` fail the build with `dev container feature "ID" is disallowed: forbidden fields [...]` (inspect via `rcctl env build --wait` or `rcctl env logs`). For <TechDocker /> inside a Workspace, enable rc's [Docker feature](../../deploy/features/docker.md) instead of a Docker-in-Docker Feature.
 
-What differs from a <TechDevContainer />:
+Key differences from a standard <TechDevContainer />:
 
-- Setup steps run once, at build time, in the home. They do not see your
-  repository. Commands that need the checkout, such as `npm install`, belong
-  in the Workspace, not in the EnvSpec.
-- Another image in `image`, such as a Dev Container base image, works only if
-  it meets the
-  [requirements of a custom Linux image](../../operate/README.md#build-a-custom-linux-image),
-  and Features that use the remote user expect an `agent` user in it.
-- Features need a <TechLinux /> Home environment with `spec.distribution.image`.
-  A <RcPrefixEnvironment /> never applies the `system` part.
+- `userSpace.setup` runs once at build time against the home volume, without a repository checkout. Repo-dependent steps (such as `npm install`) belong inside the Workspace, not the EnvSpec.
+- Custom base images in `image` must satisfy the [requirements of a custom Linux image](../../operate/README.md#build-a-custom-linux-image) and include an `agent` user for Features that expect a remote user.
+- Features require a <TechLinux /> Home environment with `spec.distribution.image`; a <RcPrefixEnvironment /> never applies the `system` section.
 
 ## Next steps {#next-steps}
 
-- [Examples](README.md): the other examples.
-- [Attach environments to a Workspace](../use.md#attach-environments-to-a-workspace): how Workspaces use Environments.
-- [EnvSpec reference](../../../reference/envspec.md): every field of the file.
+- [Examples](README.md): the other environment recipes.
+- [Attach environments to a Workspace](../use.md#attach-environments-to-a-workspace): how Workspaces mount and activate Environments.
+- [EnvSpec reference](../../../reference/envspec.md): full schema for every field.

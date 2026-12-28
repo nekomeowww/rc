@@ -5,42 +5,35 @@ import Steps from '../../../../.vitepress/components/steps/Steps.vue'
 
 # alint
 
-alint is an AI-assisted linter. Each rule is a short instruction that a model
-applies to one file at a time. rc uses it for structural judgments that a
-normal linter cannot express, such as "this map is only used as a set" or
-"this timed requeue has no reason".
+Model-driven linter applying short per-file instructions for structural judgments that AST linters cannot express—such as a map used strictly as a set, or a timed requeue missing a rationale.
 
-The split between tools is written at the top of
-[`alint.config.toml`](../../../../../alint.config.toml):
+Tool ownership is documented at the top of [`alint.config.toml`](../../../../../alint.config.toml):
 
 | Concern | Tool |
 | --- | --- |
-| Mechanical style | golangci-lint, configured in `.golangci.yml` (`make lint`) |
+| Mechanical style | `golangci-lint` via `.golangci.yml` (`make lint`) |
 | Import boundaries | `test/arch/boundaries_test.go` (`make lint-arch`) |
-| Structural judgments | alint rules in `.alint/` |
+| Structural judgments | `alint` rules under `.alint/` |
 | Writing conventions | `AGENTS.md` and `CONTRIBUTING.md` |
 
 > [!NOTE]
-> alint is a separate CLI. The Makefile does not install it, and neither
-> `make lint` nor CI runs it. Run it yourself on the files you change.
+> `alint` is a standalone CLI—neither the Makefile nor CI installs or runs it. Run it locally against the files you touch.
 
-## Where the rules live
+## Where the rules live {#where-the-rules-live}
 
-Rules are local plugin directories under `.alint/`, one directory per rule.
-`alint.config.toml` maps groups of files to plugins and sets each rule to
-`warn` or `error`. `.alint/plugins/lock.json` records the installed plugins.
+Rules live as local plugin directories under `.alint/` (one directory per rule). `alint.config.toml` binds file groups to plugins and sets each rule to `warn` or `error`, while `.alint/plugins/lock.json` pins installed plugins:
 
 | Plugin | Applies to | Rules |
 | --- | --- | --- |
-| `design` | Go source, without tests, `zz_generated.*.go`, and `apis/sdk/` | `responsibility-boundaries`, `reuse-existing-implementations`, `interchangeable-providers`, `typed-enums`, `api-shape`, `idiomatic-go-taste`, `go-sets`, `go-lo-collections`, `go-strconv-over-fmt`, `go-no-constructor-nil-checks`, `external-knowledge-provenance` |
+| `design` | <TechGo /> source excluding tests, `zz_generated.*.go`, and `apis/sdk/` | `responsibility-boundaries`, `reuse-existing-implementations`, `interchangeable-providers`, `typed-enums`, `api-shape`, `idiomatic-go-taste`, `go-sets`, `go-lo-collections`, `go-strconv-over-fmt`, `go-no-constructor-nil-checks`, `external-knowledge-provenance` |
 | `k8s` | `internal/controllers`, `internal/objects`, `internal/models`, and `pkg/k8s/reconcilex` (`convergent-reconcile` only) | `convergent-reconcile`, `watch-cache-exceptions` |
 | `testing` | `*_test.go` | `tests-can-fail` |
-| `safety` | Go source, tests, Markdown, `config/**/*.yaml`, `testdata/` | `no-private-data` (error), `secret-handling` (error, Go source) |
-| `docs` | `README.md` files and `docs/**/*.md`, without ADRs, design notes, and `docs/ai/` | `docs-site-structure`, `attention-management`, `scannable-matrices`, `rigorous-benchmarks`, `composable-navigation` |
+| `safety` | <TechGo /> source, tests, Markdown, `config/**/*.yaml`, `testdata/` | `no-private-data` (error), `secret-handling` (error, Go source) |
+| `docs` | `README.md` files and `docs/**/*.md`, excluding ADRs, design notes, and `docs/ai/` | `docs-site-structure`, `attention-management`, `scannable-matrices`, `rigorous-benchmarks`, `composable-navigation` |
 
-Every rule starts at `warn`. Only the two `safety` rules are `error`.
+New rules default to `warn`; only the two `safety` rules run at `error`.
 
-## Run it
+## Run it {#run-it}
 
 ::: code-group
 
@@ -67,14 +60,12 @@ alint output inspect alint-output.json
 
 :::
 
-`alint config inspect <file>` shows which groups and rules apply to a file.
-`alint setup` configures the model provider. The cache file `.alintcache` is
-in `.gitignore`.
+- **Inspect rule matching:** `alint config inspect <file>` shows which groups and rules apply to a given path.
+- **Provider & cache:** Configure model providers with `alint setup`; `.alintcache` is listed in `.gitignore`.
 
-## Anatomy of a rule
+## Anatomy of a rule {#anatomy-of-a-rule}
 
-A rule is a `rule.alint.toml` file and, for most Go rules, a `fixtures/`
-directory next to it:
+Each rule consists of a `rule.alint.toml` file and, for most <TechGo /> rules, an adjacent `fixtures/` directory:
 
 ```text
 .alint/design/go-sets/
@@ -84,7 +75,7 @@ directory next to it:
     └── good-data-maps.go
 ```
 
-The TOML file has a name, the agent that runs it, and the instruction:
+The TOML file declares a name, execution agent, and instruction:
 
 ```toml
 name = "go-sets"
@@ -103,38 +94,36 @@ Do not report:
 """
 ```
 
-`builtInAgent` is `basic-structured` for rules that judge what the file shows,
-or `basic-coding-agent` for rules that may need to look around the
-repository, such as `responsibility-boundaries` or `convergent-reconcile`.
-The instruction always has the same three parts:
+Agent selection and instruction sections:
+
+- **`builtInAgent`:** Use `basic-structured` for single-file checks, or `basic-coding-agent` when the rule must inspect neighboring repository files (such as `responsibility-boundaries` or `convergent-reconcile`).
+- **Three-part instruction:** Every rule separates its principle, detection signals, and explicit exclusions:
 
 <Cards min="14rem">
 
 <Card icon="i-lucide-lightbulb" title="Principle">
 
-The pattern in two or three sentences, without naming rc packages.
+The pattern in two or three sentences, without naming rc-specific packages.
 
 </Card>
 
 <Card icon="i-lucide-crosshair" title="Report">
 
-Concrete signals visible in one file, where to anchor the finding, and what to suggest.
+Concrete single-file signals, where to anchor the finding, and the suggested fix.
 
 </Card>
 
 <Card icon="i-lucide-shield-off" title="Do not report">
 
-Explicit exclusions, so the model stays quiet on code that is fine.
+Explicit exclusions that keep the model quiet on acceptable code.
 
 </Card>
 
 </Cards>
 
-## Fixtures
+## Fixtures {#fixtures}
 
-Fixtures are the ground truth of a rule. A `bad-*` file marks each expected
-finding with an `// alint-expect:` comment. A `good-*` file must produce no
-finding.
+Fixtures are the calibration ground truth for a rule: `bad-*` files annotate every expected finding with `// alint-expect:`, while `good-*` files must produce zero findings.
 
 ::: code-group
 
@@ -180,59 +169,45 @@ func featureEnabled(overrides map[string]bool, name string, def bool) bool {
 
 :::
 
-`alint.config.toml` ignores `.alint/**/fixtures/**`, so fixtures never show up
-in a normal run, and `hack/check-test-layout.sh` skips `.alint/`.
+`alint.config.toml` ignores `.alint/**/fixtures/**` during normal runs, and `hack/check-test-layout.sh` skips `.alint/`.
 
-## Add or calibrate a rule
+## Add or calibrate a rule {#add-or-calibrate-a-rule}
 
-The `alint-style-miner` skill in `.agents/skills/` describes the full process
-for turning review feedback or refactoring commits into rules.
+The `alint-style-miner` skill in `.agents/skills/` documents the full workflow for turning code-review feedback or refactors into calibrated rules:
 
 <Steps>
 
 <Step title="Write one atomic rule" icon="i-lucide-file-plus-2">
 
-One rule judges one smell that is visible in a single file. Describe the
-pattern, not one commit's fix, and list the exclusions: tests, the helper
-package itself, callbacks with fixed signatures.
+Scope each rule to one smell visible in a single file. Describe the general pattern rather than one commit's fix, and list exclusions up front (tests, the helper package itself, fixed-signature callbacks).
 
 </Step>
 
 <Step title="Add bad and good fixtures" icon="i-lucide-files">
 
-Add a `bad-*` file for each finding shape, with `// alint-expect:` on each
-line that must be reported, and a `good-*` file for each exclusion.
+Add a `bad-*` fixture per finding shape with `// alint-expect:` on every required line, plus a `good-*` fixture covering each exclusion.
 
 </Step>
 
-<Step title="Run it against the fixtures" icon="i-lucide-play">
+<Step title="Run against the fixtures" icon="i-lucide-play">
 
-Because the config ignores fixtures and each group matches certain paths,
-copy the fixture files into a temporary directory that the rule's group
-matches (for a `k8s` rule, under `internal/controllers/`). Run
-`alint --no-cache --format json <files>` at least twice, then delete the
-directory.
+Because normal config ignores `fixtures/` and groups match specific paths, copy the fixtures into a temporary directory matched by the target group (e.g., under `internal/controllers/` for a `k8s` rule), run `alint --no-cache --format json <files>` at least twice, then delete the temporary directory.
 
 </Step>
 
 <Step title="Tighten until it converges" icon="i-lucide-target">
 
-A missed `alint-expect` line means the signal is too vague; sharpen it. A
-finding in a `good-*` file means an exclusion is missing; add it. Repeat until
-every expected line is reported and the good files are quiet.
+Missed `alint-expect` lines indicate vague signals—sharpen them. Findings in `good-*` files indicate missing exclusions—add them. Iterate until recall and precision converge across runs.
 
 </Step>
 
 <Step title="Wire it in at warn" icon="i-lucide-toggle-left">
 
-Add the rule to its group in `alint.config.toml` at `"warn"`. Use group
-`files` and `ignores`, not per-rule includes. Promote it to `"error"` only
-after it stays quiet on real pull requests.
+Register the rule under its group in `alint.config.toml` at `"warn"`. Scope files via group-level `files` and `ignores` rather than per-rule includes, and promote to `"error"` only after it stays clean on real pull requests.
 
 </Step>
 
 </Steps>
 
 > [!TIP]
-> Run the new rule on a sample of untouched files too. Every finding should be
-> a real improvement, not noise.
+> Validate new rules against a sample of untouched repository files too—every finding should surface a real improvement, not noise.

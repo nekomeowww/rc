@@ -1,8 +1,6 @@
 <script setup>
 import Feature from '../../../../.vitepress/components/features/Feature.vue'
 import FeatureGrid from '../../../../.vitepress/components/features/FeatureGrid.vue'
-import Step from '../../../../.vitepress/components/steps/Step.vue'
-import Steps from '../../../../.vitepress/components/steps/Steps.vue'
 
 // Marks on the platform and runtime cards. The runtime lines match the matrix on
 // "Choose a Runtime" (`.vitepress/components/runtimes/capabilities.ts`).
@@ -54,46 +52,37 @@ const markLabels = { yes: '支持：', no: '不支持：', partial: '有条件�
 
 # 概览
 
-本页介绍 rc 是什么、适合谁使用，以及它的各个部分如何协同工作。
-
-rc 在 <Kubernetes /> 上运行持久化的开发 <RcWorkspace /> 和 Agent 沙箱。Workspace 是一台长期存在的开发机：<KubernetesPod /> 停止后，它的 home 目录、凭据和 Git 检出都会保留；终端断开后，它的进程仍会继续运行。开发者在终端中通过 <Rcctl /> 使用 Workspace。Agent 平台则通过 <TechE2B /> 或 <TechOpenSandbox /> SDK 把它当作沙箱使用。
+`rc` 是一套运行在 <Kubernetes /> 上的云端开发环境。你可以在集群里为每个项目或任务拉起一台独立的 <RcWorkspace />——日常写代码时，它用起来就像一台随时待命的远程开发机；需要跑自动化任务时，也可以直接交给编码 Agent 当作隔离沙箱。
 
 > [!NOTE]
-> rc 仍在积极开发中。它的 CRD 版本是 `v1alpha1`，在不同版本之间可能发生变化。
+> `rc` 仍在积极开发中，<KubernetesCRD>CRD</KubernetesCRD> 处于 `v1alpha1` 阶段，字段可能随版本调整。
 
-## rc 适合谁 {#who-rc-is-for}
+## 怎么用它开发 {#working-in-a-workspace}
 
-<Cards min="19rem">
+使用 `rc` 不必改变平时的开发习惯，它支持多种常见的接入方式：
 
-<Card icon="i-lucide-square-terminal" title="开发者" link="quick-start.md">
+- **编辑器与终端**：支持标准 <TechSSH />，可以直接用 <TechVSCode>VS Code</TechVSCode>、JetBrains 等编辑器的远程开发功能连上去写代码，也可以在终端里操作。
+- **命令行工具**：配合 `rc` 自带的 CLI（<Rcctl />），在本地就能拉起开发机、查看日志或同时管理多台环境。
+- **Agent 与自动化平台**：兼容 <TechE2B /> 和 <TechOpenSandbox /> 协议，方便把同一套开发机直接作为 Agent 沙箱调用。
 
-在终端里，于持久化 Workspace 中处理一个仓库。从**快速开始**入手。
+工作间隙合上电脑，或者把开发机暂时休眠以节省集群算力，再次回来时依然可以无缝回到离开前的环境与工作区状态——不用重新配工具链，跑在后台的编译和服务也不会因为网络波动而中断。
 
-</Card>
+## 为什么会这样设计 {#how-the-pieces-fit}
 
-<Card icon="i-lucide-bot" title="编码 Agent 与 Agent 平台" link="../connect/README.md">
+在集群里借算力做日常开发，如果直接用普通容器或临时云主机，通常很快会碰到几个老问题：每次开新分支都要重新拉一遍大仓库、重装依赖；容器一重建或网络一闪断，手头的进度和配置就没了；同时开几个任务或让多个 Agent 并行干活时，彼此还容易把同一份代码改乱。
 
-通过 `rcctl` 或 E2B、OpenSandbox SDK，为每次 Agent 运行提供独立的沙箱。从**协议与 SDK**入手。
+`rc` 把代码仓库、工作分支、工具链和计算资源拆开管理，日常用起来大概是这样一条自然的流程：
 
-</Card>
+1. **先把仓库同步到集群里**：通过 <RcRepository /> 在集群内保留一份 <TechGit /> 镜像，之后不必反复从远端拉取。
+2. **需要新分支时秒级复制一份**：从镜像分出独立的 <RcWorktree />，几秒内就能拿到一份互不干扰的完整仓库，多分支或多 Agent 并行工作也不会互相影响。
+3. **挂进开发机直接开工**：把代码挂到 Workspace 即可开始开发，在 <TechLinux /> 上甚至不用重启就能随时挂载新分支；因为存储和算力相互独立，即使开发机休眠或底层 <KubernetesPod /> 重建，也能回到之前的工作区状态。
+4. **把常用工具链沉淀下来**（可选）：团队或个人常用的依赖与配置可以保存为 <RcWorkspaceEnvironment />（通过 <RcEnvSpec /> 声明或从交互会话中捕获），新开开发机直接复用，并支持用 <RcEnva /> 按 shell 切换。
 
-<Card icon="i-lucide-layers" title="平台团队" link="../environments/README.md">
-
-在多个 Workspace 之间共享可复现的工具链。从 **Workspace 环境**入手。
-
-</Card>
-
-<Card icon="i-lucide-server-cog" title="集群运维人员" link="../deploy/installation.md">
-
-安装、扩展 rc 并保障其安全。从**安装**入手。
-
-</Card>
-
-</Cards>
+由于这些对象都直接建立在 Kubernetes 之上，除日常命令外，也可以自然融入现有的 <KubernetesKubectl /> 和 GitOps 工作流。想进一步了解底层组件如何协作，可以查看[组件](components/README.md)。
 
 ## 平台与运行时 {#platforms-and-runtimes}
 
-`rc` 管理器始终运行在 <TechLinux /> 上。<RcWorkspace /> 可以运行在下列平台上，每一项都链接到对应的配置页面。
+`rc` 控制面始终运行在 <TechLinux /> 上。Workspace 可以运行在下列四个平台上，点击卡片可查看对应的配置页面。
 
 <FeatureGrid min="19rem">
 
@@ -123,7 +112,7 @@ rc 在 <Kubernetes /> 上运行持久化的开发 <RcWorkspace /> 和 Agent 沙�
 
 </FeatureGrid>
 
-在 Linux 上，<RcWorkspacePod /> 的 <Kubernetes /> <KubernetesRuntimeClass /> 决定使用哪种隔离运行时。一个集群可以只用一种运行时，也可以混用多种。
+在 Linux 上，Workspace Pod 的 <KubernetesRuntimeClass /> 决定使用哪种隔离运行时。同一集群可以只用一种运行时，也可以按节点池混用多种。
 
 <FeatureGrid min="19rem">
 
@@ -153,81 +142,36 @@ rc 在 <Kubernetes /> 上运行持久化的开发 <RcWorkspace /> 和 Agent 沙�
 
 </FeatureGrid>
 
-runc、<TechGvisor /> 和 <TechKata>Kata</TechKata> 的标签是[支持矩阵](../deploy/support-matrix.md)中的成熟度，支持矩阵还列出了每种组合下可用的功能。<TechSysbox /> 不在支持矩阵中：rc 为 `sysbox*` RuntimeClass 内置了一个 <RcRuntimeDefinition /> 预设，端到端测试只在模拟（kwok）<KubernetesNode>节点</KubernetesNode>上检查 rc 生成的 <KubernetesPod /> spec。
+各平台与运行时的详细功能覆盖和成熟度级别见[支持矩阵](../deploy/support-matrix.md)（<TechSysbox /> 通过内置 <RcRuntimeDefinition /> 预设支持，未列入支持矩阵）。
 
-## rc 能做什么 {#what-rc-does}
+## 从哪里开始 {#where-to-go-next}
 
-- **Git 原生存储。** <RcRepository /> 把一个 <TechGit /> 远端镜像到 <KubernetesPVC>PersistentVolumeClaim</KubernetesPVC>（PVC）上。<RcWorktree /> 是这个 PVC 的独立副本，通过 <KubernetesCSIVolumeClone>CSI 卷克隆</KubernetesCSIVolumeClone>生成，拥有自己的分支。创建 Worktree 时不需要再次克隆远端。
-- **持久化 Workspace。** <RcWorkspace /> 会保留它的 home 目录、凭据和已挂载的 Worktree。在 <TechLinux /> 上，你可以把 Worktree 挂载到正在运行的 Workspace 中，无需重启。
-- **受托管的进程。** 每条命令都在 `rc-kube` 下运行。`rc-kube` 是 <RcWorkspacePod /> 内的进程托管程序。终端断开后命令依然存活，输出也会被保留，所以你之后可以重新连接，或者读取日志。
-- **可复用的环境。** <RcWorkspaceEnvironment /> 描述 Workspace 启动时带有的工具、dotfiles 和语言运行时。你可以在 <RcEnvSpec /> 文件中定义它，也可以手动配置后提交你所做的修改。一个 Workspace 可以挂载多个环境，并用 `enva` 在每个 shell 中切换。
-- **兼容沙箱 SDK。** Workspace 可以通过 <RcSandboxGateway /> 提供 <TechE2B /> `envd` 和 <TechOpenSandbox /> `execd` 线协议，因此 Agent SDK 无需 <Kubernetes /> 访问权限即可使用它。
+<Cards min="19rem">
 
-全部功能及其说明页面见[功能特性](features.md)。
+<Card icon="i-lucide-square-terminal" title="开发者" link="quick-start.md">
 
-## 各部分如何协同 {#how-the-pieces-fit}
+动手拉起第一台开发机并连上去试试。从**快速开始**入手。
 
-rc 由四个部分组成：`rc-controller`（`rc-system` 中的 `rc-controller-manager` <KubernetesDeployment />）、每个 <RcWorkspacePod /> 内的 `rc-kube` 和 `enva`、你机器上的 `rcctl`，以及可选的 `rc-data-plane-gateway`。每个部分运行在哪里、与谁通信，见[组件](components/README.md)。
+</Card>
 
-典型流程如下：
+<Card icon="i-lucide-bot" title="编码 Agent 与平台" link="../connect/README.md">
 
-1. `rcctl` 通过 <Kubernetes /> API 创建资源。
-2. `rc-controller` 发现这些资源，并创建存储和 <KubernetesPod />。
-3. 在 Workspace Pod 中，`rc-kube` 启动并托管你的命令。
-4. `rcctl` 通过 Kubernetes Pod exec 连接 `rc-kube`，用于终端、日志和文件复制。SDK 客户端则通过 `rc-data-plane-gateway` 连接。
+通过 SSH 或 E2B、OpenSandbox SDK 接入隔离沙箱。从**协议与 SDK**入手。
 
-Workspace 是普通的 Kubernetes 资源，所以你也可以用 `kubectl`、GitOps 工具或自己的控制器管理它们。各资源的说明见[概念](concepts.md)。
+</Card>
 
-## 指南导览 {#map-of-the-guide}
+<Card icon="i-lucide-layers" title="平台团队" link="../environments/README.md">
 
-可以按顺序阅读指南，也可以直接跳到你需要的步骤。
+定义并在多个 Workspace 间复用统一工具链。从 **Workspace 环境**入手。
 
-<Steps>
+</Card>
 
-<Step title="开始使用" icon="i-lucide-rocket">
+<Card icon="i-lucide-server-cog" title="集群运维人员" link="../deploy/installation.md">
 
-刚接触 rc？先了解它能做什么，再创建你的第一个 <RcWorkspace />。
+在 Kubernetes 上安装、扩展并加固 `rc`。从**安装**入手。
 
-[概览](README.md) · [功能特性](features.md) · [快速开始](quick-start.md) · [概念](concepts.md) · [组件](components/README.md)
+</Card>
 
-</Step>
+</Cards>
 
-<Step title="使用 rc" icon="i-lucide-square-terminal">
-
-每天在终端里使用 Workspace 工作。
-
-[命令行界面](../cli/README.md) · [Workspace 环境](../environments/README.md)
-
-</Step>
-
-<Step title="部署" icon="i-lucide-server">
-
-在集群上安装 rc，再按需添加功能和平台。
-
-[安装](../deploy/installation.md) · [部署指南](../deploy/README.md) · [支持矩阵](../deploy/support-matrix.md)
-
-功能特性：[GPU](../deploy/features/gpu.md) · [Docker（DinD）](../deploy/features/docker.md) · [LXCFS](../deploy/features/lxcfs.md) · [KVM](../deploy/features/kvm.md)
-
-平台：[设备与运行时](../deploy/targets/devices.md) · [macOS](../deploy/targets/for-macos-cluster.md) · [Windows（Hyper-V）](../deploy/targets/for-windows-hyperv-cluster.md) · [Windows 11](../deploy/targets/for-windows-11-cluster.md) · [Windows 11 工作节点](../deploy/targets/for-windows-11-worker.md)
-
-</Step>
-
-<Step title="连接" icon="i-lucide-plug">
-
-无需 kubeconfig，从 <TechSSH /> 客户端和沙箱 SDK 访问 Workspace。
-
-[协议与 SDK](../connect/README.md) · [前提条件](../connect/data-plane.md) · [SSH](../connect/ssh.md) · [E2B](../connect/e2b.md) · [OpenSandbox](../connect/opensandbox.md)
-
-</Step>
-
-<Step title="运维" icon="i-lucide-activity">
-
-在生产环境中日常运行 rc。
-
-[运维概览](../operate/README.md) · [文件系统卷与块设备卷](../operate/storage-volumes.md) · [归档与快照](../operate/storage-archive.md) · [运行时](../deploy/runtimes/README.md) · [预热池](../operate/warm-pools.md) · [镜像仓库与升级](../operate/registries-and-upgrades.md) · [可观测性](../operate/observability.md) · [性能](../operate/performance.md) · [Doctor](../operate/doctor.md) · [安全](../operate/security/README.md)
-
-</Step>
-
-</Steps>
-
-[使用场景](../../use-cases/README.md)有独立的标签页，其中包含[运行 GUI 应用](../../use-cases/run-gui-apps.md)等实践指南。其他标签页包含[配置](../../configuration/README.md)、[参考](../../reference/README.md)和[开发者](../../developer/README.md)资料。
+想先了解资源模型可以看[概念](concepts.md)，查看完整能力清单见[功能特性](features.md)，准备从零搭建集群直接看[安装](../deploy/installation.md)。

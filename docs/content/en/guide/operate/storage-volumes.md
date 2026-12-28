@@ -1,96 +1,60 @@
 # Storage Volumes: Filesystem and Block
 
-This page explains which volumes rc creates, how it chooses between the
-`Filesystem` and `Block` volume modes, and what your <KubernetesStorageClass>StorageClasses</KubernetesStorageClass> must
-support.
+rc provisions every persistent volume as a <Kubernetes /> <KubernetesPVC>PersistentVolumeClaim</KubernetesPVC> (PVC) in either `Filesystem` or `Block` volume mode:
 
-A <Kubernetes /> <KubernetesPVC>PersistentVolumeClaim</KubernetesPVC> (PVC) has a volume mode:
+- **`Filesystem`** (<Kubernetes /> default): kubelet mounts a formatted filesystem into the container. Under VM runtimes such as <TechKata>Kata</TechKata>, files cross `virtio-fs`.
+- **`Block`**: the container receives a raw block device, which rc formats as ext4 and mounts inside the <KubernetesPod />. Under Kata, the device attaches as a `virtio-blk` disk running native guest ext4.
 
-- **`Filesystem`** (the Kubernetes default): the kubelet mounts a ready
-  filesystem into the container. Under a VM runtime such as <TechKata>Kata</TechKata>, the
-  filesystem reaches the guest through `virtio-fs`.
-- **`Block`**: the container gets a raw block device and must put a
-  filesystem on it itself. rc formats it as ext4 and mounts it inside the <KubernetesPod />.
-  Under Kata, the device reaches the guest as a `virtio-blk` disk, and the
-  guest kernel runs ext4 natively.
+## Which volumes rc creates {#which-volumes-rc-creates}
 
-## Which volumes rc creates
-
-| Volume | Owner | Mode | How the mode is chosen |
+| Volume | Owner | Mode | Mode resolution |
 | --- | --- | --- | --- |
 | <RcWorkspace /> home (`/home/agent`) | Workspace | `Filesystem` or `Block` | See [How rc picks the home volume mode](#how-rc-picks-the-home-volume-mode). |
-| <TechDocker /> data, ephemeral (`/var/lib/docker`) | Workspace | `Filesystem` or `Block` | `docker.storageVolumeMode` (`filesystem` or `block`), per runtime with `rollouts.dockerStorageVolumeMode`. Used only when `docker.storageClass` is set. |
-| Docker data, persistent (`spec.docker.volume`) | Workspace | `Filesystem` | Always `Filesystem` today. See the note below. |
-| Docker data, no <KubernetesStorageClass /> | Workspace | none | A memory-backed `emptyDir` of `docker.defaultStorage`. It counts against the <KubernetesPod>Pod's</KubernetesPod> memory. |
+| <TechDocker /> data, ephemeral (`/var/lib/docker`) | Workspace | `Filesystem` or `Block` | `docker.storageVolumeMode` (`filesystem` or `block`), or per-runtime via `rollouts.dockerStorageVolumeMode`. Active only when `docker.storageClass` is set. |
+| Docker data, persistent (`spec.docker.volume`) | Workspace | `Filesystem` | Always `Filesystem` (see warning below). |
+| Docker data, no <KubernetesStorageClass /> | Workspace | none | Memory-backed `emptyDir` sized by `docker.defaultStorage`; counts against <KubernetesPod /> memory. |
 | <RcWorkspaceEnvironment /> <RcEnvironmentRevision>revision</RcEnvironmentRevision> volumes | WorkspaceEnvironment | `Filesystem` or `Block` | `rcctl env create --volume-mode`, `spec.storage.volumeMode`, or `defaults.env.storage.volumeMode`. |
-| Workspace copy of a <RcPrefixEnvironment /> | Workspace | Same as the source revision | A <KubernetesCSIVolumeClone>CSI clone</KubernetesCSIVolumeClone> keeps the source mode. |
+| Workspace copy of a <RcPrefixEnvironment /> | Workspace | Matches source revision | <KubernetesCSIVolumeClone>CSI clone</KubernetesCSIVolumeClone> preserves the source mode. |
 | <RcRepository /> mirror | Repository | `Filesystem` | Always `Filesystem`. |
 | <RcWorktree /> checkout | Worktree | `Filesystem` | Always `Filesystem`, cloned from the Repository <KubernetesPVC />. |
 
 ::: warning Persistent Docker volumes ignore `volumeMode`
-`spec.docker.volume` has the type `PersistentStorageSpec`, which has a
-`volumeMode` field, but the controller creates the persistent Docker PVC
-without it
-([`dockerpvcs.NewPersistent`](../../../../../internal/models/dockerpvcs/dockerpvcs.go)),
-so it is always `Filesystem`. Use the ephemeral Docker volume
-(`docker.storageClass` with `docker.storageVolumeMode: block`) when you need a
-`Block` Docker disk.
+Although `spec.docker.volume` uses `PersistentStorageSpec` (which includes `volumeMode`), the controller creates the persistent Docker PVC without setting `volumeMode` ([`dockerpvcs.NewPersistent`](../../../../../internal/models/dockerpvcs/dockerpvcs.go)), so it is always `Filesystem`. Use an ephemeral Docker volume (`docker.storageClass` with `docker.storageVolumeMode: block`) when you need a `Block` Docker disk.
 :::
 
 Docker volume lifetimes:
 
-- The ephemeral Docker PVC (`<workspace>-docker-ephemeral`) is deleted when
-  the Workspace suspends. When the Workspace has storage archiving on, it is
-  kept while the Workspace is warm-suspended and deleted once the archive
-  finishes. See [Storage archives](storage-archive.md).
-- The persistent Docker PVC (`<workspace>-docker`) stays across suspension and
-  restarts, and is deleted with the Workspace.
+- **Ephemeral (`<workspace>-docker-ephemeral`):** Deleted when the Workspace suspends. With storage archiving enabled, it stays bound during warm suspension and is deleted once archival completes ([Storage archives](storage-archive.md)).
+- **Persistent (`<workspace>-docker`):** Retained across suspends and restarts; deleted only with the Workspace.
 
-## How rc picks the home volume mode
+## How rc picks the home volume mode {#how-rc-picks-the-home-volume-mode}
 
-The controller resolves the mode of a new home <KubernetesPVC /> in this order. The first
-one that is set wins:
+For a new home <KubernetesPVC />, the controller evaluates sources in order (first set wins):
 
-1. `spec.storage.volumeMode` on the <RcWorkspace /> (`rcctl workspace create
-   --volume-mode`).
-2. A matching rule of `rollouts.homeVolumeMode`, then its `default`.
+1. `spec.storage.volumeMode` on the <RcWorkspace /> (`rcctl workspace create --volume-mode`).
+2. First matching rule in `rollouts.homeVolumeMode`, then its `default`.
 3. `defaults.workspace.storage.volumeMode` in `rc-manager-config`.
 4. `Filesystem`.
 
-Then two checks apply:
+Two constraints apply after selection:
 
-- **An existing source wins.** When the home already exists, or is restored
-  from an archive, or is cloned from a <RcHomeEnvironment />, it keeps that
-  source's mode. An explicit `spec.storage.volumeMode` that disagrees blocks
-  the Workspace with reason `IncompatibleRuntimeCapabilities`.
-- **The runtime must support the mode.** Each <KubernetesRuntimeClass /> has a list of
-  supported modes (its <RcRuntimeDefinition />). When the mode came from a default
-  and the runtime does not support it, rc falls back to a supported mode.
-  When you asked for it explicitly, the Workspace is blocked with reason
-  `IncompatibleRuntimeCapabilities`.
+- **Existing sources are immutable:** An existing home PVC, restored archive, or cloned <RcHomeEnvironment /> keeps its original mode. A conflicting explicit `spec.storage.volumeMode` blocks the Workspace with `IncompatibleRuntimeCapabilities`.
+- **Runtime capability check:** Each <KubernetesRuntimeClass /> exposes supported modes via its <RcRuntimeDefinition />. Default-derived unsupported modes fall back to a supported mode; explicit requests fail with `IncompatibleRuntimeCapabilities`.
 
-Built-in volume support per runtime, from
-[`pkg/k8s/runtimedef/defaults.go`](../../../../../pkg/k8s/runtimedef/defaults.go):
+Built-in presets ([`pkg/k8s/runtimedef/defaults.go`](../../../../../pkg/k8s/runtimedef/defaults.go)):
 
-| RuntimeClass name starts with | Supported modes |
+| RuntimeClass prefix | Supported modes |
 | --- | --- |
 | `kata` | `Filesystem`, `Block` |
 | `gvisor` or `runsc` | `Filesystem` |
 | `sysbox` | `Filesystem` |
-| anything else (for example `runc`, or no RuntimeClass) | `Filesystem`, `Block` |
+| any other (for example `runc`, or unset) | `Filesystem`, `Block` |
 
-A [RuntimeDefinition](../../configuration/runtime-definitions.md) can change
-this list for a RuntimeClass (`capabilities.storage.volume.modes`).
+A [RuntimeDefinition](../../configuration/runtime-definitions.md) can override this list via `capabilities.storage.volume.modes`. A PVC's volume mode cannot change after creation, so `homeVolumeMode` rollouts apply only to new homes.
 
-The volume mode of a PVC cannot change after it is created. A rollout of
-`homeVolumeMode` affects only new homes.
+### How a `Block` volume is mounted {#how-a-block-volume-is-mounted}
 
-### How a `Block` volume is mounted
-
-For each `Block` PVC, the <KubernetesPod /> gets a native sidecar container that runs
-`rc-kube mount-block`
-([`container_mount_block.go`](../../../../../internal/k8s/podspec/container_mount_block.go),
-[`pkg/blockdev`](../../../../../pkg/blockdev/)):
+Each `Block` PVC adds a native sidecar running `rc-kube mount-block` ([`container_mount_block.go`](../../../../../internal/k8s/podspec/container_mount_block.go), [`pkg/blockdev`](../../../../../pkg/blockdev/)):
 
 ```mermaid
 sequenceDiagram
@@ -106,76 +70,57 @@ sequenceDiagram
   Note over S,R: The sidecar holds the mount until the Pod stops
 ```
 
-- The sidecar formats a blank device, grows the filesystem when the PVC was
-  expanded, mounts it, and keeps it mounted until the Pod stops.
-- The mount reaches the other containers through a memory-backed `emptyDir`
-  with `Bidirectional` mount propagation. Under <TechKata>Kata</TechKata>, memory-backed volumes
-  live in the guest's tmpfs, where mount propagation works.
-- Docker uses the same pattern with its own sidecar, `mount-docker-data`.
+- **Lifecycle:** The sidecar formats blank devices, resizes ext4 after PVC expansion, mounts the filesystem, and holds the mount until the <KubernetesPod /> stops.
+- **Propagation:** The mount propagates into sibling containers via a memory-backed `emptyDir` with `Bidirectional` mount propagation (in guest tmpfs under <TechKata>Kata</TechKata>).
+- **Docker parity:** `Block` Docker volumes use the same mechanism with a `mount-docker-data` sidecar.
 
 ::: warning The mount sidecar is privileged
-Formatting and mounting a block device needs root and `privileged: true`.
-Under Kata, that privilege stays inside the microVM. Under `runc`, the
-sidecar is a privileged container on the host. Use `Block` with `runc` only
-on trusted clusters. See [Isolation](security/isolation.md#block-volume-sidecar).
+Formatting and mounting a raw block device requires root and `privileged: true`. Under Kata, that privilege stays confined inside the microVM. Under `runc`, the sidecar is a privileged host container—use `Block` with `runc` only on trusted clusters ([Isolation](security/isolation.md#block-volume-sidecar)).
 :::
 
-## StorageClass requirements
+## StorageClass requirements {#storageclass-requirements}
 
 | Requirement | Needed for | Notes |
 | --- | --- | --- |
-| A <KubernetesCSI>CSI driver</KubernetesCSI> | Everything | rc creates every volume as a <KubernetesPVC />. |
-| <KubernetesCSIVolumeClone>CSI volume cloning</KubernetesCSIVolumeClone> (`dataSource` of kind `PersistentVolumeClaim`) | <RcWorktree>Worktrees</RcWorktree>, <RcWorkspaceEnvironment>WorkspaceEnvironments</RcWorkspaceEnvironment>, and <RcPrefixEnvironment>Prefix environment</RcPrefixEnvironment> copies | `rcctl env create` refuses a default <KubernetesStorageClass /> that no CSI driver provisions. |
+| <KubernetesCSI>CSI driver</KubernetesCSI> | All volumes | rc creates every volume as a <KubernetesPVC />. |
+| <KubernetesCSIVolumeClone>CSI volume cloning</KubernetesCSIVolumeClone> (`dataSource` kind `PersistentVolumeClaim`) | <RcWorktree>Worktrees</RcWorktree>, <RcWorkspaceEnvironment>WorkspaceEnvironments</RcWorkspaceEnvironment>, <RcPrefixEnvironment>Prefix environment</RcPrefixEnvironment> copies | `rcctl env create` rejects a default <KubernetesStorageClass /> not backed by a CSI driver. |
 | `volumeMode: Block` support | `Block` homes, Environments, and <TechDocker /> disks | Examples: TopoLVM `topolvm-thin`, OpenEBS LVM, `democratic-csi` iSCSI, Ceph RBD. |
-| `allowVolumeExpansion: true` | Growing a home after creation | A larger `spec.storage.size` expands the PVC online. A size cannot shrink. |
-| A VolumeSnapshotClass | The `volume-snapshot` archive format | See [Storage archives](storage-archive.md). |
+| `allowVolumeExpansion: true` | Online home growth | Increasing `spec.storage.size` expands the PVC online; shrinking is unsupported. |
+| `VolumeSnapshotClass` | `volume-snapshot` archive format | See [Storage archives](storage-archive.md). |
 
-**Binding mode.** Both binding modes work for <RcWorkspace /> homes:
+**Binding modes** for <RcWorkspace /> homes:
 
-- With `volumeBindingMode: Immediate`, the <KubernetesPVC /> binds first and the <KubernetesPod />
-  follows.
-- With `WaitForFirstConsumer`, the home PVC binds when the Workspace Pod is
-  scheduled.
-- With a <KubernetesNode>node</KubernetesNode>-local `WaitForFirstConsumer` class (provisioner `topolvm.io`,
-  `rancher.io/local-path`, `local.csi.openebs.io`, or `openebs.io/local`), a
-  clone must land on the node of its source PVC. rc pins the Workspace Pod to
-  the node of the <RcWorkspaceEnvironment>Environment</RcWorkspaceEnvironment> it clones. Two cloned Environments on different
-  nodes block the Workspace with reason `EnvironmentNodeConflict`.
+- **`Immediate`:** The <KubernetesPVC /> binds before <KubernetesPod /> scheduling.
+- **`WaitForFirstConsumer`:** The home PVC binds when the Workspace Pod schedules.
+- **Node-local `WaitForFirstConsumer`** (`topolvm.io`, `rancher.io/local-path`, `local.csi.openebs.io`, `openebs.io/local`): Clones must schedule onto the source PVC's <KubernetesNode>node</KubernetesNode>. rc pins the Workspace Pod to the cloned <RcWorkspaceEnvironment>Environment's</RcWorkspaceEnvironment> node; cloning two Environments on different nodes blocks the Workspace with `EnvironmentNodeConflict`.
 
-Sources: [`pkg/k8s/volumeclaim/binding.go`](../../../../../pkg/k8s/volumeclaim/binding.go),
-[`storage_home.go`](../../../../../internal/controllers/workspaces/workspace/storage_home.go).
+Sources: [`pkg/k8s/volumeclaim/binding.go`](../../../../../pkg/k8s/volumeclaim/binding.go), [`storage_home.go`](../../../../../internal/controllers/workspaces/workspace/storage_home.go).
 
 ::: tip Kind
-The `standard` (`local-path`) <KubernetesStorageClass /> of Kind cannot clone volumes. For
-local development, `make setup-kind` installs `csi-driver-host-path` and
-creates `csi-hostpath-sc`. See
-[Try locally with Kind](../deploy/installation.md#try-locally-with-kind).
+Kind's default `standard` (`local-path`) <KubernetesStorageClass /> does not support cloning. For local development, `make setup-kind` installs `csi-driver-host-path` and creates `csi-hostpath-sc` ([Try locally with Kind](../deploy/installation.md#try-locally-with-kind)).
 :::
 
-## Choose a mode
+## Choose a mode {#choose-a-mode}
 
 | | `Filesystem` | `Block` |
 | --- | --- | --- |
 | Runtimes | All | <TechKata>Kata</TechKata>, `runc` (built-in presets) |
-| Under Kata | Files cross `virtio-fs`, which is slow for many small files | A `virtio-blk` disk with native ext4, no `virtio-fs` metadata cost |
-| Many small files (`node_modules`, `.git`, Cargo) | Slower under Kata | Fast |
-| Extra <KubernetesPod /> parts | None | A privileged `mount-block` sidecar per volume |
+| Under Kata | Files cross `virtio-fs` (high overhead for small files) | `virtio-blk` disk with native ext4, no `virtio-fs` metadata cost |
+| Small-file workloads (`node_modules`, `.git`, Cargo) | Slower under Kata | Fast |
+| Extra <KubernetesPod /> containers | None | One privileged `mount-block` sidecar per volume |
 | Archive formats | `kopia`, `volume-snapshot` | `ext4-block`, `kopia`, `volume-snapshot` |
-| Archive and restore time grows with | Number of files and bytes (`kopia`) | Allocated blocks (`ext4-block`) |
-| <RcWorkspaceWarmPool>Warm pools</RcWorkspaceWarmPool> | Yes | Yes |
+| Archive/restore scaling | File count and bytes (`kopia`) | Allocated blocks (`ext4-block`) |
+| <RcWorkspaceWarmPool>Warm pools</RcWorkspaceWarmPool> | Supported | Supported |
 
-Pick by runtime:
+Recommended defaults by runtime:
 
-- **<TechGvisor /> or <TechSysbox />:** `Filesystem`. These runtimes do not support `Block`.
-- **<TechKata>Kata</TechKata>:** `Block` for the home and for <TechDocker />. It avoids `virtio-fs` and
-  enables `ext4-block` archives. The `values-baremetal-kata.yaml` preset does
-  this.
-- **`runc`:** `Filesystem`, unless you need `ext4-block` archives and trust
-  the cluster with a privileged sidecar.
+- **<TechGvisor /> / <TechSysbox />:** `Filesystem` (`Block` is unsupported).
+- **<TechKata>Kata</TechKata>:** `Block` for both home and <TechDocker /> to avoid `virtio-fs` overhead and unlock `ext4-block` archives (the `values-baremetal-kata.yaml` preset default).
+- **<TechRunc />:** `Filesystem`, unless you require `ext4-block` archives and trust the cluster with a privileged sidecar.
 
-## Configure the mode
+## Configure the mode {#configure-the-mode}
 
-Per runtime, for a cluster that mixes runtimes:
+Route modes per runtime on mixed clusters via `rollouts`:
 
 ```yaml
 managerConfig:
@@ -197,7 +142,7 @@ managerConfig:
       storageClass: topolvm-thin
 ```
 
-For one <RcWorkspace />:
+Override for a single <RcWorkspace /> or <RcWorkspaceEnvironment>Environment</RcWorkspaceEnvironment>:
 
 ```sh
 rcctl -n development workspace create dev \
@@ -206,16 +151,13 @@ rcctl -n development workspace create dev \
   --volume-mode Block
 ```
 
-For one <RcWorkspaceEnvironment>Environment</RcWorkspaceEnvironment>:
-
 ```sh
 rcctl -n development env create dev --storage-class topolvm-thin --volume-mode Block
 ```
 
-Note the different spellings: home and Environment modes are `Filesystem` and
-`Block`, while `docker.storageVolumeMode` takes `filesystem` and `block`.
+Note the casing difference: home and Environment specs accept `Filesystem` / `Block`, while `docker.storageVolumeMode` accepts `filesystem` / `block`.
 
-## Verify
+## Verify {#verify}
 
 ```sh
 kubectl -n development get workspace dev -o jsonpath='{.status.homeVolumeClaimName}{"\n"}'
@@ -223,22 +165,21 @@ kubectl -n development get pvc -o custom-columns=NAME:.metadata.name,MODE:.spec.
 rcctl -n development exec dev -- df -hT /home/agent
 ```
 
-For a `Block` home, `df -hT` shows `ext4` on `/home/agent`, and the <KubernetesPod /> has a
-`mount-home` init container with `restartPolicy: Always` (a native sidecar).
+On a `Block` home, `df -hT` reports `ext4` on `/home/agent`, and the <KubernetesPod /> includes a `mount-home` init container with `restartPolicy: Always` (native sidecar).
 
-## Troubleshooting
+## Troubleshooting {#troubleshooting}
 
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
-| `IncompatibleRuntimeCapabilities`: `Requested volumeMode=... conflicts with home PVC volumeMode=...` | The home exists, is restored, or is cloned with the other mode. | Drop `spec.storage.volumeMode`, or create a new <RcWorkspace />. |
-| `IncompatibleRuntimeCapabilities`: `RuntimeClass ... does not support volumeMode=Block` | You asked for `Block` on <TechGvisor /> or <TechSysbox />. | Use `Filesystem`, or a runtime that supports `Block`. |
-| `EnvironmentNodeConflict` | Two cloned <RcWorkspaceEnvironment>Environments</RcWorkspaceEnvironment> sit on <KubernetesNode>node</KubernetesNode>-local storage on different nodes. | Rebuild one Environment on the other node, or use network storage. |
-| The home <KubernetesPVC /> stays `Pending` | The <KubernetesStorageClass /> cannot provision, or (with `Immediate`) cannot clone. | Check `kubectl describe pvc` and the <KubernetesCSI>CSI driver</KubernetesCSI> logs. Run `rcctl doctor`. |
-| The <KubernetesPod /> waits on the `mount-home` startup probe | The device could not be formatted or mounted, for example it holds another filesystem. | Read the sidecar logs: `kubectl logs POD -c mount-home`. |
-| <TechDocker /> fills the Pod's memory | No `docker.storageClass`, so `/var/lib/docker` is a memory-backed `emptyDir`. | Set `docker.storageClass`, or `spec.docker.volume`. |
+| `IncompatibleRuntimeCapabilities`: `Requested volumeMode=... conflicts with home PVC volumeMode=...` | Existing, restored, or cloned home uses the other mode. | Omit `spec.storage.volumeMode`, or create a new <RcWorkspace />. |
+| `IncompatibleRuntimeCapabilities`: `RuntimeClass ... does not support volumeMode=Block` | `Block` requested on <TechGvisor /> or <TechSysbox />. | Switch to `Filesystem`, or choose a runtime supporting `Block`. |
+| `EnvironmentNodeConflict` | Two cloned <RcWorkspaceEnvironment>Environments</RcWorkspaceEnvironment> reside on <KubernetesNode>node</KubernetesNode>-local storage on different nodes. | Rebuild one Environment on the matching node, or move to network storage. |
+| Home <KubernetesPVC /> stays `Pending` | <KubernetesStorageClass /> cannot provision, or (under `Immediate`) cannot clone. | Check `kubectl describe pvc` and <KubernetesCSI>CSI driver</KubernetesCSI> logs; run `rcctl doctor`. |
+| <KubernetesPod /> stalls on `mount-home` startup probe | Block device failed formatting or mounting (for example, non-ext4 filesystem present). | Inspect sidecar logs: `kubectl logs POD -c mount-home`. |
+| <TechDocker /> exhausts Pod memory | `docker.storageClass` is unset, so `/var/lib/docker` falls back to memory-backed `emptyDir`. | Configure `docker.storageClass` or `spec.docker.volume`. |
 
-## Next steps
+## Next steps {#next-steps}
 
-- [Storage archives](storage-archive.md): release idle home volumes to <TechS3 /> or <KubernetesCSI /> snapshots.
-- [Choose a Runtime](../deploy/runtimes/README.md): <TechKata>Kata</TechKata>, <TechGvisor />, <TechSysbox />, and `runc`.
-- [Progressive Rollouts](../../configuration/rollouts.md): roll out a mode change by runtime or percentage.
+- [Storage archives](storage-archive.md): offload idle home volumes to <TechS3 /> or <KubernetesCSI /> snapshots.
+- [Choose a Runtime](../deploy/runtimes/README.md): compare <TechKata>Kata</TechKata>, <TechGvisor />, <TechSysbox />, and `runc`.
+- [Progressive Rollouts](../../configuration/rollouts.md): roll out volume mode changes by runtime or percentage.

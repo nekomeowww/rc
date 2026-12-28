@@ -1,6 +1,8 @@
 # 挂载与激活环境
 
-把<RcWorkspaceEnvironment>环境</RcWorkspaceEnvironment>挂接到 <RcWorkspace />，在 shell 中激活它们，并保持它们更新。本页还介绍如何把 Workspace 迁移到较新的 <RcEnvironmentRevision>Revision</RcEnvironmentRevision>（修订版本），以及如何查看和删除环境。
+环境构建就绪后，你可以在任意 <RcWorkspace /> 上自由组合它们：一份个人 <RcHomeEnvironment /> 搭配多个共享 <RcPrefixEnvironment />，再用 <RcEnva /> 按 shell 随时切换工具链，全程无需重启开发机。
+
+下面介绍如何挂载环境、通过新 <RcEnvironmentRevision>Revision</RcEnvironmentRevision> 持续更新、在 shell 中控制 <RcActivation />，以及迁移、排查和清理环境。
 
 ## 前提条件 {#prerequisites}
 
@@ -26,13 +28,13 @@ kubectl -n <namespace> auth can-i create workspaces.workspaces.rc.ayaka.io">
 
 ## 把环境挂接到 Workspace {#attach-environments-to-a-workspace}
 
-一个 <RcWorkspace /> 最多挂载一个 <RcHomeEnvironment>Home 环境</RcHomeEnvironment>和任意数量的 <RcPrefixEnvironment>Prefix 环境</RcPrefixEnvironment>。用 `--env` 逐个指定。`--default-env` 指定新 shell 激活的 Prefix 环境：
+每台 <RcWorkspace /> 最多挂载一个 <RcHomeEnvironment /> 和任意数量的 <RcPrefixEnvironment />。创建时通过 `--env` 逐个指定，并用 `--default-env` 选定新 shell 默认激活的 Prefix 环境：
 
 ```sh
 rcctl -n development workspace create dev --env ubuntu-dev --env py --env node --default-env py
 ```
 
-在 Workspace 资源中，这对应 `spec.environments`：每个条目有一个 `name`，以及为某一个 Prefix 环境设置的可选 `default: true`：
+在 Workspace 资源清单中，对应配置写在 `spec.environments` 下：
 
 ```yaml
 spec:
@@ -43,44 +45,45 @@ spec:
     - name: node           # Prefix
 ```
 
-环境必须处于 `Ready` 才能被 Workspace 使用。Workspace 得到的内容：
+所有挂载的 <RcWorkspaceEnvironment>环境</RcWorkspaceEnvironment> 都必须处于 `Ready` 状态。挂载后 Workspace 会获得：
 
-- **来自 Home 环境：** 它的 <RcRunnerImage>runner 镜像</RcRunnerImage>（或捕获的镜像）以及它的 home 卷的<KubernetesCSIVolumeClone>克隆</KubernetesCSIVolumeClone>。没有指定 `--storage-class` 和 `--size` 时，Workspace 继承环境的存储设置。允许指定更大的 `--size`。
-- **来自每个 Prefix 环境：** 环境卷的一个独立克隆，以只读方式挂载在 `/opt/rc/envs/<name>`。
+- **来自 Home 环境：** 它的 <RcRunnerImage>runner 镜像</RcRunnerImage>（或捕获的镜像）以及 home 卷的 <KubernetesCSIVolumeClone>克隆</KubernetesCSIVolumeClone>。若未指定 `--storage-class` 和 `--size`，Workspace 会继承环境的存储配置（允许指定更大的 `--size`）。
+- **来自每个 Prefix 环境：** 对应环境卷的独立克隆，以只读方式挂载到 `/opt/rc/envs/<name>`。
 
-对于<RcTemporaryWorkspace>临时运行</RcTemporaryWorkspace>，`rcctl run --environment NAME` 会从某个环境创建 Workspace。`rcctl env default NAME` 为当前 kubeconfig 上下文和命名空间保存一个默认环境，未传入 `--environment` 时 `rcctl run` 会使用它。
+另外两种常见用法：
 
-要把环境添加到已有的 Workspace，请把它加入 `spec.environments`。这会固定该环境的当前 <RcEnvironmentRevision>Revision</RcEnvironmentRevision>（修订版本），修改在下一次 <RcWorkspacePod /> 启动时生效。
+- **临时运行：** 使用 `rcctl run --environment NAME` 基于指定环境拉起<RcTemporaryWorkspace>临时 Workspace</RcTemporaryWorkspace>；也可以执行 `rcctl env default NAME` 为当前 kubeconfig 上下文和命名空间保存默认环境，省去每次传 `--environment`。
+- **向已有 Workspace 追加环境：** 将环境加入 `spec.environments`，它会自动固定该环境的当前 <RcEnvironmentRevision>Revision</RcEnvironmentRevision>，并在下一次 <RcWorkspacePod /> 启动时生效。
 
 ## 更新环境 {#update-an-environment}
 
-环境通过新 <RcEnvironmentRevision>Revision</RcEnvironmentRevision>（修订版本）发生变化。已有的 <RcWorkspace /> 保留它们固定的 Revision；新 Workspace 获得当前 Revision。
+环境的每次变更都会生成新的 <RcEnvironmentRevision>Revision</RcEnvironmentRevision>。已有 <RcWorkspace /> 继续使用各自固定的 Revision，新创建的 Workspace 则自动使用最新版本：
 
 | 你修改了 | 操作 | 结果 |
 | --- | --- | --- |
-| <RcEnvSpec /> 文件 | `rcctl env build NAME --file FILE --wait` | 基于空白存储构建一个新 Revision。当前 Revision 已有的 EnvSpec 不会再次构建。 |
-| 什么都没改，但上次 Build（构建）因暂时性原因失败 | `rcctl env build NAME --retry --wait` | 再次构建上次失败的 EnvSpec。 |
-| 手动修改了某些内容 | `rcctl env edit NAME`，然后 `rcctl env commit NAME` | <RcEnvironmentDraft>Draft</RcEnvironmentDraft>（草稿）从当前 Revision 开始。<RcEnvironmentCommit>Commit</RcEnvironmentCommit>（提交）生成下一个 Revision。 |
-| 只修改了 `spec.pathPrepend` 或 `spec.shellHooks` | `kubectl patch workspaceenvironment NAME ...` | 生成一个卷相同、<RcActivation>Activation</RcActivation>（激活）更新的新 Revision。不会重新运行任何内容。 |
-| `spec.envSpec` 指定的 <KubernetesConfigMap /> | 编辑它（例如通过 GitOps） | 其内容变化会触发一次 Build。 |
+| <RcEnvSpec /> 文件 | `rcctl env build NAME --file FILE --wait` | 基于空白存储构建一个新 Revision。若当前 Revision 已构建过相同 EnvSpec，则不会重复构建。 |
+| 什么都没改，但上次 Build 因暂时性故障失败 | `rcctl env build NAME --retry --wait` | 重新构建上次失败的 EnvSpec。 |
+| 在环境中手动做了调整 | `rcctl env edit NAME`，然后 `rcctl env commit NAME` | <RcEnvironmentDraft>Draft</RcEnvironmentDraft> 从当前 Revision 起步，通过 <RcEnvironmentCommit>Commit</RcEnvironmentCommit> 生成下一个 Revision。 |
+| 只修改了 `spec.pathPrepend` 或 `spec.shellHooks` | `kubectl patch workspaceenvironment NAME ...` | 复用原有卷并生成带有新 <RcActivation /> 的 Revision，不重新执行安装步骤。 |
+| `spec.envSpec` 指向的 <KubernetesConfigMap /> | 直接编辑它（例如通过 GitOps） | 内容变化会自动触发一次 Build。 |
 
-要把已有的 Workspace 迁移到新 Revision，参见[将 Workspace 迁移到较新的 Revision](#move-a-workspace-to-a-newer-revision)。
+如需把已有 Workspace 升级到新 Revision，参见[将 Workspace 迁移到较新的 Revision](#move-a-workspace-to-a-newer-revision)。
 
 ## 在 shell 中激活环境 {#activate-environments-in-a-shell}
 
-Activation（激活）是 shell 从环境中得到的内容。rc 在制作 Revision（修订版本）时按以下顺序计算它：
+Activation 决定了 shell 从环境中获得的 `PATH` 条目、环境变量和 shell 钩子。`rc` 在生成每个 Revision 时按以下顺序逐层叠加：
 
-1. `userSpace.tools`（用 `mise` 安装）和 overlay（`pixi`、`proto`、`mise`）添加各自的变量和 `PATH` 条目，例如来自 `pixi shell-hook` 或 `mise env --json`；
-2. EnvSpec 的 `runtime` 添加变量、`PATH` 条目和一个 shell 钩子；
-3. 环境的 `spec.pathPrepend` 和 `spec.shellHooks` 最后添加。
+1. `userSpace.tools`（`mise`）和各类 overlay（`pixi`、`proto`、`mise`）贡献各自的变量与 `PATH` 条目（例如来自 `pixi shell-hook` 或 `mise env --json`）；
+2. EnvSpec 的 `runtime` 区块追加环境变量、`PATH` 条目和 shell 钩子；
+3. 环境资源上的 `spec.pathPrepend` 和 `spec.shellHooks` 最后叠加。
 
-普通的 setup 步骤不会为 Activation 添加任何内容。它们修改的东西存在于你的 dotfiles 中，而你的 shell 本来就会读取这些文件。
+普通的 `userSpace.setup` 步骤不会写入 Activation——它们产生的配置保存在你的 dotfiles 里，由 shell 自行读取。
 
-在 <RcWorkspace /> 中，<RcHomeEnvironment>Home 环境</RcHomeEnvironment>始终处于激活状态。新 shell 还会激活默认 <RcPrefixEnvironment>Prefix 环境</RcPrefixEnvironment>。不经 shell 启动的进程，例如 `rcctl exec dev -- python3 script.py`，同样会获得 Home 环境和默认环境。
+在 <RcWorkspace /> 中，<RcHomeEnvironment /> 始终处于激活状态，新 shell 还会自动激活默认 <RcPrefixEnvironment />。不经 shell 启动的进程（例如 `rcctl exec dev -- python3 script.py`）同样会继承 Home 环境和默认 Prefix 环境。
 
 ### 使用 `enva` 切换 {#switch-with-enva}
 
-要查看、进入另一个已挂载的 Prefix 环境，或在其中运行命令，使用 `enva`：
+使用 <RcEnva /> 查看已挂载的 Prefix 环境、启动切好工具链的子 shell，或仅在指定环境中跑一条命令：
 
 ```sh
 enva list                          # every Prefix environment; * marks active ones (--json for scripts)
@@ -92,40 +95,42 @@ enva env node                      # print POSIX export/unset statements (use wi
 enva env node --shell fish         # fish syntax (also supports --shell pwsh and --json)
 ```
 
-`enva` 与 `rc-kube` 一起安装在 `PATH` 上，所以它可以在任何 shell 中使用（包括 `bash`、`zsh`、`sh`、`fish` 和 PowerShell），也可以在非交互式的 `rcctl exec` 命令中使用，无需注入 shell 函数。你也可以用 `rc-kube enva` 调用它。
+`enva` 与 <RcKube /> 一起放在 `PATH` 上，无需注入 shell 函数，即可在 `bash`、`zsh`、`sh`、`fish`、PowerShell 以及非交互式的 `rcctl exec` 中直接使用；也可以通过 `rc-kube enva` 调用。
 
 ### shell 启动文件 {#shell-startup-files}
 
-shell 启动时，`/run/rc/env/profile.sh`（<TechWindows /> 上是 `C:\run\rc\env\profile.ps1`）会在登录 shell 重置 `PATH` 后恢复它，并运行 Home 环境和已激活环境的 shell 钩子：
+shell 启动时，`/run/rc/env/profile.sh`（<TechWindows /> 上为 `C:\run\rc\env\profile.ps1`）会在登录 shell 重置 `PATH` 后将其恢复，并加载 Home 环境和已激活 Prefix 环境的 shell 钩子：
 
 | Shell | 如何读取 profile |
 | --- | --- |
 | `sh` | 通过 <RcKube /> 设置的 `ENV` |
-| `bash` | 由镜像的启动文件 source 它。rc <RcRunnerImage>runner 镜像</RcRunnerImage>在 `/etc/profile.d/zz-rc-env.sh` 和 `/etc/bash.bashrc` 中做了这件事。使用其他镜像时，把 `. /run/rc/env/profile.sh` 加入它的启动文件或你的 `~/.bashrc`。 |
-| `zsh` | 把 `. /run/rc/env/profile.sh` 加入 `~/.zshrc` |
+| `bash` | 由镜像启动文件 source 它。rc 官方 <RcRunnerImage>runner 镜像</RcRunnerImage>已在 `/etc/profile.d/zz-rc-env.sh` 和 `/etc/bash.bashrc` 中配置好；若使用自定义镜像，请将 `. /run/rc/env/profile.sh` 加入镜像启动文件或 `~/.bashrc`。 |
+| `zsh` | 将 `. /run/rc/env/profile.sh` 加入 `~/.zshrc` |
 | PowerShell（Windows） | dot-source `C:\run\rc\env\profile.ps1` |
 
-编辑会话不依赖这些文件：无论你使用哪个 shell，编辑器的 rc-kube 都会为会话中的文件做快照。
+编辑会话不依赖这些启动文件：无论你在 Draft 中使用哪种 shell，编辑器的 `rc-kube` 都会照常做文件快照。
 
 ### 哪些隔离，哪些不隔离 {#what-is-and-is-not-isolated}
 
-环境不是 <RcWorkspace /> 内部的容器。它们只改变 shell 优先找到的内容，别的都不变：
+环境并不是 <RcWorkspace /> 内部的子容器——它只改变 shell 优先解析到的路径和变量：
 
-- Activation（激活）会把目录放在 `PATH` 前面并设置变量。<RcRunnerImage>runner 镜像</RcRunnerImage>中的工具在它们之后仍然可见。例如，rc runner 镜像自带 <TechNodejs /> 和 <TechPython /> 3，所以当没有 <RcPrefixEnvironment>Prefix 环境</RcPrefixEnvironment>覆盖它们时（或退出 `enva shell` 之后），`node` 和 `python3` 会回退到镜像中的版本。
-- Workspace 的每个 Prefix 环境始终处于挂载状态。只有 Activation 会变化，所以程序仍然可以通过完整路径使用其他环境。
-- Workspace 的所有进程共享 home、`/workspace` 和网络。
-- Prefix 环境不能修改系统。它的 `system` 部分永远不会到达 Workspace。
+- **runner 镜像里的工具仍留在后面。** Activation 只是把目录前置到 `PATH` 并设置变量。由于官方 <RcRunnerImage>runner 镜像</RcRunnerImage>自带 <TechNodejs /> 和 <TechPython /> 3，退出 `enva shell` 或没有对应的 <RcPrefixEnvironment /> 覆盖时，`node` 和 `python3` 会回退到镜像自带版本。
+- **所有 Prefix 环境始终保持挂载。** 切换环境只影响 Activation，程序依然可以通过完整路径调用其他已挂载 Prefix 中的工具。
+- **进程共享工作区状态。** 同一台 Workspace 里的所有进程共享 home、`/workspace` 和网络。
+- **Prefix 环境不能修改系统层。** Prefix 环境的 `system` 区块永远不会应用到 Workspace。
 
 ## 将 Workspace 迁移到较新的 Revision {#move-a-workspace-to-a-newer-revision}
 
-Workspace 会保留它固定的 <RcEnvironmentRevision>Revision</RcEnvironmentRevision>（修订版本）。要迁移到较新的 Revision，请创建新的 <RcWorkspace />。目前还不支持原地升级。请注意以下几点：
+Workspace 会一直停留在最初固定的 <RcEnvironmentRevision>Revision</RcEnvironmentRevision> 上，目前尚不支持原地升级。要切换到新 Revision，请新建一台 <RcWorkspace />，并留意两点：
 
-- Home 环境会被克隆到 Workspace 的 home 中，所以新 Workspace 从新 Revision 的 home 开始。旧 Workspace 在其 home 中做的任何修改都不会带过来。
-- 从 Workspace 中移除某个 <RcPrefixEnvironment>Prefix 环境</RcPrefixEnvironment>再加回来，不会获得较新的 Revision。Workspace 会保留它为该环境创建的卷。
+- Home 环境会克隆为新 Workspace 的 home，因此新 Workspace 从新 Revision 的 home 起步，旧 Workspace 中对 home 所做的手工改动不会带过来。
+- 从已有 Workspace 移除某个 <RcPrefixEnvironment /> 再重新挂载，依然会沿用该 Workspace 之前创建的卷，不会拉取新 Revision。
 
-`rcctl workspace get` 在 `Pinned environments` 下列出固定的 Revision，例如 `dev@2 (Clone), py@3 (Clone)`。当 <RcHomeEnvironment>Home 环境</RcHomeEnvironment>有较新的 Revision 时，Workspace 的 `Outdated` 条件为 `True`，原因为 `EnvironmentAdvanced`。
+执行 `rcctl workspace get` 可在 `Pinned environments` 下查看固定版本（例如 `dev@2 (Clone), py@3 (Clone)`）。当 <RcHomeEnvironment /> 推进到新 Revision 时，Workspace 的 `Outdated` 条件会变为 `True`，原因为 `EnvironmentAdvanced`。
 
 ## 查看环境 {#inspect-environments}
+
+通过 `rcctl` 查看环境状态与定义：
 
 ```sh
 rcctl -n development env list
@@ -134,11 +139,11 @@ rcctl -n development env show py              # the EnvSpec of the current revis
 rcctl -n development env show py --revision 2
 ```
 
-- `env list` 显示每个环境的作用域、当前 <RcEnvironmentRevision>Revision</RcEnvironmentRevision>（修订版本）、就绪状态和最近一次 Build（构建）。由 <RcEnvSpec /> 定义的环境在首次 Build 替换空白 Revision 之前显示为 `False (AwaitingBuild)`。
-- `env get` 还会显示镜像、各 Revision 及其 EnvSpec 摘要、卷和镜像、当前 Revision 的 <RcActivation>Activation</RcActivation>（激活）、最近一次 Build 及导致失败的步骤和消息，以及各条件。当有 <RcWorkspace /> 固定在较旧的 Revision 上时，它会说明有多少个。新 Workspace 获得当前 Revision。
-- `env show` 打印某个 Revision 保存的 EnvSpec。
+- `env list` 展示每个环境的作用域、当前 <RcEnvironmentRevision>Revision</RcEnvironmentRevision>、就绪状态与最近一次 Build（带有 <RcEnvSpec /> 的环境在首次 Build 替换空白 Revision 前显示 `False (AwaitingBuild)`）。
+- `env get` 展示更完整的信息：镜像、所有 Revision（含 EnvSpec 摘要、卷与镜像）、当前 <RcActivation />、最近一次 Build 的失败步骤与错误信息、各项条件，以及仍固定在旧 Revision 上的 <RcWorkspace /> 数量。
+- `env show` 打印指定 Revision 保存的 EnvSpec。
 
-同样的数据也在资源上，可供 `kubectl` 和其他客户端使用：
+同样的数据也可以直接用 <KubernetesKubectl /> 查看：
 
 ```sh
 kubectl -n development get workspaceenvironment py -o yaml     # status.revisions, status.activation, status.build, conditions
@@ -147,16 +152,16 @@ kubectl -n development get configmap py-rev-2 -o jsonpath='{.data.envspec\.yaml}
 
 ### 条件 {#conditions}
 
-WorkspaceEnvironment 的条件会告诉你哪里出了问题：
+排查异常时，重点关注 <RcWorkspaceEnvironment /> 的以下条件：
 
 | 条件 | 含义 |
 | --- | --- |
-| `Ready` | 当前 Revision（修订版本）可供 Workspace 使用。带有 `spec.envSpec` 的环境在首次 Build（构建）成功之前不是 `Ready`（原因 `AwaitingBuild`，或 Build 失败的原因）。此后，重新构建失败时 `Ready` 仍为 `True`：上一个正常的 Revision 仍可使用。 |
-| `Built` | `spec.envSpec` 的最近一次 Build，包括 `Ready` 不会显示的重新构建失败。为 `False` 时，原因是 `Building`、`BuildFailed`、`InvalidEnvSpec`、`EnvSpecNotFound`、`UnsupportedEnvSpecFields`、`UnsupportedRuntime`、`OverlaysNeedPrefix`、`OverlayOutsidePrefix` 或 `EmptyPrefix` 之一。 |
-| `RuntimeResolved`、`RevisionReady`、`StorageReady` | `Ready` 的组成部分。`Ready` 复制其中第一个为 `False` 的条件的原因。 |
-| `Committed` | 最近一次 `rcctl env commit`。被拒绝的 Commit（提交）报告 `NoDraft`、`ActiveProcesses`、`DraftMissing`、`InvalidPendingCommit`、`UnsupportedEnvSpecFields`、`UnsupportedRuntime`、`OverlaysNeedPrefix` 或 `EnvSpecConflict`。捕获系统部分的 Commit 报告 `CapturingSystem`，或 `CaptureFailed`（再次提交即可重试）。 |
-| `DraftReady` | `rcctl env edit` 的 <RcEnvironmentDraft>Draft</RcEnvironmentDraft>（草稿）卷和编辑器 <KubernetesPod />。 |
-| `SystemChangesNeedImage` | <TechLinux /> <RcHomeEnvironment>Home 环境</RcHomeEnvironment>的当前 Revision 在没有镜像的情况下修改了系统，所以 Workspace 会拒绝它。参见[添加系统软件包](build.md#add-system-packages)。 |
+| `Ready` | 当前 Revision 是否可供 Workspace 使用。配置了 `spec.envSpec` 的环境在首次 Build 成功前不是 `Ready`（原因 `AwaitingBuild` 或 Build 失败原因）；此后若重建失败，`Ready` 保持 `True`，上一个可用 Revision 继续生效。 |
+| `Built` | `spec.envSpec` 的最近一次 Build 状态，包括 `Ready` 不会体现的重建失败。为 `False` 时，原因为 `Building`、`BuildFailed`、`InvalidEnvSpec`、`EnvSpecNotFound`、`UnsupportedEnvSpecFields`、`UnsupportedRuntime`、`OverlaysNeedPrefix`、`OverlayOutsidePrefix` 或 `EmptyPrefix` 之一。 |
+| `RuntimeResolved`、`RevisionReady`、`StorageReady` | `Ready` 的组成条件。`Ready` 会复制其中第一个为 `False` 的原因。 |
+| `Committed` | 最近一次 `rcctl env commit` 的状态。被拒绝时报告 `NoDraft`、`ActiveProcesses`、`DraftMissing`、`InvalidPendingCommit`、`UnsupportedEnvSpecFields`、`UnsupportedRuntime`、`OverlaysNeedPrefix` 或 `EnvSpecConflict`；捕获系统变更时报告 `CapturingSystem` 或 `CaptureFailed`（再次 Commit 即可重试）。 |
+| `DraftReady` | `rcctl env edit` 对应的 <RcEnvironmentDraft>Draft</RcEnvironmentDraft> 卷和编辑器 <KubernetesPod /> 状态。 |
+| `SystemChangesNeedImage` | <TechLinux /> 上的 <RcHomeEnvironment /> 当前 Revision 修改了系统层却未配置目标镜像，导致 Workspace 拒绝使用。参见[添加系统软件包](build.md#add-system-packages)。 |
 
 ## 删除环境 {#delete-an-environment}
 
@@ -164,7 +169,7 @@ WorkspaceEnvironment 的条件会告诉你哪里出了问题：
 rcctl -n development env delete py
 ```
 
-`env delete` 删除<RcWorkspaceEnvironment>环境</RcWorkspaceEnvironment>及其 <RcEnvironmentRevision>Revision</RcEnvironmentRevision>（修订版本）、卷和 <RcEnvironmentDraft>Draft</RcEnvironmentDraft>（草稿）。在终端中它会先询问确认。没有终端时需要 `--yes`。
+`env delete` 会一并删除<RcWorkspaceEnvironment>环境</RcWorkspaceEnvironment>及其所有 <RcEnvironmentRevision>Revision</RcEnvironmentRevision>、卷和 <RcEnvironmentDraft>Draft</RcEnvironmentDraft>。在交互终端中会先请求确认，非交互场景请传 `--yes`。
 
 ## 下一步 {#next-steps}
 

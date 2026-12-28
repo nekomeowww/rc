@@ -108,15 +108,11 @@ const wizard = {
 
 # Deployment Guide
 
-This page helps you choose the `rc` features that your cluster needs and combine them into one <TechHelm /> values file.
-
-`rc` has no single cluster template. You build a deployment from independent parts: an isolation runtime, a storage layout, an optional <TechS3 /> archive, a connection path, and optional <RcWorkspaceWarmPool>warm pools</RcWorkspaceWarmPool>. Use this page before you [install](installation.md), or when you add a feature to a running cluster.
+An `rc` deployment combines five independent choices into one <TechHelm /> values file: isolation runtime, home storage layout, optional <TechS3 /> archival, client access path, and optional <RcWorkspaceWarmPool>warm pools</RcWorkspaceWarmPool>. Resolve these choices before you [install](installation.md) or before enabling a new capability on a running cluster.
 
 ## Plan your deployment {#plan-your-deployment}
 
-Answer two questions to get a runtime, a <TechHelm /> preset, and a reading list. The
-plan uses the same data as [Common combinations](#common-combinations) and the
-five questions below.
+Select your role and workload requirements to generate a runtime choice, a <TechHelm /> preset, and follow-up guides. The wizard uses the same definitions as [Common combinations](#common-combinations) and the five decision questions below.
 
 <DeployWizard
   :labels="wizard.labels"
@@ -127,97 +123,93 @@ five questions below.
   :notes="wizard.notes"
 />
 
-## Before you start
+## Before you start {#before-you-start}
 
-- Check that your cluster meets the [Support Matrix](support-matrix.md). It lists the <Kubernetes />, `containerd`, and <KubernetesCSI /> requirements and which features work together.
-- Know which <KubernetesRuntimeClass>RuntimeClasses</KubernetesRuntimeClass> your <KubernetesNode>nodes</KubernetesNode> offer (`kubectl get runtimeclass`) and which <KubernetesStorageClass>StorageClasses</KubernetesStorageClass> support `volumeMode: Block`.
+- **Cluster baselines:** Confirm your cluster satisfies the [Support Matrix](support-matrix.md) for <Kubernetes />, <TechContainerd />, and <KubernetesCSI /> support, including cross-feature compatibility.
+- **Node and storage inventory:** Check available <KubernetesRuntimeClass>RuntimeClasses</KubernetesRuntimeClass> (`kubectl get runtimeclass`) and identify which <KubernetesStorageClass>StorageClasses</KubernetesStorageClass> support `volumeMode: Block`.
 
-::: tip Where the capability guides live
-This page only helps you choose. Runtimes and cluster features have their own
-pages under Deploy: [Choose a Runtime](runtimes/README.md),
-[GPUs](features/gpu.md), [Docker (DinD)](features/docker.md), and
-[LXCFS](features/lxcfs.md). Platforms are in
-[Devices & Runtimes](targets/devices.md). Day-two guides are in
-[Operate](../operate/README.md): [Storage volumes](../operate/storage-volumes.md),
-[Storage archives](../operate/storage-archive.md),
-[Warm pools](../operate/warm-pools.md), and
-[Registries and upgrades](../operate/registries-and-upgrades.md).
+::: tip Related guides
+- **Runtimes & cluster features:** [Choose a Runtime](runtimes/README.md), [GPUs](features/gpu.md), [Docker (DinD)](features/docker.md), [LXCFS](features/lxcfs.md), and [Devices & Runtimes](targets/devices.md).
+- **Day-two operations:** [Operate](../operate/README.md), [Storage volumes](../operate/storage-volumes.md), [Storage archives](../operate/storage-archive.md), [Warm pools](../operate/warm-pools.md), and [Registries and upgrades](../operate/registries-and-upgrades.md).
 :::
 
 ## Common combinations {#common-combinations}
 
-Find the card closest to your goal, then read the matching questions below.
+Match your deployment profile to the closest card, then confirm the details in the five questions below.
 
 <CombinationGrid runtime-label="Runtime" preset-label="Start from" :combinations="combinations" />
 
-Connect through `rcctl` only, and you can skip the datad mTLS row. All presets are in `charts/rc/examples/`.
+If clients connect exclusively through <Rcctl />, skip the <RcDatad /> mTLS row. All presets live in `charts/rc/examples/`.
 
-## Answer five questions
+## Answer five questions {#answer-five-questions}
 
-### 1. Will Workspaces run untrusted code or Docker-in-Docker?
+### 1. Will Workspaces run untrusted code or Docker-in-Docker? {#_1-will-workspaces-run-untrusted-code-or-docker-in-docker}
 
-| Your case | Choose | Read |
+| Workload profile | Choice | Guide |
 | --- | --- | --- |
-| Trusted repositories, local Kind, or a single-user cluster | Default `runc` and `charts/rc/examples/values-kind.yaml` | [runc](runtimes/runc.md) |
-| Untrusted AI agents that do not need Docker | `gVisor` with `Filesystem` <KubernetesPVC>PVCs</KubernetesPVC>. It gives syscall isolation and a warm resume of about 2-3 s in the [reference baselines](../operate/performance.md). | [runc](runtimes/runc.md) |
-| Untrusted AI agents that need <TechDocker /> or `buildx` | `Kata CLH` (`kata-clh-runtime-rs`) with raw `Block` PVCs (`virtio-blk`) and `docker.lazy: true` | [Kata Containers](runtimes/kata.md), [Docker (DinD)](features/docker.md), `charts/rc/examples/values-baremetal-kata.yaml` |
-| Both light sandboxes and Docker sandboxes | `gVisor` and `Kata CLH` side by side, with storage and archive settings routed per runtime | [Progressive Rollouts](../../configuration/rollouts.md), `charts/rc/examples/values-eks-production.yaml` |
+| Trusted repositories, local Kind, or single-user cluster | Default <TechRunc /> and `charts/rc/examples/values-kind.yaml` | [runc](runtimes/runc.md) |
+| Untrusted AI agents without Docker | <TechGvisor /> with `Filesystem` <KubernetesPVC>PVCs</KubernetesPVC>; provides syscall isolation and ~2–3 s warm resume in the [reference baselines](../operate/performance.md) | [gVisor](runtimes/gvisor.md) |
+| Untrusted AI agents needing <TechDocker /> or `buildx` | <TechKata>Kata CLH</TechKata> (`kata-clh-runtime-rs`) with raw `Block` PVCs (`virtio-blk`) and `docker.lazy: true` | [Kata Containers](runtimes/kata.md), [Docker (DinD)](features/docker.md), `charts/rc/examples/values-baremetal-kata.yaml` |
+| Both light sandboxes and Docker sandboxes | `gVisor` and `Kata CLH` side by side, routing storage and archival per runtime | [Progressive Rollouts](../../configuration/rollouts.md), `charts/rc/examples/values-eks-production.yaml` |
 
-For what each runtime isolates, see [Isolation](../operate/security/isolation.md).
+For the isolation boundary of each runtime, see [Isolation](../operate/security/isolation.md).
 
 > [!TIP]
-> Do not set `runtime.lxcfsDir` unless you run `runc` nodes with <TechLXCFS /> installed on the host. See [LXCFS](features/lxcfs.md).
+> Set `runtime.lxcfsDir` only on `runc` <KubernetesNode>nodes</KubernetesNode> with <TechLXCFS /> installed on the host. See [LXCFS](features/lxcfs.md).
 
-### 2. Should idle Workspaces release their storage into S3?
+### 2. Should idle Workspaces release their storage into S3? {#_2-should-idle-workspaces-release-their-storage-into-s3}
 
-A suspended <RcWorkspace /> always stops its <KubernetesPod />. Archival goes one step further: it copies the home PVC to <TechS3 /> or a <KubernetesCSI /> <KubernetesVolumeSnapshot /> and deletes the PVC. Each Workspace opts in with `spec.storage.archive.enabled: true`.
+A suspended <RcWorkspace /> always stops its <KubernetesPod />. Archival additionally copies the home <KubernetesPVC /> to <TechS3 /> or a <KubernetesCSI /> <KubernetesVolumeSnapshot /> and deletes the PVC; Workspaces opt in with `spec.storage.archive.enabled: true`.
 
-| Your case | Choose | Read |
+| Requirement | Choice | Guide |
 | --- | --- | --- |
-| No, keep PVCs on cluster storage | Leave `storageArchive` unset. Idle Workspaces still stop their Pods and keep their PVCs bound. | |
-| Yes, with `Filesystem` PVCs (`runc` or `gVisor`) | `kopia` archival. On `gVisor`, also set `archiveRestoreMode: job`. | [Storage archives](../operate/storage-archive.md) |
-| Yes, with raw `Block` PVCs (`Kata CLH`) | `ext4-block` (`partclone.ext4` and `zstd`) for fast block-level snapshots and restores | [Storage archives](../operate/storage-archive.md) |
-| Yes, on a cloud with network block storage and CSI snapshots | `volume-snapshot` (no S3 transfer <KubernetesJob>Jobs</KubernetesJob>) | [Storage archives](../operate/storage-archive.md) |
+| Keep PVCs on cluster storage | Leave `storageArchive` unset; idle Workspaces stop their Pods while PVCs remain bound | |
+| Archive `Filesystem` PVCs (`runc` or `gVisor`) | `kopia` archival; on `gVisor`, also set `archiveRestoreMode: job` | [Storage archives](../operate/storage-archive.md) |
+| Archive raw `Block` PVCs (`Kata CLH`) | `ext4-block` (`partclone.ext4` + `zstd`) for fast block-level snapshots and restores | [Storage archives](../operate/storage-archive.md) |
+| Cloud block storage with CSI snapshots | `volume-snapshot` (no S3 transfer <KubernetesJob>Jobs</KubernetesJob>) | [Storage archives](../operate/storage-archive.md) |
 
-### 3. How will people and agents connect to Workspaces?
+### 3. How will people and agents connect to Workspaces? {#_3-how-will-people-and-agents-connect-to-workspaces}
 
-| Your case | Choose | Read |
+| Access path | Choice | Guide |
 | --- | --- | --- |
-| Only through `rcctl` (the <Kubernetes /> API) | No gateway | [Command Line Interface](../cli/README.md) |
-| Through <TechSSH />, or the <TechE2B /> or <TechOpenSandbox /> SDKs | `rc-data-plane-gateway` (`dataPlaneGateway.enabled: true`) with SPIFFE mTLS. For SSH, also `dataPlaneGateway.sshListen` or `unifiedTlsListen`. | [Sandbox Gateway](../operate/security/sandbox-gateway.md), [Protocols & SDKs](../connect/README.md), [Data plane prerequisites](../connect/data-plane.md), [SSH](../connect/ssh.md) |
+| <Rcctl /> only (via the <Kubernetes /> API) | No gateway | [Command Line Interface](../cli/README.md) |
+| <TechSSH />, or <TechE2B /> / <TechOpenSandbox /> SDKs | <RcSandboxGateway>rc-data-plane-gateway</RcSandboxGateway> (`dataPlaneGateway.enabled: true`) with SPIFFE mTLS; for SSH, also set `dataPlaneGateway.sshListen` or `unifiedTlsListen` | [Sandbox Gateway](../operate/security/sandbox-gateway.md), [Protocols & SDKs](../connect/README.md), [Data plane prerequisites](../connect/data-plane.md), [SSH](../connect/ssh.md) |
 
-SPIFFE mTLS has two identity transports. `runc` and `gVisor` <KubernetesNode>nodes</KubernetesNode> support both `spiffe.mode: csi` and `spiffe.mode: podCertificate`. `Kata CLH` supports only `podCertificate` (`PodCertificateRequest`), because `virtio-fs` cannot pass a host Unix socket into the VM. See the [Support Matrix](support-matrix.md#kubernetes-and-cluster-requirements) for the Kubernetes version.
+SPIFFE mTLS supports two identity transports:
 
-### 4. Do you need fresh Workspaces in under one second?
+- **`runc` and `gVisor`:** Support both `spiffe.mode: csi` and `spiffe.mode: podCertificate`.
+- **`Kata CLH`:** Supports `podCertificate` (`PodCertificateRequest`) only, because `virtio-fs` cannot expose a host Unix socket inside the VM. Check the required Kubernetes version in the [Support Matrix](support-matrix.md#kubernetes-and-cluster-requirements).
 
-| Your case | Choose | Read |
+### 4. Do you need fresh Workspaces in under one second? {#_4-do-you-need-fresh-workspaces-in-under-one-second}
+
+| Startup requirement | Choice | Guide |
 | --- | --- | --- |
-| Starts of 2-12 s are fast enough | No warm pool | [Performance](../operate/performance.md) for reference baselines |
-| Yes, many fresh sandboxes in a shared <KubernetesNamespace>namespace</KubernetesNamespace> | A `WorkspaceWarmPool`. It works with `Filesystem` and `Block` PVCs and speeds up fresh creates only. Workspaces with datad enabled fall back to a cold create. | [Warm pools](../operate/warm-pools.md) |
+| 2–12 s cold starts are acceptable | No warm pool | [Performance](../operate/performance.md) for reference baselines |
+| Sub-second fresh sandboxes in a shared <KubernetesNamespace>namespace</KubernetesNamespace> | <RcWorkspaceWarmPool /> — supports `Filesystem` and `Block` PVCs and accelerates fresh creates only; Workspaces with <RcDatad /> enabled fall back to a cold create | [Warm pools](../operate/warm-pools.md) |
 
-### 5. Do you use a private registry, or macOS or Windows nodes?
+### 5. Do you use a private registry, or macOS or Windows nodes? {#_5-do-you-use-a-private-registry-or-macos-or-windows-nodes}
 
-For every platform and runtime at a glance, see [Devices & Runtimes](targets/devices.md).
+For all supported platforms and runtimes at a glance, see [Devices & Runtimes](targets/devices.md).
 
-| Your case | Choose | Read |
+| Requirement | Choice | Guide |
 | --- | --- | --- |
-| Private or air-gapped registry (for example ECR or Harbor) | Mirror all release and helper images, including `rc-kube` and `block-archive`. Optionally set `docker.registryMirror` for Docker-in-Docker pulls. | [Registries and upgrades](../operate/registries-and-upgrades.md) |
-| <TechMacOS /> Workspaces (`spec.os: darwin`) | A macOS-vz-kubelet node | [macOS (Virtual Kubelet)](targets/for-macos-cluster.md) |
+| Private or air-gapped registry (e.g., ECR or Harbor) | Mirror all release and helper images, including <RcKube /> and `block-archive`; optionally set `docker.registryMirror` for Docker-in-Docker pulls | [Registries and upgrades](../operate/registries-and-upgrades.md) |
+| <TechMacOS /> Workspaces (`spec.os: darwin`) | A `macos-vz-kubelet` node | [macOS (Virtual Kubelet)](targets/for-macos-cluster.md) |
 | <TechWindows /> Workspaces (`spec.os: windows`) | A Windows container node, or a Hyper-V host for a full desktop | [Windows 11](targets/for-windows-11-cluster.md), [Windows (Virtual Kubelet)](targets/for-windows-hyperv-cluster.md), [Windows 11 Node Setup](targets/for-windows-11-worker.md) |
 
-## Start from a Helm preset
+## Start from a Helm preset {#start-from-a-helm-preset}
 
-Helm merges `-f` files from left to right. Start from the closest preset and put your cluster overrides in a second file.
+Because <TechHelm /> merges `-f` files left to right, start from the closest preset and keep cluster-specific overrides in a second file.
 
-| Preset | Use it for |
+| Preset | Target environment |
 | --- | --- |
-| `charts/rc/examples/values-kind.yaml` | Local Kind or a single-node dev cluster: `csi-hostpath-sc`, small controller resources, no <TechS3 /> archive |
+| `charts/rc/examples/values-kind.yaml` | Local Kind or single-node dev cluster: `csi-hostpath-sc`, low controller resources, no <TechS3 /> archive |
 | `charts/rc/examples/values-baremetal-kata.yaml` | Bare metal or homelab (`kubeadm`, iSCSI or TopoLVM, <TechKata>Kata</TechKata> CLH managed outside the chart): raw `Block` home and <TechDocker /> <KubernetesPVC>PVCs</KubernetesPVC>, `docker.lazy: true`, `runtime.podLevelResources: true`, no `lxcfsDir` |
-| `charts/rc/examples/values-baremetal-full-stack.yaml` | Bare metal in one <TechHelm /> release: installs NFD, `kata-deploy` (`kata-clh-runtime-rs`), `spire` with `ClusterSPIFFEID`s and the SPIRE PodCertificateRequest signer, and an optional <KubernetesCSI>CSI driver</KubernetesCSI> next to `rc` |
+| `charts/rc/examples/values-baremetal-full-stack.yaml` | Single-release bare-metal stack: installs NFD, `kata-deploy` (`kata-clh-runtime-rs`), `spire` with `ClusterSPIFFEID`s and the SPIRE `PodCertificateRequest` signer, and an optional <KubernetesCSI>CSI driver</KubernetesCSI> alongside `rc` |
 | `charts/rc/examples/values-eks-production.yaml` | Managed cloud or AWS EKS with Karpenter: Kata CLH and <TechGvisor />, `ext4-block` and `kopia` S3 archives, `PodCertificateRequest` SPIFFE mTLS |
-| `charts/rc/examples/values-sysbox-dra-gpu.yaml` | `sysbox-runc` unprivileged Docker-in-Docker, <Kubernetes /> <KubernetesDRA /> (`resource.k8s.io/v1`) GPUs, and a `RuntimeDefinition` overlay |
+| `charts/rc/examples/values-sysbox-dra-gpu.yaml` | <TechSysbox>`sysbox-runc`</TechSysbox> unprivileged Docker-in-Docker, <Kubernetes /> <KubernetesDRA /> (`resource.k8s.io/v1`) GPUs, and a <RcRuntimeDefinition /> overlay |
 
-Install a preset with your overrides:
+Clone the repository or download the preset first, then install with your overrides:
 
 ```sh
 helm upgrade --install rc oci://ghcr.io/nekomeowww/rc/charts/rc \
@@ -227,10 +219,10 @@ helm upgrade --install rc oci://ghcr.io/nekomeowww/rc/charts/rc \
 kubectl rollout status deployment/rc-controller-manager -n rc-system
 ```
 
-Clone the repository or download the preset file first. If you deploy with Kustomize, see [Installation](installation.md#install-with-kustomize) and the [`rc-manager-config` reference](../../configuration/manager-config.md).
+For Kustomize deployments, see [Installation](installation.md#install-with-kustomize) and the [`rc-manager-config` reference](../../configuration/manager-config.md).
 
-## Next steps
+## Next steps {#next-steps}
 
 - [Installation](installation.md): install the chart and run the smoke test.
-- [Operate](../operate/README.md): how each capability works day to day, including storage volumes, <RcStorageArchive>storage archives</RcStorageArchive>, and <RcWorkspaceWarmPool>warm pools</RcWorkspaceWarmPool>.
-- [Helm values reference](../../configuration/helm.md): every chart value.
+- [Operate](../operate/README.md): day-two management for storage volumes, <RcStorageArchive>storage archives</RcStorageArchive>, and <RcWorkspaceWarmPool>warm pools</RcWorkspaceWarmPool>.
+- [Helm values reference](../../configuration/helm.md): complete chart configuration reference.

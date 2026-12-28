@@ -5,7 +5,7 @@ import Steps from '../../../../.vitepress/components/steps/Steps.vue'
 
 # metadatagen
 
-rc 拥有的每个 Kubernetes 标签和注解都只在 `apis/metadata/` 下的 YAML 中声明一次。`pkg/metadatagen` 校验这份注册表，并据此生成 Go 常量和[标签与注解](../../reference/labels-and-annotations.md)参考页。
+rc 维护的每个 <Kubernetes /> 标签与注解均只在 `apis/metadata/` 的 YAML 中声明一次。`pkg/metadatagen` 校验该注册表，并统一生成 <TechGo /> 常量与[标签与注解](../../reference/labels-and-annotations.md)参考页。
 
 ```mermaid
 flowchart LR
@@ -19,13 +19,13 @@ flowchart LR
   class code workspace
 ```
 
-## 它解决什么问题 {#the-problem-it-solves}
+## 解决的问题 {#the-problem-it-solves}
 
-散落在各处的字符串字面量形式的标签 key 会逐渐走样：一个拼写错误就多出一个 key，也没人能列出 rc 到底写了哪些 key。有了统一的注册表，每个 key 都有唯一的 Go 常量、描述、阶段以及适用的资源。文档页由同一份数据生成，所以不会落后。
+以字符串字面量散落在各包中的标签 key 极易漂移——一处拼写错误就会静默产生新 key，也难以盘点 rc 写入的全部元数据。统一注册表为每个 key 绑定唯一的 <TechGo /> 常量、说明、成熟度阶段与适用资源，并由同一数据源渲染参考页，杜绝文档与代码脱节。
 
 ## 注册表 {#the-registry}
 
-每个领域一个 YAML 文件：`configs.yaml`、`devices.yaml`、`needy.yaml`、`repositories.yaml`、`storagearchive.yaml` 和 `workspaces.yaml`。下面是 `apis/metadata/needy.yaml` 中的一个条目：
+每个领域对应一份 YAML：`configs.yaml`、`devices.yaml`、`needy.yaml`、`repositories.yaml`、`storagearchive.yaml` 与 `workspaces.yaml`。以下是 `apis/metadata/needy.yaml` 中的条目示例：
 
 ```yaml
 group: needy
@@ -44,30 +44,30 @@ labels:
 
 | 字段 | 必填 | 含义 |
 | --- | --- | --- |
-| `name` | 是 | key 本身。域名必须是 `rc.ayaka.io` 或其子域名，例如 `workspaces.rc.ayaka.io` |
-| `const` | 是 | 导出的 Go 常量名 |
-| `resources` | 是 | 携带该 key 的 Kubernetes 资源类型 |
-| `values` | 否 | 取值集合封闭时，列出允许的值 |
-| `internalOnly` | 否 | 该 key 仅供 rc 内部使用，不面向用户 |
+| `name` | 是 | 元数据 key；域名须为 `rc.ayaka.io` 或其子域名（如 `workspaces.rc.ayaka.io`） |
+| `const` | 是 | 导出的 <TechGo /> 常量名 |
+| `resources` | 是 | 携带该 key 的 <Kubernetes /> 资源类型 |
+| `values` | 否 | 取值封闭时允许的枚举值列表 |
+| `internalOnly` | 否 | 仅供 rc 内部使用，不面向终端用户 |
 | `stage` | 是 | `Alpha`、`Beta` 或 `Stable` |
-| `deprecated` | 否 | 该 key 已弃用 |
-| `prefix` | 否 | 该 key 是以 `-` 结尾的前缀 |
-| `description` | 是 | 参考页上的一段说明 |
+| `deprecated` | 否 | 标记该 key 已弃用 |
+| `prefix` | 否 | 标记该 key 为以 `-` 结尾的前缀 |
+| `description` | 是 | 渲染至参考页的一段说明 |
 
-## 它检查什么 {#what-it-checks}
+## 校验规则 {#what-it-checks}
 
-`metadatagen.LoadDir` 严格读取文件（未知字段会报错），并拒绝以下情况：
+`metadatagen.LoadDir` 以严格模式解码文件（未知字段直接报错），并拒绝下列情况：
 
-- 文件缺少 `group`、group 重复，或文件中既没有标签也没有注解。
-- key 不在指定域名下，或不是合法的 Kubernetes qualified name。
-- key 重复，或 `const` 重复。
-- `const` 不是导出的 Go 标识符。
-- `resources` 为空、某个值为空，或描述为空。
-- 阶段不是 `Alpha`、`Beta` 或 `Stable`。
+- 缺少 `group`、存在重复 group，或文件既无标签也无注解。
+- key 超出指定域名，或不符合 <Kubernetes /> qualified name 规范。
+- key 重复或 `const` 重复。
+- `const` 不是合法的导出 <TechGo /> 标识符。
+- `resources` 为空、`values` 中存在空值，或 `description` 为空。
+- `stage` 不在 `Alpha`、`Beta`、`Stable` 之列。
 
-## 它生成什么 {#what-it-generates}
+## 生成产物 {#what-it-generates}
 
-`apis/kubernetes/metadata/generate.go` 调用 `metadatagen.Write`，`metadata.go` 通过 `//go:generate go run generate.go` 运行它：
+`apis/kubernetes/metadata/generate.go` 调用 `metadatagen.Write`，并由 `metadata.go` 中的 `//go:generate go run generate.go` 触发：
 
 ```go
 err := metadatagen.Write(metadatagen.Config{
@@ -80,7 +80,7 @@ err := metadatagen.Write(metadatagen.Config{
 })
 ```
 
-Go 输出为每个 key 生成一个常量，外加一份目录：
+生成的 <TechGo /> 文件为每个 key 导出独立常量，并附带运行时目录：
 
 ```go
 const (
@@ -93,7 +93,7 @@ func AllLabels() []Instance
 func AllAnnotations() []Instance
 ```
 
-代码使用常量而不是字符串，例如 `apis/kubernetes/workspaces/v1alpha1/needy_labels.go`：
+业务代码直接引用常量而非手写字符串，例如 `apis/kubernetes/workspaces/v1alpha1/needy_labels.go`：
 
 ```go
 NeedyActorLabel = metadata.LabelNeedyActor
@@ -105,7 +105,7 @@ NeedyActorLabel = metadata.LabelNeedyActor
 
 <Step title="添加条目" icon="i-lucide-file-plus-2">
 
-在 `apis/metadata/` 中对应领域的文件里添加条目。如实选择阶段，列出所有会携带该 key 的资源，并写一段用户能据此行动的描述。
+在 `apis/metadata/` 对应的领域文件中新增条目，如实填写 `stage`、列出所有携带该 key 的 <Kubernetes /> 资源，并写清可供用户参考的说明。
 
 </Step>
 
@@ -123,19 +123,19 @@ go generate ./apis/kubernetes/metadata
 
 :::
 
-这两个文件都是生成的。不要手改 `zz_generated.metadata.go` 或 `labels-and-annotations.md`。
+两份输出均为生成文件，切勿手改 `zz_generated.metadata.go` 或 `labels-and-annotations.md`。
 
 </Step>
 
 <Step title="使用常量并测试" icon="i-lucide-flask-conical">
 
-在代码中使用新的 `metadata.Label...` 或 `metadata.Annotation...` 常量，然后运行：
+在代码中引用新的 `metadata.Label...` 或 `metadata.Annotation...` 常量，随后运行校验：
 
 ```sh
 go test ./apis/kubernetes/metadata/ ./pkg/metadatagen/
 ```
 
-任何一个生成文件与注册表不一致时，`TestGeneratedFilesUpToDate` 都会失败。
+任一生成文件与 YAML 注册表不一致时，`TestGeneratedFilesUpToDate` 即会失败。
 
 </Step>
 

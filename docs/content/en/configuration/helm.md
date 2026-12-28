@@ -1,18 +1,18 @@
 # Helm Chart
 
-This page explains how to configure rc with its Helm chart: install and upgrade, write a values file, set the common values for each component, and manage <KubernetesCRD>CRDs</KubernetesCRD>. Every value, with its default, is in the [Helm values reference](../reference/helm-values.md). The authoritative list is [`charts/rc/values.yaml`](../../../../charts/rc/values.yaml).
+The `charts/rc` <TechHelm /> chart installs and upgrades rc's control plane, configuration, and <KubernetesCRD>CRDs</KubernetesCRD>. Every value and default is documented in the [Helm values reference](../reference/helm-values.md) (source: [`charts/rc/values.yaml`](../../../../charts/rc/values.yaml)).
 
-The chart `charts/rc` installs:
+Default resources rendered by `charts/rc`:
 
-- the rc <RcManager>manager</RcManager> (`<release>-controller-manager`), its <KubernetesServiceAccount />, and its RBAC;
-- the `rc-manager-config` <KubernetesConfigMap />;
-- the rc CRDs.
+- The <RcManager>manager</RcManager> `<release>-controller-manager` <KubernetesDeployment />, its <KubernetesServiceAccount />, and RBAC.
+- The `rc-manager-config` <KubernetesConfigMap />.
+- The rc CRDs.
 
-It can also install the <RcSandboxGateway />, <RcRuntimeDefinition>RuntimeDefinitions</RcRuntimeDefinition>, SPIRE identity objects, and community subcharts such as SPIRE or <TechKata>Kata</TechKata>. For what each part does, see [Components](components.md). For a first install, follow [Installation](../guide/deploy/installation.md).
+Optional resources: <RcSandboxGateway />, <RcRuntimeDefinition>RuntimeDefinitions</RcRuntimeDefinition>, SPIRE identity objects, and community subcharts (such as SPIRE or <TechKata>Kata</TechKata>). See [Components](components.md) for architecture and [Installation](../guide/deploy/installation.md) for a first-time install.
 
-## Install and upgrade
+## Install and upgrade {#install-and-upgrade}
 
-Released chart packages are pushed to `oci://ghcr.io/nekomeowww/rc/charts/rc`. The chart version matches the rc release.
+Released chart packages are published to `oci://ghcr.io/nekomeowww/rc/charts/rc` with versions matching each rc release.
 
 ```sh
 helm upgrade --install rc oci://ghcr.io/nekomeowww/rc/charts/rc \
@@ -22,18 +22,13 @@ helm upgrade --install rc oci://ghcr.io/nekomeowww/rc/charts/rc \
   -f values.yaml
 ```
 
-Use the same command to upgrade. Pin `--version`, so an upgrade happens only when you change it.
+- **Pin `--version`:** Reuse the same command for upgrades so the release moves only when you bump the version.
+- **Installing from a <TechGit /> checkout (`charts/rc`):** Released OCI packages already bundle CRDs and subchart dependencies. From source, run `make sync-helm-crds` (populates `charts/rc/files/crds/`) and, if enabling subcharts, `make sync-helm-deps` (or `helm dependency build charts/rc`).
+- **Pre-upgrade check:** Read the release notes and run `rcctl doctor` ([Registries & Upgrades](../guide/operate/registries-and-upgrades.md)).
 
-A released package already contains the <KubernetesCRD>CRDs</KubernetesCRD> and the subchart dependencies. To install from a <TechGit /> checkout instead (`helm upgrade --install rc charts/rc ...`):
+## Write a values file {#write-a-values-file}
 
-1. Run `make sync-helm-crds` to copy the CRDs into `charts/rc/files/crds/`.
-2. When you enable a subchart, run `make sync-helm-deps` (or `helm dependency build charts/rc`).
-
-Before an upgrade, read the release notes and run `rcctl doctor`. See [Registries & Upgrades](../guide/operate/registries-and-upgrades.md).
-
-## Write a values file
-
-Keep one values file per cluster, and put only what differs from the chart defaults in it. Start from a [preset](#presets) when one fits.
+Maintain one values file per cluster containing only overrides against chart defaults, starting from a [preset](#presets) where applicable.
 
 ```yaml
 # values.yaml: one file per cluster
@@ -47,33 +42,31 @@ managerConfig:
       runtimeClass: kata-clh-runtime-rs
 ```
 
-Three rules help:
+- **Maps merge; lists replace:** Any list in your values file (`managerConfig.config.defaults.rules`, `runtimeDefinitions`, `tolerations`, etc.) replaces the entire default list.
+- **Values file as source of truth:** Direct edits to the <KubernetesConfigMap /> or a <RcRuntimeDefinition /> take effect immediately, but the next `helm upgrade` overwrites them.
+- **Replace placeholders:** Substitute every placeholder in presets (registry, account ID, bucket, trust domain, <KubernetesStorageClass />) before installing.
 
-- **Helm merges maps and replaces lists.** A list in your file, such as `managerConfig.config.defaults.rules`, `runtimeDefinitions`, or `tolerations`, replaces the whole list.
-- **The values file is the source of truth.** You can edit the <KubernetesConfigMap /> or a <RcRuntimeDefinition /> directly, but the next `helm upgrade` writes the values back.
-- **Use placeholders in shared files.** Replace every placeholder in a preset (registry, account ID, bucket, trust domain, <KubernetesStorageClass />) before you install.
-
-To see what the chart renders without installing:
+Preview rendered manifests without installing:
 
 ```sh
 helm template rc oci://ghcr.io/nekomeowww/rc/charts/rc --version <version> -f values.yaml
 ```
 
-## The manager
+## The manager {#the-manager}
 
 | Task | Values |
 | --- | --- |
-| Run more than one replica | `replicas: 2` with `leaderElect: true` (the default) |
-| Use a private registry | `image.repository`, `image.tag` (empty uses the chart `appVersion`), `imagePullSecrets` |
-| Give the <RcManager>manager</RcManager> cloud permissions, such as an IAM role for <TechS3 /> archiving | `serviceAccount.annotations` |
-| Pass secrets or <TechOpenTelemetry /> settings | `extraEnv`, `extraEnvFrom` |
-| Add a flag that must win over the <KubernetesConfigMap /> | `extraArgs`, for example `["--docker-lazy=true"]` |
-| Place the manager | `nodeSelector`, `tolerations`, `affinity` |
-| Size the manager | `resources` (requests `50m`/`128Mi`, limits `500m`/`256Mi` by default) |
+| Run multiple replicas | `replicas: 2` with `leaderElect: true` (default) |
+| Pull from a private registry | `image.repository`, `image.tag` (empty uses chart `appVersion`), `imagePullSecrets` |
+| Grant cloud IAM permissions (e.g., <TechS3 /> archiving) | `serviceAccount.annotations` |
+| Inject secrets or <TechOpenTelemetry /> settings | `extraEnv`, `extraEnvFrom` |
+| Override a <KubernetesConfigMap /> field via CLI flag | `extraArgs` (e.g., `["--docker-lazy=true"]`) |
+| Schedule the manager | `nodeSelector`, `tolerations`, `affinity` |
+| Size resources | `resources` (defaults: requests `50m`/`128Mi`, limits `500m`/`256Mi`) |
 
-The chart passes these flags to the manager ([`templates/deployment.yaml`](../../../../charts/rc/templates/deployment.yaml)): `--leader-elect`, `--health-probe-bind-address`, `--metrics-bind-address` (and `--metrics-secure=false` when `metrics.secure` is `false`), `--configmap-name`, `--configmap-key`, `--configmap-required` when `managerConfig.required` is `true`, and `--needy-kvm-group` when `needyKvmGroup` is not `0`. Anything else comes from the ConfigMap or `extraArgs`.
+Flags passed directly by [`templates/deployment.yaml`](../../../../charts/rc/templates/deployment.yaml): `--leader-elect`, `--health-probe-bind-address`, `--metrics-bind-address` (`--metrics-secure=false` when `metrics.secure` is `false`), `--configmap-name`, `--configmap-key`, `--configmap-required` (when `managerConfig.required` is `true`), and `--needy-kvm-group` (when `needyKvmGroup` is non-zero). All other settings come from `rc-manager-config` or `extraArgs`.
 
-Example: two replicas pulling from a private registry, with archive secrets from a <KubernetesSecret />:
+Example with two replicas, a private registry, and archive credentials from a <KubernetesSecret />:
 
 ```yaml
 replicas: 2
@@ -89,18 +82,18 @@ extraEnvFrom:
       name: rc-archive-secrets   # holds RC_ARCHIVE_REPO_PASSWORD_SECRET
 ```
 
-## Manager configuration
+## Manager configuration {#manager-configuration}
 
-`managerConfig.config` holds the `rc-manager-config` document. The chart renders it into the <KubernetesConfigMap /> and adds `apiVersion: config.rc.ayaka.io/v1alpha1` ([`templates/configmap.yaml`](../../../../charts/rc/templates/configmap.yaml)). For how the document works, see [rc-manager-config](manager-config.md). For every field, see the [field reference](../reference/manager-config.md).
+The chart renders `managerConfig.config` into the <KubernetesConfigMap /> and injects `apiVersion: config.rc.ayaka.io/v1alpha1` ([`templates/configmap.yaml`](../../../../charts/rc/templates/configmap.yaml)). See [rc-manager-config](manager-config.md) for reload behavior and the [field reference](../reference/manager-config.md) for all fields.
 
 | Value | Default | Description |
 | --- | --- | --- |
 | `managerConfig.enabled` | `true` | Render the ConfigMap and pass `--configmap-name` and `--configmap-key`. |
-| `managerConfig.required` | `true` | Pass `--configmap-required`, so the <RcManager>manager</RcManager> does not start without the ConfigMap. |
+| `managerConfig.required` | `true` | Pass `--configmap-required` so the <RcManager>manager</RcManager> fails startup if the ConfigMap is absent. |
 | `managerConfig.configMapName`, `configMapKey` | `rc-manager-config`, `config.yaml` | ConfigMap name and data key. |
-| `managerConfig.config` | See below | The document. |
+| `managerConfig.config` | See below | Configuration document body. |
 
-The chart's default document sets:
+Chart default document:
 
 ```yaml
 managerConfig:
@@ -127,9 +120,9 @@ managerConfig:
 ```
 
 > [!NOTE]
-> The chart sets `docker.dindImage: docker:29-dind`. The manager's built-in default is `docker:28-dind`. The chart value wins, because it is in the ConfigMap. Some presets set `docker:28-dind` again. See [The default `dindImage` differs by layer](../guide/deploy/features/docker.md#dind-image).
+> The chart sets `docker.dindImage: docker:29-dind`, overriding the manager's built-in `docker:28-dind` because ConfigMap values win over built-in defaults. Some presets explicitly reset `docker:28-dind` ([The default `dindImage` differs by layer](../guide/deploy/features/docker.md#dind-image)).
 
-Example: lazy <TechDocker /> on <TechKata>Kata</TechKata>, default storage, and <TechS3 /> archiving:
+Example configuring lazy <TechDocker /> on <TechKata>Kata</TechKata>, default storage, and <TechS3 /> archiving:
 
 ```yaml
 managerConfig:
@@ -150,17 +143,17 @@ managerConfig:
       accessRoleARN: arn:aws:iam::123456789012:role/example-archive
 ```
 
-To roll a value out to a group first, add `managerConfig.config.rollouts`. See [Progressive Rollouts](rollouts.md).
+To stage changes for a subset of Workspaces first, add `managerConfig.config.rollouts` ([Progressive Rollouts](rollouts.md)).
 
-## RuntimeDefinitions
+## RuntimeDefinitions {#runtimedefinitions}
 
-`runtimeDefinitions` is a list. The chart renders each entry as a cluster-scoped <RcRuntimeDefinition /> ([`templates/runtimedefinitions.yaml`](../../../../charts/rc/templates/runtimedefinitions.yaml)).
+Each item in `runtimeDefinitions` renders as a cluster-scoped <RcRuntimeDefinition /> ([`templates/runtimedefinitions.yaml`](../../../../charts/rc/templates/runtimedefinitions.yaml)).
 
-| Key of an entry | Required | Description |
+| Key | Required | Description |
 | --- | --- | --- |
 | `name` | Yes | Object name. |
-| `labels`, `annotations` | No | Extra metadata. The chart labels are always added. |
-| `spec` | No | The RuntimeDefinition spec, copied as is. See [RuntimeDefinitions](runtime-definitions.md). |
+| `labels`, `annotations` | No | Extra metadata; chart labels are always added. |
+| `spec` | No | RuntimeDefinition spec copied verbatim ([RuntimeDefinitions](runtime-definitions.md)). |
 
 ```yaml
 runtimeDefinitions:
@@ -175,45 +168,44 @@ runtimeDefinitions:
           accelerator: nvidia-gpu
 ```
 
-Exactly one RuntimeDefinition applies to a workload: the selecting one with the highest `priority`. Two at the same highest priority fail resolution for that workload. See [How a workload gets its RuntimeDefinition](runtime-definitions.md#how-a-workload-gets-its-runtimedefinition).
+Exactly one matching RuntimeDefinition — the highest `priority` candidate — applies per workload; ties fail resolution ([How a workload gets its RuntimeDefinition](runtime-definitions.md#how-a-workload-gets-its-runtimedefinition)).
 
 > [!WARNING]
-> The comment above `runtimeDefinitions` in `values.yaml` says that matching definitions "apply in ascending (priority, name) order". That is outdated: definitions do not stack.
+> The comment above `runtimeDefinitions` in `values.yaml` stating that matching definitions "apply in ascending (priority, name) order" is outdated: definitions never stack.
 
 ## Sandbox Gateway {#data-plane-gateway}
 
-The gateway is off by default. Turn it on when <TechE2B />, <TechOpenSandbox />, or <TechSSH /> clients must reach <RcWorkspace>Workspaces</RcWorkspace>. For the full setup, see [Sandbox Gateway & mTLS](../guide/operate/security/sandbox-gateway.md).
+Disabled by default. Enable when <TechE2B />, <TechOpenSandbox />, or <TechSSH /> clients need network access to <RcWorkspace>Workspaces</RcWorkspace> ([Sandbox Gateway & mTLS](../guide/operate/security/sandbox-gateway.md)).
 
 | Task | Values |
 | --- | --- |
-| Turn it on | `dataPlaneGateway.enabled: true` |
+| Enable gateway | `dataPlaneGateway.enabled: true` |
 | HTTP listener | `dataPlaneGateway.listen` (default `":8080"`) |
-| SSH listener | `dataPlaneGateway.sshListen`, for example `":2222"` |
-| One TLS port for SSH and HTTPS | `dataPlaneGateway.unifiedTlsListen`, for example `":443"`, plus `--ssh-tls-cert-file` and `--ssh-tls-key-file` in `extraArgs` |
-| Expose it | `dataPlaneGateway.service.type`, `service.annotations`, `service.ports.*` |
-| Other gateway flags | `dataPlaneGateway.extraArgs` |
+| SSH listener | `dataPlaneGateway.sshListen` (e.g., `":2222"`) |
+| Unified SSH + HTTPS TLS port | `dataPlaneGateway.unifiedTlsListen` (e.g., `":443"`) plus `--ssh-tls-cert-file` and `--ssh-tls-key-file` in `extraArgs` |
+| Service exposure | `dataPlaneGateway.service.type`, `service.annotations`, `service.ports.*` |
+| Additional flags | `dataPlaneGateway.extraArgs` |
 
-The gateway uses the <RcManager>manager</RcManager> image unless `dataPlaneGateway.image.*` is set. Its RBAC (`dataPlaneGateway.rbac.create`) grants read-only access to Workspaces, <KubernetesPod>Pods</KubernetesPod>, and <KubernetesSecret>Secrets</KubernetesSecret>.
+The gateway reuses the <RcManager>manager</RcManager> image unless `dataPlaneGateway.image.*` is set. When `dataPlaneGateway.rbac.create` is enabled, its RBAC grants read-only access to Workspaces, <KubernetesPod>Pods</KubernetesPod>, and <KubernetesSecret>Secrets</KubernetesSecret>.
 
-### SPIFFE identity
+### SPIFFE identity {#spiffe-identity}
 
-The gateway and the <RcWorkspacePod>Workspace Pods</RcWorkspacePod> prove their identity with SPIFFE. `dataPlaneGateway.spiffe.mode` selects how the gateway gets its identity:
+`dataPlaneGateway.spiffe.mode` controls how the gateway obtains its SPIFFE identity:
 
-| Mode | The gateway mounts | Use it when |
+| Mode | Mounted in gateway Pod | When to use |
 | --- | --- | --- |
-| `csi` (default) | The `csi.spiffe.io` Workload API socket at `spiffe.socketDir`/`spiffe.socketFile` | SPIRE runs with its <KubernetesCSI>CSI driver</KubernetesCSI> on the gateway's <KubernetesNode>nodes</KubernetesNode> |
-| `podCertificate` | A projected Pod certificate and ClusterTrustBundle at `spiffe.socketDir`. Needs `spiffe.podCertificateSigner` and `spiffe.trustDomain`. | <TechKata>Kata</TechKata> Workspaces, or you prefer <Kubernetes /> Pod certificates |
-| `none` | Nothing | You give the gateway its credentials another way |
+| `csi` (default) | `csi.spiffe.io` Workload API socket at `spiffe.socketDir`/`spiffe.socketFile` | SPIRE and its <KubernetesCSI>CSI driver</KubernetesCSI> run on gateway <KubernetesNode>nodes</KubernetesNode> |
+| `podCertificate` | Projected Pod certificate and ClusterTrustBundle at `spiffe.socketDir` (requires `spiffe.podCertificateSigner` and `spiffe.trustDomain`) | <TechKata>Kata</TechKata> Workspaces or <Kubernetes /> Pod certificates |
+| `none` | None | Credentials supplied externally |
 
-Set `dataPlaneGateway.spiffe.trustDomain` to your trust domain. The default `cluster.example.com` is a placeholder.
+Required configuration details:
 
-The manager must also know the gateway's identity. Set `managerConfig.config.dataPlane.gatewaySPIFFEID` to the gateway's SPIFFE ID. With the `ClusterSPIFFEID` objects of this chart, that is `spiffe://<trust domain>/ns/<release namespace>/sa/<release>-data-plane-gateway` ([`templates/spire-clusterspiffeids.yaml`](../../../../charts/rc/templates/spire-clusterspiffeids.yaml)). For `podCertificate` mode, set `managerConfig.config.dataPlane.podCertificateSigner` too.
+- **Trust domain:** Replace the placeholder `dataPlaneGateway.spiffe.trustDomain` (`cluster.example.com`) with your cluster trust domain.
+- **Manager trust:** Set `managerConfig.config.dataPlane.gatewaySPIFFEID` to the gateway's SPIFFE ID. With this chart's `ClusterSPIFFEID` templates ([`templates/spire-clusterspiffeids.yaml`](../../../../charts/rc/templates/spire-clusterspiffeids.yaml)), that ID is `spiffe://<trust domain>/ns/<release namespace>/sa/<release>-data-plane-gateway`. In `podCertificate` mode, also set `managerConfig.config.dataPlane.podCertificateSigner`.
+- **`ClusterSPIFFEID` rendering:** Rendered for the gateway and datad-enabled <RcWorkspacePod>Workspace Pods</RcWorkspacePod> whenever `dataPlaneGateway.enabled: true` and either `dataPlaneGateway.spiffe.clusterSPIFFEIDs.enabled` or `spire.enabled` is `true`.
+- **`PodCertificateRequest` signer:** `dataPlaneGateway.spiffe.pcrSigner.enabled` deploys a SPIRE signer delivering X.509 identities as files for Kata microVMs.
 
-The chart renders `ClusterSPIFFEID` objects for the gateway and for the Pods of Workspaces with datad on when `dataPlaneGateway.enabled` is `true` and either `dataPlaneGateway.spiffe.clusterSPIFFEIDs.enabled` or `spire.enabled` is `true`.
-
-`dataPlaneGateway.spiffe.pcrSigner.enabled` deploys a SPIRE `PodCertificateRequest` signer. It lets Kata microVMs get X.509 identities as files.
-
-Example: gateway in `podCertificate` mode with the in-release SPIRE:
+Example using `podCertificate` mode with the bundled SPIRE subchart:
 
 ```yaml
 spire:
@@ -236,71 +228,69 @@ managerConfig:
       podCertificateSigner: spiffe.io/spire
 ```
 
-## Metrics
+## Metrics {#metrics}
+
+By default, metrics are served over HTTPS on `:8443` with <Kubernetes /> authentication and authorization ([Observability](../guide/operate/observability.md)).
 
 | Task | Values |
 | --- | --- |
-| Turn metrics off | `metrics.enabled: false` (the chart passes `--metrics-bind-address=0`) |
-| Plain HTTP metrics | `metrics.secure: false`, `metrics.bindAddress: ":8080"`, `metrics.port: 8080` |
+| Disable metrics | `metrics.enabled: false` (passes `--metrics-bind-address=0`) |
+| Serve plain HTTP metrics | `metrics.secure: false`, `metrics.bindAddress: ":8080"`, `metrics.port: 8080` |
 | <TechPrometheus /> Operator scraping | `metrics.serviceMonitor.enabled: true` |
 
-By default, metrics are served over HTTPS on `:8443` with <Kubernetes /> authentication and authorization. See [Observability](../guide/operate/observability.md) for the metrics rc exports.
+## Optional subcharts {#optional-subcharts}
 
-## Optional subcharts
-
-Every subchart is off by default. Turn one on with `<name>.enabled: true`. The values under each key go to that subchart. Versions are pinned in [`charts/rc/Chart.yaml`](../../../../charts/rc/Chart.yaml).
+All subcharts are disabled by default; enable with `<name>.enabled: true` and configure under `<name>`. Versions are pinned in [`charts/rc/Chart.yaml`](../../../../charts/rc/Chart.yaml).
 
 | Toggle | Installs | Related rc settings |
 | --- | --- | --- |
-| `node-feature-discovery.enabled` | Node Feature Discovery, which labels <KubernetesNode>nodes</KubernetesNode> such as `feature.node.kubernetes.io/kvm=true` | `kata-deploy.nodeSelector` |
-| `kata-deploy.enabled` | The <TechKata>Kata</TechKata> Cloud Hypervisor runtime (`clh-runtime-rs`) on nodes labeled `feature.node.kubernetes.io/kvm: "true"`, with a tuned Cloud Hypervisor drop-in | `docker.runtimeClass`, a `kata-*` <RcRuntimeDefinition /> |
-| `spire.enabled` | SPIRE Server, Controller Manager, Agent, and the `csi.spiffe.io` driver for datad identities | `dataPlaneGateway.spiffe.*`, `dataPlane.*` |
-| `topolvm.enabled` | TopoLVM, node-local LVM with raw `Block` volumes and cloning | `defaults.workspace.storage`, `docker.storageClass` |
-| `tns-csi-driver.enabled` | TrueNAS iSCSI and NVMe-oF <KubernetesCSI>CSI driver</KubernetesCSI> with raw `Block` volumes | Same as above |
+| `node-feature-discovery.enabled` | Node Feature Discovery (labels <KubernetesNode>nodes</KubernetesNode> such as `feature.node.kubernetes.io/kvm=true`) | `kata-deploy.nodeSelector` |
+| `kata-deploy.enabled` | <TechKata>Kata</TechKata> Cloud Hypervisor runtime (`clh-runtime-rs`) on `feature.node.kubernetes.io/kvm: "true"` nodes with a tuned drop-in | `docker.runtimeClass`, `kata-*` <RcRuntimeDefinition /> |
+| `spire.enabled` | SPIRE Server, Controller Manager, Agent, and `csi.spiffe.io` driver for datad identities | `dataPlaneGateway.spiffe.*`, `dataPlane.*` |
+| `topolvm.enabled` | TopoLVM node-local LVM supporting raw `Block` volumes and cloning | `defaults.workspace.storage`, `docker.storageClass` |
+| `tns-csi-driver.enabled` | TrueNAS iSCSI / NVMe-oF <KubernetesCSI>CSI driver</KubernetesCSI> supporting raw `Block` volumes | Same as above |
 | `csi-driver-nfs.enabled` | NFS CSI driver for shared filesystem storage | Same as above |
 
-The chart's defaults already include the `kata-deploy` shim settings and the placement of the SPIRE agent and CSI driver. The SPIRE <KubernetesCRD>CRDs</KubernetesCRD> are in `charts/rc/crds/`, Helm's CRD directory: Helm installs them on the first install but does not upgrade them.
+Chart defaults preconfigure `kata-deploy` shim settings and SPIRE agent/CSI placement. SPIRE <KubernetesCRD>CRDs</KubernetesCRD> live in Helm's `charts/rc/crds/` directory: Helm installs them on initial install and does not upgrade them automatically.
 
-## Presets
+## Presets {#presets}
 
-[`charts/rc/examples/`](../../../../charts/rc/examples/) holds values files for common clusters. Use one with `-f` as a starting point.
+Ready-to-adapt values files in [`charts/rc/examples/`](../../../../charts/rc/examples/):
 
-| File | For | What it sets |
+| File | Target cluster | Key settings |
 | --- | --- | --- |
-| [`values-kind.yaml`](../../../../charts/rc/examples/values-kind.yaml) | A local Kind or single-node development cluster | No cloud dependencies, metrics off, no leader election, small resources, shorter lifecycle timeouts, lazy <TechDocker /> without the unsafe `runc` gate, and a host-path <KubernetesStorageClass /> for homes and environments. |
-| [`values-baremetal-kata.yaml`](../../../../charts/rc/examples/values-baremetal-kata.yaml) | Bare metal with <TechKata>Kata</TechKata> already installed | Kata (`kata-clh-runtime-rs`) for Docker, raw `Block` volumes, lazy Docker-in-Docker, and `podLevelResources: true`. |
-| [`values-baremetal-full-stack.yaml`](../../../../charts/rc/examples/values-baremetal-full-stack.yaml) | Bare metal, everything in one release | Node Feature Discovery, `kata-deploy`, SPIRE, `ClusterSPIFFEID`s, the `PodCertificateRequest` signer, and the gateway in `podCertificate` mode. Kata is the default RuntimeClass, with Docker on and `Block` storage. |
-| [`values-sysbox-dra-gpu.yaml`](../../../../charts/rc/examples/values-sysbox-dra-gpu.yaml) | <TechSysbox /> with <KubernetesDRA /> GPUs | Unprivileged Docker-in-Docker on `sysbox-runc`, `gpu.mode: DRA`, and a <RcRuntimeDefinition /> that routes GPU workloads to GPU nodes. |
-| [`values-eks-production.yaml`](../../../../charts/rc/examples/values-eks-production.yaml) | A production cloud cluster with Kata and <TechGvisor /> nodes | Two replicas, a private registry, an IAM role annotation, <TechS3 /> archiving with per-runtime rollouts, bounded Kopia resources, the gateway in `podCertificate` mode, and OTLP export variables. |
+| [`values-kind.yaml`](../../../../charts/rc/examples/values-kind.yaml) | Local Kind or single-node dev | No cloud dependencies, metrics off, no leader election, minimal resources, shorter timeouts, lazy <TechDocker /> without the unsafe `runc` gate, host-path <KubernetesStorageClass /> |
+| [`values-baremetal-kata.yaml`](../../../../charts/rc/examples/values-baremetal-kata.yaml) | Bare metal with existing <TechKata>Kata</TechKata> | Kata (`kata-clh-runtime-rs`) for Docker, raw `Block` volumes, lazy Docker-in-Docker, `podLevelResources: true` |
+| [`values-baremetal-full-stack.yaml`](../../../../charts/rc/examples/values-baremetal-full-stack.yaml) | Bare metal all-in-one release | Node Feature Discovery, `kata-deploy`, SPIRE, `ClusterSPIFFEID`s, `PodCertificateRequest` signer, gateway in `podCertificate` mode, Kata default RuntimeClass with Docker and `Block` storage |
+| [`values-sysbox-dra-gpu.yaml`](../../../../charts/rc/examples/values-sysbox-dra-gpu.yaml) | <TechSysbox /> with <KubernetesDRA /> GPUs | Unprivileged Docker-in-Docker on `sysbox-runc`, `gpu.mode: DRA`, GPU node-routing <RcRuntimeDefinition /> |
+| [`values-eks-production.yaml`](../../../../charts/rc/examples/values-eks-production.yaml) | Production cloud with Kata and <TechGvisor /> | Two replicas, private registry, IAM role annotation, <TechS3 /> archiving with per-runtime rollouts, bounded Kopia resources, gateway in `podCertificate` mode, OTLP export variables |
 
 > [!WARNING]
-> `values-baremetal-full-stack.yaml` pins its runner, `rc-kube`, and `env-tools` images to `0.54.0`, older than the chart. The release tooling does not update this file. Replace the three image tags (and `defaults.workspace.image`) with your chart version before you use it.
+> `values-baremetal-full-stack.yaml` pins its runner, `rc-kube`, and `env-tools` images to `0.54.0` and is not bumped by release automation. Update all three tags (and `defaults.workspace.image`) to your chart version before installing.
 
-## CRD lifecycle
+## CRD lifecycle {#crd-lifecycle}
 
-The chart renders the rc <KubernetesCRD>CRDs</KubernetesCRD> as normal templates from `files/crds/` ([`templates/crds.yaml`](../../../../charts/rc/templates/crds.yaml)), not from Helm's `crds/` directory. So `helm upgrade` upgrades them too.
+The chart renders rc <KubernetesCRD>CRDs</KubernetesCRD> as normal templates from `files/crds/` ([`templates/crds.yaml`](../../../../charts/rc/templates/crds.yaml)) rather than Helm's `crds/` directory, so `helm upgrade` updates them automatically. Authoritative CRD sources live in `config/crd/bases/` and are synced into the chart by `hack/sync-helm-crds.sh`.
 
 | Value | Default | Description |
 | --- | --- | --- |
-| `crds.enabled` | `true` | Install and upgrade the rc CRDs with the release. Set `false` when you manage CRDs another way, for example `kubectl apply --server-side -f config/crd/bases/` or GitOps. |
-| `crds.keep` | `true` | Add `helm.sh/resource-policy: keep` to every CRD, so `helm uninstall` does not delete them. |
-
-The source of truth for the CRDs is `config/crd/bases/`. The release workflow copies them into the chart package with `hack/sync-helm-crds.sh`.
+| `crds.enabled` | `true` | Install and upgrade rc CRDs with the release. Set `false` when managing CRDs externally (e.g., `kubectl apply --server-side -f config/crd/bases/` or GitOps). |
+| `crds.keep` | `true` | Annotate every CRD with `helm.sh/resource-policy: keep` so `helm uninstall` retains them. |
 
 > [!WARNING]
-> If you set `crds.keep: false` and uninstall the release, <Kubernetes /> deletes the CRDs and every custom resource of those kinds, including <RcWorkspace>Workspaces</RcWorkspace>.
+> Uninstalling with `crds.keep: false` deletes the CRDs and every custom resource of those kinds in the cluster, including all <RcWorkspace>Workspaces</RcWorkspace>.
 
-## Uninstall
+## Uninstall {#uninstall}
 
 ```sh
 helm uninstall rc --namespace rc-system
 ```
 
-With `crds.keep: true`, the <KubernetesCRD>CRDs</KubernetesCRD> and all rc custom resources stay. Delete them yourself only when you mean to delete every <RcWorkspace />.
+When `crds.keep: true`, <KubernetesCRD>CRDs</KubernetesCRD> and all rc custom resources remain intact. Delete the CRDs manually only when you intend to remove every <RcWorkspace />.
 
-## See also
+## See also {#see-also}
 
-- [Helm values reference](../reference/helm-values.md): every value and its default.
-- [Installation](../guide/deploy/installation.md): the install walkthrough.
-- [Deployment Guide](../guide/deploy/README.md): choose runtimes, storage, and features.
-- [`charts/rc/README.md`](../../../../charts/rc/README.md): the chart's own README.
+- [Helm values reference](../reference/helm-values.md): complete value and default reference.
+- [Installation](../guide/deploy/installation.md): step-by-step installation guide.
+- [Deployment Guide](../guide/deploy/README.md): selecting runtimes, storage, and features.
+- [`charts/rc/README.md`](../../../../charts/rc/README.md): chart README.

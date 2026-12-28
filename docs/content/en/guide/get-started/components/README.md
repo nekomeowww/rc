@@ -24,17 +24,17 @@ const groups = [
   {
     id: 'control-plane',
     title: 'Control plane',
-    hint: 'Runs in the manager namespace, next to the Kubernetes API server.',
+    hint: 'Runs in the manager namespace alongside the Kubernetes API server.',
     icon: 'i-lucide-server-cog',
     items: [
       {
         icon: 'i-lucide-server-cog',
         name: 'rc-manager',
-        role: 'The controllers that turn rc resources into Pods, PVCs, Jobs, and Secrets.',
+        role: 'Control-plane controllers that reconcile rc resources into Pods, PVCs, Jobs, and Secrets.',
         kind: 'binary',
         path: 'cmd/rc-manager',
-        does: 'Runs the controllers of the `configs`, `workspaces`, `repositories`, and `devices` API groups. Reads cluster-wide defaults from the `rc-manager-config` ConfigMap, with manager flags on top. It registers no admission webhooks: the CRD schemas and the controllers validate, and problems show as status conditions.',
-        talks: 'The Kubernetes API server. Workspace Pods, through Pod exec and the `rc-kube` process bridge. The needy daemon, with an admin token. S3 and STS when archiving is on.',
+        does: 'Runs the controllers for the `configs`, `workspaces`, `repositories`, and `devices` API groups. Reads cluster-wide defaults from the `rc-manager-config` ConfigMap, with manager CLI flags taking precedence. Registers no admission webhooks; validation is handled by CRD schemas and controllers, with errors reported as status conditions.',
+        talks: 'The Kubernetes API server; Workspace Pods via Pod exec and the `rc-kube` process bridge; the needy daemon using an admin token; and S3 and STS when storage archiving is enabled.',
         links: [
           { text: 'Components: rc-manager', link: '../../../configuration/components.md#rc-manager' },
           { text: 'Manager config', link: '../../../configuration/manager-config.md' },
@@ -44,11 +44,11 @@ const groups = [
       {
         icon: 'i-lucide-shield-check',
         name: 'Sandbox Gateway',
-        role: 'The public entry point for E2B, OpenSandbox, and SSH clients. Optional.',
+        role: 'Optional public entry point for E2B, OpenSandbox, and SSH clients.',
         kind: 'package',
         path: 'internal/datad/gateway',
-        does: 'Checks the Workspace access token (or a signed `/files` URL), finds the Workspace Pod, and forwards the request over mTLS. It is its own Deployment, `<release>-data-plane-gateway`, and runs the manager image as `/manager data-plane-gateway`.',
-        talks: 'Clients on HTTP, SSH, or one TLS port. The Kubernetes API server, read-only. The `datad` servers in Workspace Pods, which accept only the gateway\'s SPIFFE ID.',
+        does: 'Validates Workspace access tokens (or signed `/files` URLs), resolves the target Workspace Pod, and proxies requests over mTLS. Deployed as a separate Deployment (`<release>-data-plane-gateway`) running the manager image with `/manager data-plane-gateway`.',
+        talks: 'External clients over HTTP, SSH, or a multiplexed TLS port; the Kubernetes API server (read-only); and `datad` servers inside Workspace Pods, which accept only the gateway\'s SPIFFE ID.',
         links: [
           { text: 'datad prerequisites', link: '../../connect/data-plane.md' },
           { text: 'Sandbox Gateway & mTLS', link: '../../operate/security/sandbox-gateway.md' },
@@ -58,11 +58,11 @@ const groups = [
       {
         icon: 'i-lucide-bot',
         name: 'Actor',
-        role: 'Places needy on Kubernetes: one daemon per namespace and one runner Pod per Actor.',
+        role: 'Schedules needy on Kubernetes: one daemon per namespace and one runner Pod per Actor.',
         kind: 'package',
         path: 'internal/objects/workspaces/needy',
-        does: 'needy runs a driving program, such as a coding agent, in a Firecracker VM with no network interface. rc builds the daemon, bridge, and runner Pods. The controllers are in `internal/controllers/needy`, and `pkg/needy` is rc\'s client of the daemon API. Off while `needy.image` is empty.',
-        talks: 'Runners dial the daemon. The manager calls the daemon. The Actor\'s commands go to executor Workspaces.',
+        does: 'needy executes a driving program, such as a coding agent, inside a networkless Firecracker VM. rc builds the daemon, bridge, and runner Pods, backed by controllers in `internal/controllers/needy` and the daemon API client in `pkg/needy`. Disabled when `needy.image` is empty.',
+        talks: 'Runner Pods dial the daemon, the manager calls the daemon API, and Actor commands dispatch to executor Workspaces.',
         links: [
           { text: 'Components: needy Actors', link: '../../../configuration/components.md#needy-actors' },
           { text: 'Actor reference', link: '../../../reference/crds/workspaces/actor.md' },
@@ -71,11 +71,11 @@ const groups = [
       {
         icon: 'i-lucide-archive',
         name: 'Storage archive',
-        role: 'Saves the home of a stopped Workspace and restores it.',
+        role: 'Archives the home volume of a stopped Workspace and restores it on restart.',
         kind: 'package',
         path: 'internal/objects/workspaces/archive',
-        does: 'Plans archives in three formats: `kopia` (file-level snapshots in S3), `ext4-block` (allocated ext4 blocks, compressed, in S3), and `volume-snapshot` (CSI VolumeSnapshots). `s3archive` is the only package that links the AWS SDK.',
-        talks: 'The manager creates archive and restore Jobs. The Jobs write to S3 with prefix-scoped STS credentials. `volume-snapshot` uses your CSI driver.',
+        does: 'Plans archive and restore workflows across three formats: `kopia` (file-level snapshots in S3), `ext4-block` (compressed allocated ext4 blocks in S3), and `volume-snapshot` (CSI VolumeSnapshots). `s3archive` is the only package in the repository that links the AWS SDK.',
+        talks: 'The manager creates archive and restore Jobs. S3 Jobs write using prefix-scoped STS credentials; `volume-snapshot` relies on the cluster\'s CSI driver.',
         links: [
           { text: 'Storage archive', link: '../../operate/storage-archive.md' },
         ],
@@ -83,11 +83,11 @@ const groups = [
       {
         icon: 'i-lucide-microchip',
         name: 'Resource & GPU',
-        role: 'Decides how a GPU request reaches the Workspace Pod.',
+        role: 'Translates Workspace GPU requests into Pod resource or DRA specifications.',
         kind: 'package',
         path: 'internal/objects/workspaces/gpu.go',
-        does: 'With `gpu.mode: Extended`, the Pod requests extended resources such as `nvidia.com/gpu`, for the NVIDIA device plugin or HAMi. With `DRA`, the Workspace owns a ResourceClaimTemplate (`pkg/k8s/resourceclaim`).',
-        talks: 'Your GPU device plugin or DRA driver. The `gpu-cdi` Module when the Docker sidecar gets a GPU.',
+        does: 'Under `gpu.mode: Extended`, requests extended resources such as `nvidia.com/gpu` for the NVIDIA device plugin or HAMi. Under `DRA`, creates a Workspace-owned ResourceClaimTemplate via `pkg/k8s/resourceclaim`.',
+        talks: 'The cluster\'s GPU device plugin or DRA driver, and the `gpu-cdi` Module when GPUs are passed through to the Docker sidecar.',
         links: [
           { text: 'GPUs', link: '../../deploy/features/gpu.md' },
         ],
@@ -97,18 +97,18 @@ const groups = [
   {
     id: 'in-the-pod',
     title: 'In the Pod',
-    hint: 'Runs inside each Workspace or Device Pod, in user namespaces.',
+    hint: 'Runs inside each Workspace or Device Pod within user namespaces.',
     icon: 'i-lucide-box',
     items: [
       {
         icon: 'i-lucide-gauge',
         name: 'Pod supervisor',
         code: 'rc-kube',
-        role: 'The in-Pod daemon: processes, Modules, health, and lifecycle.',
+        role: 'In-Pod runtime daemon managing processes, Modules, health checks, and lifecycle hooks.',
         kind: 'binary',
         path: 'cmd/rc-kube',
-        does: 'The entry point of every Linux Workspace Pod and Device Pod. It reads the Pod Manifest and runs the Modules of its container: the process supervisor, lifecycle actions, shell activation, edit sessions, and the health listener. In the Docker sidecar it runs the `docker` and `gpu-cdi` Modules. `rc-kube modules --probe` reports what the Pod really provides.',
-        talks: 'A local control socket. The manager and `rcctl` reach it through Pod exec (`rc-kube process ...`). It comes from `runtime.rcKubeImage` as an ImageVolume, so the runner image needs no changes.',
+        does: 'Serves as the entry point for every Linux Workspace Pod and Device Pod. Reads the Pod Manifest and runs the Modules assigned to its container: process supervision, lifecycle actions, shell activation, edit sessions, and the health listener. In the Docker sidecar, it runs the `docker` and `gpu-cdi` Modules. `rc-kube modules --probe` reports the capabilities active in the Pod.',
+        talks: 'Listens on a local control socket reached by the manager and `rcctl` via Pod exec (`rc-kube process ...`). Mounted read-only from `runtime.rcKubeImage` via an ImageVolume so runner images need no modifications.',
         links: [
           { text: 'Components: rc-kube', link: '../../../configuration/components.md#rc-kube' },
           { text: 'rc-kube reference', link: '../../../reference/cli/rc-kube.md' },
@@ -121,8 +121,8 @@ const groups = [
         role: 'Detects, plans, builds, and activates EnvSpecs.',
         kind: 'module',
         path: 'enva',
-        does: 'A separate Go module that imports nothing from rc. It detects toolchains in a repository, plans what to install, runs the steps, captures the changed files as OCI layers, and activates environments in shells. It runs inside `rc-kube`: `rc-kube env build` (prepare, run, publish in a build Pod), `rc-kube env propose`, and the `enva` command (`enva shell`, `enva run`).',
-        talks: '`rcctl env build`, `edit`, and `commit` start it through the manager. It pushes layers to an OCI registry and writes a BuildResult that the controller reads.',
+        does: 'A standalone Go module with zero imports from rc. Detects repository toolchains, plans installations, executes build steps, captures filesystem diffs as OCI layers, and activates environments in shells. Invoked inside `rc-kube` via `rc-kube env build` (prepare, run, and publish stages in a build Pod), `rc-kube env propose`, and the `enva` subcommands (`enva shell`, `enva run`).',
+        talks: 'Triggered through the manager by `rcctl env build`, `edit`, and `commit`. Pushes layers to an OCI registry and writes a BuildResult read by the controller.',
         links: [
           { text: 'Environments', link: '../../environments/README.md' },
         ],
@@ -131,11 +131,11 @@ const groups = [
         icon: 'i-lucide-radio-tower',
         name: 'Sandbox servers',
         code: 'datad',
-        role: 'The in-Pod side of datad: E2B envd, OpenSandbox execd, SSH, and device servers.',
+        role: 'In-Pod half of datad serving E2B envd, OpenSandbox execd, SSH, and Device endpoints.',
         kind: 'package',
         path: 'internal/datad',
-        does: 'Pod-side servers that run as `rc-kube` Modules: `envdserver` (E2B `envd`), `execdserver` (OpenSandbox `execd`), `sshserver` (shell, exec, PTY, SFTP, port forwarding), and `deviceserver` (Device lifecycle and hardware). `dataplane` wires their SPIFFE identity and listeners. The manager-side half is the Sandbox Gateway.',
-        talks: 'The gateway, over mTLS, on ports `49983` (envd), `44772` (execd), and `2222` (SSH). Commands run through the `rc-kube` supervisor. Runs only when the Workspace has `spec.dataPlane.enabled`.',
+        does: 'Pod-side servers hosted as `rc-kube` Modules: `envdserver` (E2B `envd`), `execdserver` (OpenSandbox `execd`), `sshserver` (shell, exec, PTY, SFTP, and port forwarding), and `deviceserver` (Device lifecycle and hardware). `dataplane` configures their SPIFFE workload identity and listeners; the manager-side counterpart is the Sandbox Gateway.',
+        talks: 'Accepts mTLS traffic from the Sandbox Gateway on ports `49983` (envd), `44772` (execd), and `2222` (SSH), dispatching commands through the `rc-kube` supervisor. Active only when `spec.dataPlane.enabled` is set on the Workspace.',
         links: [
           { text: 'Connect to a Workspace', link: '../../connect/README.md' },
           { text: 'E2B SDK', link: '../../connect/e2b.md' },
@@ -147,11 +147,11 @@ const groups = [
         icon: 'i-lucide-hard-drive',
         name: 'Block filesystem',
         code: 'blockdev',
-        role: 'Formats, mounts, and grows ext4 on raw Block PVCs.',
+        role: 'Formats, mounts, and resizes ext4 filesystems on raw Block PVCs.',
         kind: 'package',
         path: 'pkg/blockdev',
-        does: 'ext4 format, mount, resize, and unmount helpers for raw Block devices, such as virtio-blk inside Kata microVMs. `rc-kube mount-block` (`internal/rckube/blockmount`) runs in a native sidecar: it formats a blank device, grows the filesystem, mounts it, and holds the mount until the Pod stops.',
-        talks: 'kubelet attaches the raw device. The other containers see the mount through mount propagation. The sidecar is privileged.',
+        does: 'Provides ext4 format, mount, resize, and unmount operations for raw Block devices such as `virtio-blk` disks inside Kata microVMs. `rc-kube mount-block` (`internal/rckube/blockmount`) runs as a native sidecar that formats blank volumes, expands filesystems, and holds the mount until Pod termination.',
+        talks: 'Operates on raw devices attached by kubelet and exposes the filesystem to sibling containers via mount propagation. Requires a privileged sidecar container.',
         links: [
           { text: 'How a Block volume is mounted', link: '../../operate/storage-volumes.md#how-a-block-volume-is-mounted' },
         ],
@@ -159,11 +159,11 @@ const groups = [
       {
         icon: 'i-lucide-container',
         name: 'Docker (DinD)',
-        role: 'Runs dockerd next to the Workspace, started on first use in lazy mode.',
+        role: 'Supervises dockerd in a sidecar, with optional lazy startup on first socket connection.',
         kind: 'package',
         path: 'internal/rckube/dockerd',
-        does: 'The `docker` Module of the Docker sidecar. It checks that the Pod provides the decided Docker mode, runs `dockerd`, and restarts it when it exits. In lazy mode it binds the Docker socket at once and starts `dockerd` on the first client connection.',
-        talks: 'Workspace processes, through the Docker socket. The `gpu-cdi` Module, when the sidecar gets a GPU.',
+        does: 'Implements the `docker` Module inside the Docker sidecar. Verifies the resolved Docker mode, runs `dockerd`, and restarts it on exit. In lazy mode, binds the Docker socket immediately and starts `dockerd` on the first client connection.',
+        talks: 'Serves Workspace processes over the Docker socket and coordinates with the `gpu-cdi` Module when a GPU is assigned to the sidecar.',
         links: [
           { text: 'Docker', link: '../../deploy/features/docker.md' },
         ],
@@ -171,11 +171,11 @@ const groups = [
       {
         icon: 'i-lucide-cpu',
         name: 'Docker with GPU',
-        role: 'Lets nested Docker containers use the Pod\'s GPUs.',
+        role: 'Exposes Pod GPUs to nested Docker containers through CDI.',
         kind: 'package',
         path: 'internal/rckube/gpucdi',
-        does: 'The `gpu-cdi` Module of the Docker sidecar. It confirms the NVIDIA device nodes and writes a CNCF CDI spec with `pkg/cdi/dind/nvidia`. It runs only when the Pod Manifest gives the sidecar a GPU.',
-        talks: '`dockerd`, which reads the CDI spec.',
+        does: 'Implements the `gpu-cdi` Module in the Docker sidecar. Verifies NVIDIA device nodes and generates a CNCF CDI specification using `pkg/cdi/dind/nvidia`. Runs only when the Pod Manifest assigns a GPU to the sidecar.',
+        talks: 'Generates the CDI specification consumed by `dockerd`.',
         links: [
           { text: 'GPUs', link: '../../deploy/features/gpu.md' },
         ],
@@ -183,11 +183,11 @@ const groups = [
       {
         icon: 'i-lucide-memory-stick',
         name: 'LXCFS',
-        role: 'Shows a runc Workspace its own memory, CPUs, uptime, and load.',
+        role: 'Exposes container-scoped memory, CPU, uptime, and load views inside runc Workspaces.',
         kind: 'integration',
         path: 'internal/k8s/podspec/volumes_lxcfs.go',
-        does: 'rc does not install LXCFS. When `runtime.lxcfsDir` is set, the manager mounts the LXCFS copies of `/proc` and `/sys` files into Linux `runc` Workspace Pods with `hostPath` volumes.',
-        talks: 'The LXCFS daemon that you run on each `runc` node.',
+        does: 'rc does not install LXCFS itself. When `runtime.lxcfsDir` is configured, the manager mounts LXCFS-virtualized `/proc` and `/sys` files into Linux `runc` Workspace Pods via `hostPath` volumes.',
+        talks: 'Connects to the LXCFS daemon managed on each `runc` node.',
         links: [
           { text: 'LXCFS', link: '../../deploy/features/lxcfs.md' },
         ],
@@ -195,11 +195,11 @@ const groups = [
       {
         icon: 'i-lucide-smartphone',
         name: 'x86sim',
-        role: 'Drives the rootless x86sim Apple simulator in Device Pods.',
+        role: 'Drives rootless x86sim Apple simulators inside Device Pods.',
         kind: 'package',
         path: 'pkg/x86sim',
-        does: 'Typed command builders, state and cache helpers, and a process-boundary client for the `x86sim` CLI. The `device` Module (`internal/datad/deviceserver`) uses it to boot the guest and serve the lifecycle and hardware services.',
-        talks: 'The `x86sim` binary in the Device Pod. The manager calls the lifecycle service.',
+        does: 'Provides typed command builders, state and cache helpers, and a process-boundary client for the `x86sim` CLI. The `device` Module (`internal/datad/deviceserver`) uses it to boot guests and expose lifecycle and hardware endpoints.',
+        talks: 'Invokes the `x86sim` binary inside the Device Pod; the manager calls the Pod\'s lifecycle service.',
         links: [
           { text: 'Device reference', link: '../../../reference/crds/devices/device.md' },
           { text: 'DeviceDefinition reference', link: '../../../reference/crds/devices/device-definition.md' },
@@ -210,17 +210,17 @@ const groups = [
   {
     id: 'client',
     title: 'Client',
-    hint: 'Runs on a user or CI machine. Not deployed to the cluster.',
+    hint: 'Runs on developer workstations or CI runners; not deployed to the cluster.',
     icon: 'i-lucide-laptop',
     items: [
       {
         icon: 'i-lucide-terminal',
         name: 'rcctl',
-        role: 'The command line tool for users, agents, and operators.',
+        role: 'Command-line interface for developers, coding agents, and cluster operators.',
         kind: 'binary',
         path: 'cmd/rcctl',
-        does: 'Creates and manages Workspaces, Environments, Repositories, Worktrees, Credentials, Devices, and executions. `rcctl doctor` audits a cluster read-only.',
-        talks: 'The Kubernetes API server, with your kubeconfig. Workspace Pods, through Pod exec and the `rc-kube` process bridge, so it needs no gateway.',
+        does: 'Creates and manages Workspaces, Environments, Repositories, Worktrees, Credentials, Devices, and executions. Includes `rcctl doctor` for read-only cluster diagnostics.',
+        talks: 'Connects to the Kubernetes API server with your kubeconfig and reaches Workspace Pods over Pod exec via the `rc-kube` process bridge, without requiring the Sandbox Gateway.',
         links: [
           { text: 'rcctl', link: '../../cli/README.md' },
           { text: 'rcctl reference', link: '../../../reference/cli/rcctl.md' },
@@ -232,17 +232,17 @@ const groups = [
   {
     id: 'libraries',
     title: 'Libraries',
-    hint: 'Packages under `pkg/` that contributors meet often.',
+    hint: 'Shared packages under `pkg/` frequently encountered by contributors.',
     icon: 'i-lucide-library',
     items: [
       {
         icon: 'i-lucide-workflow',
         name: 'reconcilex',
-        role: 'Runs every rc controller as a table of phases.',
+        role: 'Phase-table reconciliation framework powering every rc controller.',
         kind: 'package',
         path: 'pkg/k8s/reconcilex',
-        does: 'A controller declares a condition set and a phase table. Each pass reads from the cache, runs each phase\'s Observe step, runs Act only when its needs are healthy, derives Ready, and writes status once.',
-        talks: 'controller-runtime. Every controller under `internal/controllers` uses it.',
+        does: 'Each controller declares a condition set and a phase table. Every pass reads from the cache, runs each phase\'s Observe step, executes Act only when dependencies are healthy, derives Ready, and writes status once.',
+        talks: 'Built on `controller-runtime` and used by every controller under `internal/controllers`.',
         links: [
           { text: 'reconcilex README', link: 'https://github.com/nekomeowww/rc/blob/main/pkg/k8s/reconcilex/README.md' },
           { text: 'reconcilex', link: '../../../developer/tools/reconcilex.md' },
@@ -251,11 +251,11 @@ const groups = [
       {
         icon: 'i-lucide-sliders-horizontal',
         name: 'cfval',
-        role: 'Typed configuration values that keep their origin.',
+        role: 'Typed configuration values that track their provenance.',
         kind: 'package',
         path: 'pkg/cfval',
-        does: 'Picks a value from layers (default, explicit, observed) and remembers where it came from. The `cfvalgen` generator writes the field code.',
-        talks: 'The manager configuration (`internal/managerconfig`) and the manager flags.',
+        does: 'Resolves values across configuration layers (default, explicit, observed) while preserving origin metadata. The `cfvalgen` code generator produces the field boilerplate.',
+        talks: 'Used by manager configuration (`internal/managerconfig`) and CLI flag resolution.',
         links: [
           { text: 'cfval README', link: 'https://github.com/nekomeowww/rc/blob/main/pkg/cfval/README.md' },
           { text: 'Manager config', link: '../../../configuration/manager-config.md' },
@@ -264,11 +264,11 @@ const groups = [
       {
         icon: 'i-lucide-tags',
         name: 'metadatagen',
-        role: 'Generates label and annotation code and docs from one registry.',
+        role: 'Generates label and annotation constants, catalogs, and docs from a single registry.',
         kind: 'package',
         path: 'pkg/metadatagen',
-        does: 'Loads the YAML registry in `apis/metadata` and generates Go constants, metadata catalogs, and the Markdown reference page. Runs in `make generate`.',
-        talks: '`apis/kubernetes/metadata`, which the rest of rc imports.',
+        does: 'Loads the YAML registry in `apis/metadata` and generates Go constants, metadata catalogs, and the Markdown reference page as part of `make generate`.',
+        talks: 'Outputs `apis/kubernetes/metadata`, which packages across rc import.',
         links: [
           { text: 'Labels and annotations', link: '../../../reference/labels-and-annotations.md' },
         ],
@@ -276,11 +276,11 @@ const groups = [
       {
         icon: 'i-lucide-book-text',
         name: 'refdoc',
-        role: 'Renders the Reference pages of this site.',
+        role: 'Generates the Reference documentation pages for this site.',
         kind: 'package',
         path: 'pkg/refdoc',
-        does: 'Markdown helpers that are safe for VitePress, plus `crddoc` (CRD schemas), `clidoc` (cobra command trees), and `helmdoc` (`values.yaml` comments). Runs in `make docs-reference`.',
-        talks: 'The CRDs, the three binaries\' commands, and the Helm chart.',
+        does: 'Provides VitePress-safe Markdown helpers alongside `crddoc` (CRD schemas), `clidoc` (cobra command trees), and `helmdoc` (`values.yaml` comments), invoked by `make docs-reference`.',
+        talks: 'Reads CRD schemas, the command trees of the three binaries, and the Helm chart.',
         links: [
           { text: 'Reference', link: '../../../reference/README.md' },
         ],
@@ -288,11 +288,11 @@ const groups = [
       {
         icon: 'i-lucide-package',
         name: 'cdi/dind/nvidia',
-        role: 'Generates a CDI spec for NVIDIA GPUs inside Docker-in-Docker.',
+        role: 'Zero-CGo CDI spec generator for NVIDIA GPUs inside Docker-in-Docker.',
         kind: 'package',
         path: 'pkg/cdi/dind/nvidia',
-        does: 'Finds NVIDIA devices, driver libraries, and HAMi vGPU files in the Docker sidecar, and writes a CNCF CDI spec (by default `/etc/cdi/nvidia.yaml`). No CGo.',
-        talks: 'The `gpu-cdi` Module calls it.',
+        does: 'Discovers NVIDIA device nodes, driver libraries, and HAMi vGPU files inside the Docker sidecar and writes a CNCF CDI specification (defaulting to `/etc/cdi/nvidia.yaml`) without CGo.',
+        talks: 'Invoked by the `gpu-cdi` Module.',
         links: [
           { text: 'GPUs', link: '../../deploy/features/gpu.md' },
         ],
@@ -325,7 +325,7 @@ provideMermaidDetails({
 
 # Components
 
-rc is a few programs and a set of libraries. This page names each one, says where it runs, and says what it talks to. To install and configure the deployed parts, see [Components](../../../configuration/components.md). For how the parts work together in a typical flow, see the [Overview](../README.md#how-the-pieces-fit).
+`rc` consists of three binaries (`rc-manager`, `rc-kube`, and `rcctl`) together with focused Go packages spanning the control plane, user Pods, and shared libraries. For deployment and configuration details, see [Components](../../../configuration/components.md); for how resources collaborate in a typical workflow, see the [Overview](../README.md#how-the-pieces-fit).
 
 ## Where each component runs {#where-each-component-runs}
 
@@ -373,8 +373,8 @@ flowchart TB
 
 ## All components {#all-components}
 
-Select a card, or a node in the diagram above, to see what the component does, what talks to it, and where to read more.
+Select any card below—or any node in the diagram above—to inspect its responsibilities, communication paths, and related documentation.
 
 <ComponentGrid :groups="groups" :labels="labels" :source-base="sourceBase" />
 
-E2B and <TechOpenSandbox /> SDKs and <TechSSH /> clients are not part of rc. They reach <RcWorkspace>Workspaces</RcWorkspace> through the <RcSandboxGateway />. Other packages under `pkg/` are listed in [`AGENTS.md`](../../../../../../AGENTS.md).
+External clients such as the <TechE2B /> and <TechOpenSandbox /> SDKs and <TechSSH /> tools are not part of `rc`; they reach <RcWorkspace>Workspaces</RcWorkspace> through the <RcSandboxGateway />. Additional shared packages under `pkg/` are cataloged in [`AGENTS.md`](../../../../../../AGENTS.md).

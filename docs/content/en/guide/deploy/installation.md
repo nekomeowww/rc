@@ -1,12 +1,10 @@
 # Installation
 
-This page helps you install `rc` on a <Kubernetes /> cluster and check that it works.
-
-Use it when you set up `rc` for the first time. It covers the <TechHelm>Helm chart</TechHelm> (recommended), the Kustomize manifests, a smoke test, the `rcctl` CLI, Agent Skills, a local Kind cluster, development builds, and uninstall. To choose runtimes, storage, <TechS3 /> archival, the <RcSandboxGateway />, or <RcWorkspaceWarmPool>warm pools</RcWorkspaceWarmPool> first, read the [Deployment Guide](README.md).
+Install `rc` on a <Kubernetes /> cluster with the <TechHelm>Helm chart</TechHelm> (recommended) or Kustomize, verify with a smoke <RcWorkspace />, and set up <Rcctl /> and Agent Skills. To plan runtimes, storage modes, <TechS3 /> archival, the <RcSandboxGateway />, or <RcWorkspaceWarmPool>warm pools</RcWorkspaceWarmPool> first, see the [Deployment Guide](README.md).
 
 ## Prerequisites {#prerequisites}
 
-Run these read-only checks from your machine before you install.
+Run these read-only checks before installing.
 
 <Prerequisites check="kubectl version
 kubectl get nodes -o wide
@@ -15,48 +13,48 @@ helm version
 kubectl auth can-i create customresourcedefinitions">
 <Prerequisite title="Kubernetes 1.35 or later" command="kubectl version">
 
-The server version must meet the [Support Matrix](support-matrix.md#kubernetes-and-cluster-requirements). <TechLinux /> <KubernetesNode>nodes</KubernetesNode> must support `ImageVolume`, because `rc` mounts `rc-kube`, `tini`, and `env-tools` into <KubernetesPod>Pods</KubernetesPod> as <KubernetesImageVolume>image volumes</KubernetesImageVolume>. There is no fallback.
+The server version must meet the [Support Matrix](support-matrix.md#kubernetes-and-cluster-requirements). Every <TechLinux /> <KubernetesNode>node</KubernetesNode> must support `ImageVolume`: `rc` mounts <RcKube />, `tini`, and `env-tools` into <KubernetesPod>Pods</KubernetesPod> as <KubernetesImageVolume>image volumes</KubernetesImageVolume> with no fallback.
 
 </Prerequisite>
 <Prerequisite title="containerd 2.1 or later, or CRI-O with ImageVolume, on every Linux node" command="kubectl get nodes -o wide">
 
-Read the `CONTAINER-RUNTIME` column.
+Check the `CONTAINER-RUNTIME` column.
 
 </Prerequisite>
 <Prerequisite title="A CSI StorageClass with Immediate binding and PVC cloning" command="kubectl get storageclass">
 
-`VOLUMEBINDINGMODE` must be `Immediate`. Cloning support is not shown here; check your <KubernetesCSI>CSI driver</KubernetesCSI>. See [StorageClass requirements](../operate/storage-volumes.md#storageclass-requirements).
+`VOLUMEBINDINGMODE` must be `Immediate`. Cloning support is not listed in `kubectl` output; verify it in your <KubernetesCSI>CSI driver</KubernetesCSI> documentation. See [StorageClass requirements](../operate/storage-volumes.md#storageclass-requirements).
 
 </Prerequisite>
 <Prerequisite title="kubectl and Helm on your machine" command="kubectl version --client
 helm version">
 
-Helm is only needed for a <TechHelm /> install.
+Required only for <TechHelm /> installations.
 
 </Prerequisite>
 <Prerequisite title="Permission to install CRDs and cluster RBAC" command="kubectl auth can-i create customresourcedefinitions">
 
-Prints `yes` for a cluster administrator.
+Returns `yes` for a cluster administrator.
 
 </Prerequisite>
 </Prerequisites>
 
 > [!WARNING]
-> A `StorageClass` with `volumeBindingMode: WaitForFirstConsumer` does not work. <RcWorkspace /> provisioning fails with `StorageReady=False` and reason `WaitForFirstConsumerUnsupported`. The default `standard` (`local-path`) class of Kind uses `WaitForFirstConsumer` and has no <KubernetesPVC /> cloning. For local tests, use [Try locally with Kind](#try-locally-with-kind).
+> A `StorageClass` with `volumeBindingMode: WaitForFirstConsumer` is unsupported. <RcWorkspace /> provisioning fails with `StorageReady=False` (`WaitForFirstConsumerUnsupported`). Kind's default `standard` (`local-path`) class uses `WaitForFirstConsumer` and lacks <KubernetesPVC /> cloning. For local clusters, use [Try locally with Kind](#try-locally-with-kind).
 
-On Linux, `rc` attaches <RcWorktree>Worktrees</RcWorktree> to a running Workspace without a Pod restart (Worktree hot-mount). It does this with a privileged mount helper and `hostPath` bind mounts.
+On <TechLinux />, `rc` attaches <RcWorktree>Worktrees</RcWorktree> to running Workspaces without restarting the Pod (Worktree hot-mount) via a privileged mount helper and `hostPath` bind mounts.
 
-## Install with Helm
+## Install with Helm {#install-with-helm}
 
-The `charts/rc` <TechHelm /> chart is the recommended install. It installs the `rc` <KubernetesCRD>CRDs</KubernetesCRD>, RBAC, the `rc-controller-manager` <KubernetesDeployment />, the `rc-manager-config` <KubernetesConfigMap />, and, optionally, the <RcSandboxGateway /> and community subcharts. [Helm Chart](../../configuration/helm.md) explains every part and value.
+The `charts/rc` <TechHelm /> chart installs the <KubernetesCRD>CRDs</KubernetesCRD>, RBAC, `rc-controller-manager` <KubernetesDeployment />, `rc-manager-config` <KubernetesConfigMap />, and optionally the <RcSandboxGateway /> and community subcharts. Full chart documentation: [Helm Chart](../../configuration/helm.md).
 
-### 1. Choose a values file
+### 1. Choose a values file {#_1-choose-a-values-file}
 
-Write your own values file (see the [Deployment Guide](README.md)), or start from a [Helm preset](README.md#start-from-a-helm-preset) in `charts/rc/examples/`.
+Author a values file (see the [Deployment Guide](README.md)) or start from a [Helm preset](README.md#start-from-a-helm-preset) in `charts/rc/examples/`.
 
-### 2. Install or upgrade the release
+### 2. Install or upgrade the release {#_2-install-or-upgrade-the-release}
 
-The chart is published at `oci://ghcr.io/nekomeowww/rc/charts/rc`:
+Install from the published OCI chart:
 
 ```sh
 helm upgrade --install rc oci://ghcr.io/nekomeowww/rc/charts/rc \
@@ -64,7 +62,7 @@ helm upgrade --install rc oci://ghcr.io/nekomeowww/rc/charts/rc \
   -f my-cluster-values.yaml
 ```
 
-To use a preset from a local checkout, pass it with `-f`:
+To install with a preset from a local checkout:
 
 ```sh
 helm upgrade --install rc oci://ghcr.io/nekomeowww/rc/charts/rc \
@@ -73,45 +71,45 @@ helm upgrade --install rc oci://ghcr.io/nekomeowww/rc/charts/rc \
 ```
 
 > [!NOTE]
-> The published OCI chart includes its optional subcharts. If you install from a local <TechGit /> checkout with subcharts enabled, run `make sync-helm-deps` (`helm dependency build charts/rc`) and `make sync-helm-crds` first.
+> The published OCI chart bundles its optional subcharts. When installing from a local <TechGit /> checkout with subcharts enabled, run `make sync-helm-deps` (`helm dependency build charts/rc`) and `make sync-helm-crds` first.
 
-Wait for the controller Deployment to become ready:
+Wait for the controller <KubernetesDeployment /> to roll out:
 
 ```sh
 kubectl rollout status deployment/rc-controller-manager -n rc-system
 ```
 
-### 3. Decide who manages the CRDs
+### 3. Decide who manages the CRDs {#_3-decide-who-manages-the-crds}
 
-By default, the chart installs and upgrades the CRDs, and `helm uninstall` keeps them ([CRD lifecycle](../../configuration/helm.md#crd-lifecycle)). Keep the defaults for a standard Helm install. If you manage CRDs with GitOps or `kubectl`, set `--set crds.enabled=false` and apply the CRDs with server-side apply before you install or upgrade the controller:
+By default, the chart installs and upgrades <KubernetesCRD>CRDs</KubernetesCRD>, and `helm uninstall` retains them ([CRD lifecycle](../../configuration/helm.md#crd-lifecycle)). For GitOps or manual CRD management, pass `--set crds.enabled=false` and apply the CRDs with server-side apply before installing or upgrading the controller:
 
 ```sh
 kubectl apply --server-side -f config/crd/bases/
 ```
 
-See [Helm CRD lifecycle](../operate/registries-and-upgrades.md#helm-crd-lifecycle) for details.
+See [Helm CRD lifecycle](../operate/registries-and-upgrades.md#helm-crd-lifecycle) for upgrade details.
 
-## Install with Kustomize
+## Install with Kustomize {#install-with-kustomize}
 
-Use this path if you do not use <TechHelm />.
+Use the release manifest or Kustomize overlay when deploying without <TechHelm />.
 
 <details>
 <summary>Install the release manifest or a Kustomize overlay</summary>
 
-### Release manifest (`install.yaml`)
+### Release manifest (`install.yaml`) {#release-manifest-install-yaml}
 
-Each release publishes one `install.yaml` with the <KubernetesCRD>CRDs</KubernetesCRD>, RBAC, and the controller:
+Each release publishes a single `install.yaml` containing the <KubernetesCRD>CRDs</KubernetesCRD>, RBAC, and controller:
 
 ```sh
 kubectl apply --server-side -f https://github.com/nekomeowww/rc/releases/latest/download/install.yaml
 kubectl rollout status deployment/rc-controller-manager -n rc-system
 ```
 
-To pin a release, replace `latest/download` with `download/v<version>`.
+To pin a specific release, replace `latest/download` with `download/v<version>`.
 
-### Kustomize overlay and `rc-manager-config`
+### Kustomize overlay and `rc-manager-config` {#kustomize-overlay-and-rc-manager-config}
 
-Apply `config/default` and an `rc-manager-config` <KubernetesConfigMap /> in `rc-system`. [`config/manager/manager_config.example.yaml`](../../../../../config/manager/manager_config.example.yaml) is a complete example of the `config.rc.ayaka.io/v1alpha1` schema:
+Apply `config/default` together with an `rc-manager-config` <KubernetesConfigMap /> in `rc-system`. See [`config/manager/manager_config.example.yaml`](../../../../../config/manager/manager_config.example.yaml) for the full `config.rc.ayaka.io/v1alpha1` schema:
 
 ```sh
 kubectl apply --server-side -k config/default
@@ -120,13 +118,13 @@ kubectl rollout status deployment/rc-controller-manager -n rc-system
 ```
 
 > [!IMPORTANT]
-> The Kustomize <KubernetesDeployment /> passes manager flags, such as `--runner-image`, that win over the ConfigMap. Remove a flag to manage its setting in `rc-manager-config`. See [Which value wins](../../configuration/manager-config.md#which-value-wins).
+> The Kustomize <KubernetesDeployment /> passes manager flags (such as `--runner-image`) that take precedence over the ConfigMap. Remove a flag to manage that setting in `rc-manager-config`. See [Which value wins](../../configuration/manager-config.md#which-value-wins).
 
 </details>
 
-## Verify the install
+## Verify the install {#verify-the-install}
 
-Create a smoke <RcWorkspace />, run `rc-kube` in it, and delete it. Replace `<version>` with the release of your controller (or use `latest` for a quick local test). Omit `--storage-class` if your values set `defaults.workspace.storage`.
+Create a smoke <RcWorkspace />, confirm <RcKube /> mounts and runs from the <KubernetesImageVolume />, and clean up. Replace `<version>` with the deployed controller version (or `latest` for local testing). Omit `--storage-class` if `defaults.workspace.storage` is configured.
 
 ```sh
 kubectl create namespace development --dry-run=client -o yaml | kubectl apply -f -
@@ -141,11 +139,11 @@ rcctl -n development exec smoke -- sh -c 'uname -a && /opt/rc/bin/rc-kube --vers
 rcctl -n development workspace delete smoke
 ```
 
-If the Workspace does not become ready, run `rcctl -n development doctor`. See [Doctor](../operate/doctor.md).
+If the Workspace fails to become ready, diagnose with `rcctl -n development doctor` ([Doctor](../operate/doctor.md)).
 
-## Published container images
+## Published container images {#published-container-images}
 
-Each stable release publishes images under `ghcr.io/nekomeowww/rc/`. Tags are `<version>` (for example `0.64.0`), `<major>.<minor>`, and `latest`. In production, pin one `<version>` so the controller and runner images upgrade together. `latest` follows the newest release.
+Stable releases publish images under `ghcr.io/nekomeowww/rc/` tagged with `<version>` (e.g., `0.64.0`), `<major>.<minor>`, and `latest`. Pin an exact `<version>` in production so controller and <RcRunnerImage>runner images</RcRunnerImage> upgrade together.
 
 <details>
 <summary>All images under <code>ghcr.io/nekomeowww/rc/</code></summary>
@@ -161,19 +159,19 @@ Each stable release publishes images under `ghcr.io/nekomeowww/rc/`. Tags are `<
 | `device-x86sim` | `linux/amd64` | Rootless `x86sim` Apple simulator runtime for <RcDevice /> <KubernetesPod>Pods</KubernetesPod> |
 | `runner-windows` | `windows/amd64` | Experimental <TechWindows /> Workspace runner (set with `spec.image` or `runtime.windowsRunnerImage`) |
 
-Releases also publish CLI images: `openai-codex-cli`, `claude-code`, and `agy` for Linux `amd64` and `arm64`, and `openai-codex-cli-windows` for Windows `amd64`. Each one has the tags `rc-<rc-version>`, `<tool-version>-rc.<rc-version>`, and `latest`.
+Releases also publish CLI images: `openai-codex-cli`, `claude-code`, and `agy` for Linux `amd64` and `arm64`, and `openai-codex-cli-windows` for Windows `amd64`, each tagged `rc-<rc-version>`, `<tool-version>-rc.<rc-version>`, and `latest`.
 
 </details>
 
-If your cluster pulls through a private registry or an air-gapped mirror, see [Mirror images to a private registry](../operate/registries-and-upgrades.md#mirror-images-to-a-private-registry).
+For private registries or air-gapped mirrors, see [Mirror images to a private registry](../operate/registries-and-upgrades.md#mirror-images-to-a-private-registry).
 
-## Install `rcctl`
+## Install `rcctl` {#install-rcctl}
 
-`rcctl` is the `rc` command line client. Install it with Homebrew, a signed release archive, or `go install`, as [Command Line Interface](../cli/README.md#install) shows, and use the `rcctl` of the release your cluster runs.
+Install <Rcctl /> via Homebrew, a signed release archive, or `go install` ([Command Line Interface](../cli/README.md#install)). Match the `rcctl` version to the release deployed in your cluster.
 
-## Install Agent Skills
+## Install Agent Skills {#install-agent-skills}
 
-`rc` provides skills for coding agents through the [Skills CLI](https://www.skills.sh/docs). The CLI asks you which skills to install:
+Install coding agent skills via the [Skills CLI](https://www.skills.sh/docs), which prompts for the skills to add:
 
 ```sh
 pnpm dlx skills add nekomeowww/rc
@@ -185,11 +183,11 @@ Or with `npx`:
 npx skills add nekomeowww/rc
 ```
 
-Keep account mappings, private endpoints, and credential caches on the access device, not in shared skills. See [local access and migration](../../../../../skills/use-rc/references/local-access.md).
+Keep account mappings, private endpoints, and credential caches local to the access device rather than in shared skills. See [local access and migration](../../../../../skills/use-rc/references/local-access.md).
 
-## Try locally with Kind
+## Try locally with Kind {#try-locally-with-kind}
 
-Use this to get a disposable local cluster on <TechMacOS /> or <TechLinux />. You need <TechDocker /> and [Kind](https://kind.sigs.k8s.io/).
+Create a disposable local cluster on <TechMacOS /> or <TechLinux /> using <TechDocker /> and [Kind](https://kind.sigs.k8s.io/).
 
 <details>
 <summary>Create a Kind cluster with <code>csi-driver-host-path</code></summary>
@@ -202,23 +200,23 @@ kubectl config use-context kind-rc-dev
 kubectl create namespace development --dry-run=client -o yaml | kubectl apply -f -
 ```
 
-`make setup-kind` installs a pinned release of the SIG Storage `csi-driver-host-path` driver and creates the `csi-hostpath-sc` <KubernetesStorageClass />.
+`make setup-kind` deploys a pinned release of SIG Storage `csi-driver-host-path` and creates the `csi-hostpath-sc` <KubernetesStorageClass />.
 
 > [!WARNING]
-> Volumes live inside the Kind <KubernetesNode>node</KubernetesNode>. A clone is a full file copy. If you recreate the cluster or the driver <KubernetesPod />, all data is lost. Do not use this setup for data you need.
+> Volumes are stored inside the Kind <KubernetesNode>node</KubernetesNode> and clones perform full file copies. Recreating the cluster or the driver <KubernetesPod /> destroys all data. Use this setup for disposable testing only.
 
-Then install with `charts/rc/examples/values-kind.yaml` as shown in [Install with Helm](#install-with-helm).
+Install the chart with `charts/rc/examples/values-kind.yaml` as shown in [Install with Helm](#install-with-helm).
 
 </details>
 
-## Deploy a development build
+## Deploy a development build {#deploy-a-development-build}
 
-Use this to run images that you build from a local checkout.
+Build and load images from a local checkout.
 
 <details>
 <summary>Build images and deploy them to Kind</summary>
 
-`make docker-build` builds three images: the controller, the `rc-kube` image that it injects, and the `env-tools` image that its builds mount. Deploy matching versions together.
+`make docker-build` produces three coupled images: the controller, `rc-kube`, and `env-tools`. Always deploy matching tags together.
 
 ```sh
 make docker-build IMG=rc-controller:dev RC_KUBE_IMG=rc-kube:dev ENV_TOOLS_IMG=rc-env-tools:dev
@@ -227,7 +225,7 @@ kind load docker-image rc-controller:dev rc-kube:dev rc-env-tools:dev rc-runner:
 make deploy IMG=rc-controller:dev RC_KUBE_IMG=rc-kube:dev ENV_TOOLS_IMG=rc-env-tools:dev RUNNER_IMG=rc-runner:dev
 ```
 
-To push images to a registry that your cluster can reach:
+Push to a cluster-reachable registry:
 
 ```sh
 make docker-build docker-push \
@@ -237,7 +235,7 @@ make docker-build docker-push \
 make docker-build-runner docker-push-runner RUNNER_IMG=registry.example.com/rc/runner:TAG
 ```
 
-To generate one manifest at `dist/install.yaml`:
+Render a single manifest at `dist/install.yaml`:
 
 ```sh
 make build-installer IMG=rc-controller:dev RC_KUBE_IMG=rc-kube:dev ENV_TOOLS_IMG=rc-env-tools:dev RUNNER_IMG=rc-runner:dev
@@ -246,24 +244,24 @@ kubectl apply --server-side -f dist/install.yaml
 
 </details>
 
-## Uninstall
+## Uninstall {#uninstall}
 
 > [!WARNING]
-> Deleting the <KubernetesCRD>CRDs</KubernetesCRD> deletes every `rc` custom resource in the cluster. Before you uninstall a production deployment, check the reclaim policy of your <KubernetesStorageClass>StorageClasses</KubernetesStorageClass> and the retention of your <TechS3 /> archives.
+> Deleting the <KubernetesCRD>CRDs</KubernetesCRD> removes every `rc` custom resource in the cluster. Before uninstalling a production cluster, verify <KubernetesStorageClass /> reclaim policies and <TechS3 /> archive retention.
 
 <details>
 <summary>Remove the controller and the CRDs</summary>
 
-If you no longer need the persistent volumes, delete the `rc` custom resources first. Then remove the controller and the CRDs.
+Delete any `rc` custom resources whose persistent volumes are no longer needed, then remove the controller and CRDs.
 
-If you installed with <TechHelm /> (`helm uninstall` keeps the CRDs when `crds.keep: true`):
+For a <TechHelm /> install (`helm uninstall` retains CRDs when `crds.keep: true`):
 
 ```sh
 helm uninstall rc -n rc-system
 kubectl delete -f config/crd/bases/
 ```
 
-If you installed with Kustomize or the release manifest:
+For a Kustomize or release-manifest install:
 
 ```sh
 kubectl delete -f https://github.com/nekomeowww/rc/releases/latest/download/install.yaml
@@ -271,8 +269,8 @@ kubectl delete -f https://github.com/nekomeowww/rc/releases/latest/download/inst
 
 </details>
 
-## Next steps
+## Next steps {#next-steps}
 
 - [Quick Start](../get-started/quick-start.md): create your first <RcWorkspace />.
-- [Support Matrix](support-matrix.md): check OS, runtime, and storage combinations.
-- [Operations](../operate/README.md): upgrades, rollouts, metrics, and diagnosis.
+- [Support Matrix](support-matrix.md): verify OS, runtime, and storage combinations.
+- [Operations](../operate/README.md): upgrades, rollouts, metrics, and diagnostics.

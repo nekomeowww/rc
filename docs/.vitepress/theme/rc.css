@@ -615,3 +615,16 @@ html {
   outline: 2px solid var(--rc-hover-outline);
   outline-offset: 2px;
 }
+
+/*
+ * Place the Use Cases section tab at the right end of DocTopbar (the same row as Guide,
+ * Configuration, Reference, and Developer) while keeping its sidebar section and mobile
+ * drawer entry intact.
+ */
+div.sticky:has(+ main) > div:first-child > div:first-child {
+  width: 100%;
+}
+
+div.sticky:has(+ main) > div:first-child > div:first-child > a[href*='/use-cases/'] {
+  margin-left: auto;
+}

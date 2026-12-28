@@ -1,8 +1,14 @@
 # Create and Build Environments
 
-Create an <RcWorkspaceEnvironment>Environment</RcWorkspaceEnvironment> with `rcctl env create`, then fill it from an <RcEnvSpec />
-file with `rcctl env build`. This page also shows how builds behave and how to
-keep system packages.
+Once you have an <RcEnvSpec /> checked into <TechGit />, turning it into a
+shared <RcWorkspaceEnvironment>Environment</RcWorkspaceEnvironment> takes two
+commands: create the resource with `rcctl env create`, then build a
+ready-to-clone <RcEnvironmentRevision>revision</RcEnvironmentRevision> with
+`rcctl env build`.
+
+Below, we create an Environment, build a shared <TechPython /> data-science
+toolchain from an EnvSpec, look at how rebuilds and retries behave, and show how
+to capture OS-level packages when a volume alone is not enough.
 
 ## Prerequisites {#prerequisites}
 
@@ -39,8 +45,8 @@ A build downloads what the EnvSpec names, such as conda-forge packages or tool r
 
 ## Create an environment {#create-an-environment}
 
-`rcctl env create` makes an environment with a blank <RcEnvironmentRevision>revision</RcEnvironmentRevision> 1.
-Without an <RcEnvSpec />, you fill it with `rcctl env edit` or `rcctl env build`.
+`rcctl env create` initializes an Environment with a blank <RcEnvironmentRevision>revision</RcEnvironmentRevision> 1,
+ready to populate with either `rcctl env build` or `rcctl env edit`:
 
 ```sh
 # A Home environment
@@ -52,7 +58,7 @@ rcctl -n development env create dev \
 rcctl -n development env create py --scope Prefix
 ```
 
-`env create` defaults what it can:
+Any flag you omit falls back to a sensible default:
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
@@ -66,7 +72,8 @@ rcctl -n development env create py --scope Prefix
 | `--path-prepend` | none | A directory to put in front of `PATH` on <RcActivation>activation</RcActivation>. Repeatable. |
 | `--shell-hook NAME=FILE` | none | A shell script, read from `FILE`, that activation sources. Repeatable. |
 
-`--path-prepend` and `--shell-hook` add to the activation of each new revision:
+Pass `--path-prepend` and `--shell-hook` to attach extra activation entries to
+every future revision:
 
 ```sh
 rcctl -n development env create py --scope Prefix \
@@ -74,7 +81,7 @@ rcctl -n development env create py --scope Prefix \
   --shell-hook greet=./greet.sh
 ```
 
-You can also create an environment from a manifest, for example with GitOps:
+For GitOps workflows, you can declare the same resource as a YAML manifest:
 
 ```yaml
 apiVersion: workspaces.rc.ayaka.io/v1alpha1
@@ -92,12 +99,10 @@ spec:
 
 ## Build an environment from an EnvSpec {#build-an-environment-from-an-envspec}
 
-Goal: an environment with <TechPython /> 3.12, NumPy, and pandas that any <RcWorkspace />
-can use, defined by a file you can keep in <TechGit />.
-
-The environment uses a pixi overlay. An overlay is installed under
-`/opt/rc/envs`, so this environment must be a <RcPrefixEnvironment />.
-A <RcHomeEnvironment /> rejects overlays with reason `OverlaysNeedPrefix` (see
+Suppose you want a shared <TechPython /> 3.12 toolchain with NumPy and pandas
+that any <RcWorkspace /> can mount, tracked declaratively in <TechGit />.
+Because overlays install under `/opt/rc/envs`, this must be a <RcPrefixEnvironment />—a <RcHomeEnvironment />
+rejects overlays with `OverlaysNeedPrefix` (see
 [overlays](../../reference/envspec.md#overlays)).
 
 1. Create the Prefix environment:
@@ -134,26 +139,24 @@ A <RcHomeEnvironment /> rejects overlays with reason `OverlaysNeedPrefix` (see
            pandas = "*"
    ```
 
-   This file has no `pixi.lock`, so every build resolves the newest matching
-   versions. For builds that always give the same versions, run `pixi lock`
-   locally and add the lockfile under `files` as `pixi.lock`. Builds then
-   install with `--locked`.
+   Without a `pixi.lock`, each build resolves the newest matching versions. For
+   bit-for-bit reproducible builds, run `pixi lock` locally and include the
+   lockfile under `files` as `pixi.lock` so builds install with `--locked`.
 
-3. Build it and wait:
+3. Build it and wait for completion:
 
    ```sh
    rcctl -n development env build py --file py.envspec.yaml --wait
    ```
 
-   `env build` stores the file in the <KubernetesConfigMap /> `py-envspec`, points
-   `spec.envSpec` at it, and prints each step as it finishes, ending with a
-   line such as `Built revision 2 of py`. With `--wait`, the command fails
-   when the build fails. The build installs the overlay at
-   `/opt/rc/envs/py/python` and records its <RcActivation>activation</RcActivation>: the pixi
-   environment's `bin` directory on `PATH`, plus variables such as
-   `CONDA_PREFIX`.
+   - `env build` saves the file into the <KubernetesConfigMap /> `py-envspec`,
+     points `spec.envSpec` at it, and streams step progress until
+     `Built revision 2 of py` (with `--wait`, a build error exits non-zero).
+   - The overlay installs into `/opt/rc/envs/py/python`, and its <RcActivation>activation</RcActivation>
+     automatically puts the pixi `bin` directory on `PATH` along with variables
+     like `CONDA_PREFIX`.
 
-4. Use it in a Workspace as the default environment:
+4. Attach it to a Workspace as the default environment and test it:
 
    ```sh
    rcctl -n development workspace create ds \
@@ -166,51 +169,50 @@ A <RcHomeEnvironment /> rejects overlays with reason `OverlaysNeedPrefix` (see
 
 ### How builds behave {#how-builds-behave}
 
-- **Ready waits for the first build.** Once `spec.envSpec` is set, the
-  environment is not `Ready` until its first build succeeds. An environment
-  defined by an EnvSpec shows `Ready` `False` with reason `AwaitingBuild`
-  while it runs, or the reason the build failed, so no <RcWorkspace /> can use the
-  blank <RcEnvironmentRevision>revision</RcEnvironmentRevision> by mistake.
-- **Only new content is built.** An EnvSpec the current revision already has
-  is not built again. To change the environment, edit `py.envspec.yaml` and
-  run `env build` again.
-- **A failed rebuild keeps the last good revision.** If a rebuild fails, the
-  previous revision stays current and the environment stays `Ready`, so new
-  Workspaces keep getting it. Only the `Built` condition reports the failure.
-  Existing Workspaces, such as `ds`, stay on the revision they pinned.
-- **Retries.** After a failed build, `env build` with the same file builds it
-  again, and `rcctl env build py --retry` does so without the file. A failure
-  that looks transient, such as a broken download, a reset connection, or a
-  name that did not resolve, is retried automatically, up to three attempts,
-  30 seconds and then 2 minutes apart. The `Built` condition says when.
-- **Logs.** The build <KubernetesPod /> is kept until the next build. Read its logs, or
-  follow a running build:
+- **`Ready` waits for the first build.** Once `spec.envSpec` is set, the
+  environment stays `Ready: False` (`AwaitingBuild` while running, or the build
+  failure reason) until the first build succeeds, preventing any <RcWorkspace />
+  from accidentally cloning the blank <RcEnvironmentRevision>revision</RcEnvironmentRevision>.
+- **Only changed EnvSpecs trigger a build.** Re-submitting the EnvSpec that the
+  current revision already built is a no-op; edit `py.envspec.yaml` first to
+  start a new build.
+- **Failed rebuilds preserve the last good revision.** If a later build fails,
+  the previous revision stays active and `Ready` remains `True` so new
+  Workspaces keep working. Only the `Built` condition reports the failure, and
+  existing Workspaces like `ds` remain on their pinned revision.
+- **Automatic and manual retries.** Transient failures (broken downloads, reset
+  connections, DNS glitches) retry automatically up to three attempts, spaced
+  30 seconds and then 2 minutes apart (reported in `Built`). You can also retry
+  manually by re-running `env build` with the same file or running
+  `rcctl env build py --retry`.
+- **Logs stay available until the next build.** Inspect or stream the build <KubernetesPod />
+  logs:
 
   ```sh
   rcctl -n development env logs py
   rcctl -n development env logs py --follow
   ```
 
-- **Blank storage.** A build replays into blank storage, so files that only a
-  committed <RcEnvironmentDraft>draft</RcEnvironmentDraft> holds are not carried over. The `Built` condition says so.
+- **Every build starts from blank storage.** Files that only existed in a
+  committed <RcEnvironmentDraft>draft</RcEnvironmentDraft> are not carried over
+  (noted in the `Built` condition).
 
-You can also make the same environment by hand. In `rcctl env edit py`, run
-`pixi init` and `pixi add python=3.12 numpy pandas` in `$RC_ENV_PREFIX`, with
-a pixi you installed. The commit then declares a pixi overlay from the
-`pixi.toml` and `pixi.lock` you made.
+You can also build the exact same pixi overlay interactively: run
+`rcctl env edit py`, install pixi if needed, and run `pixi init` and
+`pixi add python=3.12 numpy pandas` inside `$RC_ENV_PREFIX`. Committing detects
+the `pixi.toml` and `pixi.lock` and declares the overlay for you.
 
 ## Add system packages {#add-system-packages}
 
-Packages installed into the root filesystem, for example with
-`sudo apt-get install -y jq`, are not tracked, so a <RcEnvironmentCommit>commit</RcEnvironmentCommit> does not propose
-them. A volume does not hold the root filesystem either. To keep system
-packages in a <RcHomeEnvironment /> on <TechLinux />:
+Packages installed into the root filesystem (for example via
+`sudo apt-get install -y jq`) are neither tracked by interactive commits nor
+stored in the home volume. To keep OS-level packages in a <TechLinux /> <RcHomeEnvironment />:
 
-1. Set `spec.distribution.image` on the environment, so rc can capture the
-   system part into an image (see
+1. Configure `spec.distribution.image` on the Environment so `rc` has a target
+   image to capture system changes into (see
    [Capture system changes into an image](../../reference/envspec.md#capture-system-changes-into-an-image)).
-2. Add the packages to `system.packages`, with `rcctl env commit --edit` or in
-   an <RcEnvSpec /> file that you build:
+2. Declare the packages under `system.packages`—either in your <RcEnvSpec />
+   file or during `rcctl env commit --edit`:
 
    ```yaml
    system:
@@ -219,14 +221,16 @@ packages in a <RcHomeEnvironment /> on <TechLinux />:
            - jq
    ```
 
-A commit or build whose EnvSpec changes the system then captures the system
-part into an image first, and the new <RcEnvironmentRevision>revision</RcEnvironmentRevision> records the image.
+When a <RcEnvironmentCommit>commit</RcEnvironmentCommit> or <RcEnvironmentBuild>build</RcEnvironmentBuild>
+changes `system`, `rc` captures the root filesystem updates into a new image
+first and records that image on the resulting <RcEnvironmentRevision>revision</RcEnvironmentRevision>.
 
 > [!IMPORTANT]
-> Without `spec.distribution.image`, the review warns, the environment's
-> `SystemChangesNeedImage` condition is `True`, and Linux <RcWorkspace>Workspaces</RcWorkspace> refuse
-> the revision with reason `SystemReplayUnavailable`. A <RcPrefixEnvironment />
-> never applies a `system` part.
+> Without `spec.distribution.image`, the commit review warns, the Environment's
+> `SystemChangesNeedImage` condition flips to `True`, and Linux
+> Existing and new <RcWorkspace>Workspaces</RcWorkspace> refuse the revision with
+> `SystemReplayUnavailable`. A <RcPrefixEnvironment /> never applies a `system`
+> section.
 
 ## Next steps {#next-steps}
 

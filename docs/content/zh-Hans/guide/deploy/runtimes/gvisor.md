@@ -20,25 +20,23 @@ const markLabels = { yes: '支持：', no: '不支持：', partial: '有条件�
 
 # gVisor
 
-本页帮助你在 gVisor 上运行 <RcWorkspace />。gVisor 在宿主机内核前面放了一个用户态内核。
+gVisor OCI 运行时（`runsc`）为每个 <KubernetesPod /> 运行独立的用户态内核（Sentry），在系统调用抵达宿主机内核前拦截处理，无需 `/dev/kvm` 即可为不可信 <RcWorkspace /> 提供多租户隔离。
 
 <RuntimeHero logo="gvisor" kind="用户态内核" :badges="['GA（多租户）']" runtime="gvisor" runtime-class-label="RuntimeClass" runtime-class="`gvisor*` 或 `runsc*`" :items="items" :labels="markLabels" />
 
-gVisor 为每个 <KubernetesPod /> 运行一个用户态内核，称为 Sentry。Sentry 自己处理大部分系统调用，所以 Workspace 进程只能通过 gVisor 接触宿主机内核。它的 OCI 运行时叫 `runsc`。
-
 ## 何时选择它 {#when-to-choose-it}
 
-- 不需要 <TechDocker /> 的不可信 Agent。
-- 没有 `/dev/kvm` 的<KubernetesNode>节点</KubernetesNode>，例如不支持嵌套虚拟化的普通云虚拟机。[Kata](kata.md) 无法在这种节点上运行。
-- 在同一集群中，与 <TechKata>Kata</TechKata> Docker <RcWorkspace /> 并存的轻量沙箱。见[运行多种运行时](README.md#run-several-runtimes-in-one-cluster)。
+- 无需 <TechDocker /> 的不可信 Agent。
+- 无 `/dev/kvm` 的<KubernetesNode>节点</KubernetesNode>（如未开启嵌套虚拟化的普通云主机），无法运行 [Kata](kata.md)。
+- 在同一集群中与 <TechKata>Kata</TechKata> Docker <RcWorkspace /> 混布的轻量沙箱（见[在一个集群中运行多种运行时](README.md#run-several-runtimes-in-one-cluster)）。
 
-如果 Workspace 需要 Docker、`buildx` 或完整的 <TechLinux /> 内核兼容性，请改用 [Kata](kata.md)。
+若 Workspace 需要 Docker、`buildx` 或完整 <TechLinux /> 内核兼容性，请选用 [Kata](kata.md)。
 
 ## 前提条件 {#prerequisites}
 
-- 一个满足[支持矩阵](../support-matrix.md)的集群。
-- 在运行 gVisor <RcWorkspace /> 的<KubernetesNode>节点</KubernetesNode>上安装 gVisor（`runsc`），并配置好 `containerd` shim。rc 和它的 <TechHelm>Helm chart</TechHelm> 都不安装 gVisor。请按照 gVisor 的 [containerd 快速入门](https://github.com/google/gvisor/blob/release-20250407.0/g3doc/user_guide/containerd/quick_start.md)操作。
-- 一个名称以 `gvisor` 或 `runsc` 开头的 <KubernetesRuntimeClass />，这样 rc 才会选择 gVisor 预设：
+- 满足[支持矩阵](../support-matrix.md)的集群。
+- 目标<KubernetesNode>节点</KubernetesNode>已安装 `runsc` 并配置 <TechContainerd /> shim。`rc` 及其 <TechHelm>Helm chart</TechHelm> 不安装 gVisor，安装步骤见 gVisor [containerd 快速入门](https://github.com/google/gvisor/blob/release-20250407.0/g3doc/user_guide/containerd/quick_start.md)。
+- 名称以 `gvisor` 或 `runsc` 开头的 <KubernetesRuntimeClass />，确保 `rc` 命中 gVisor 预设：
 
 ```yaml
 apiVersion: node.k8s.io/v1
@@ -48,7 +46,7 @@ metadata:
 handler: runsc
 ```
 
-部署前先检查：
+部署前确认对象存在：
 
 ```sh
 kubectl get runtimeclass gvisor
@@ -56,20 +54,20 @@ kubectl get runtimeclass gvisor
 
 ## rc 应用的设置 {#what-rc-applies}
 
-| 能力 | 预设值 | 含义 |
+| 能力 | 预设值 | 生效行为 |
 | --- | --- | --- |
-| <TechDocker /> | `disabled` | 开启 Docker 的 <RcWorkspace /> 会以 `IncompatibleRuntimeCapabilities` 失败。 |
-| GPU | `nvproxy` | gVisor 的 `nvproxy` 转发 CUDA 调用。使用 <KubernetesDRA /> 时设置 `driverType: HostDevice`。 |
-| datad 身份 | `CSI`、`PodCertificate` | 两种 SPIFFE 投递方式都可用。 |
-| CPU 和内存调整 | `rebuild` | 资源变更会替换 <KubernetesPod />。 |
-| home 卷模式 | `Filesystem` | 来自 Workspace spec、rollout 规则或已有 <KubernetesPVC /> 的 `Block` 模式会失败。继承来的默认值会回退到 `Filesystem`。 |
-| <TechLXCFS /> | 不支持 | gVisor 已经提供沙箱范围的 `/proc` 和 `/sys`。不要为这些<KubernetesNode>节点</KubernetesNode>设置 `runtime.lxcfsDir`。 |
+| <TechDocker /> | `disabled` | 启用 Docker 的 <RcWorkspace /> 以 `IncompatibleRuntimeCapabilities` 失败 |
+| GPU | `nvproxy` | 通过 gVisor `nvproxy` 转发 CUDA 调用；搭配 <KubernetesDRA /> 时设置 `driverType: HostDevice` |
+| <RcDatad /> 身份 | `CSI`、`PodCertificate` | 支持两种 SPIFFE 投递模式 |
+| CPU 和内存调整 | `rebuild` | 资源变更通过替换 <KubernetesPod /> 生效 |
+| home 卷模式 | `Filesystem` | 来自 Workspace spec、rollout 规则或已有 <KubernetesPVC /> 的 `Block` 模式将失败；继承默认值回退至 `Filesystem` |
+| <TechLXCFS /> | 不支持 | gVisor 已提供沙箱范围的 `/proc` 与 `/sys`；不要为这些<KubernetesNode>节点</KubernetesNode>配置 `runtime.lxcfsDir` |
 
-来源：[`pkg/k8s/runtimedef/defaults.go`](../../../../../../pkg/k8s/runtimedef/defaults.go)。每个字段的说明见 [RuntimeDefinition 参考](../../../configuration/runtime-definitions.md#capabilities)。
+源码：[`pkg/k8s/runtimedef/defaults.go`](../../../../../../pkg/k8s/runtimedef/defaults.go)；字段定义见 [RuntimeDefinition 能力参考](../../../configuration/runtime-definitions.md#capabilities)。
 
 ## 存储与归档 {#storage-and-archives}
 
-使用 `Filesystem` <KubernetesPVC />。如果用 `kopia` 把空闲的 home 归档到 <TechS3 />，请在单独的 `runc` <KubernetesJob /> 中恢复，而不是在 gVisor <KubernetesPod /> 内恢复。在 Pod 内进行的 Kopia 恢复要经过 Sentry，在[参考基线](../../operate/performance.md#reference-baselines)中慢了两倍以上：
+使用 `Filesystem` <KubernetesPVC />。使用 `kopia` 将空闲 home 归档至 <TechS3 /> 时，应将恢复任务路由到独立的 `runc` <KubernetesJob /> 而非 gVisor <KubernetesPod /> 内部：Pod 内恢复需经过 Sentry，在[参考基线](../../operate/performance.md#reference-baselines)中耗时高出 2 倍以上。
 
 ```yaml
 managerConfig:
@@ -87,11 +85,11 @@ managerConfig:
             value: job
 ```
 
-这段配置来自 `charts/rc/examples/values-eks-production.yaml`。其他归档设置见[存储归档](../../operate/storage-archive.md)。
+上述片段摘自 `charts/rc/examples/values-eks-production.yaml`。其余归档选项见[存储归档](../../operate/storage-archive.md)。
 
 ## 为 Workspace 选择它 {#select-it-for-a-workspace}
 
-在 <RcWorkspace /> 上设置 <KubernetesRuntimeClass />：
+在 <RcWorkspace /> 中指定 `spec.runtimeClassName`：
 
 ```yaml
 apiVersion: workspaces.rc.ayaka.io/v1alpha1
@@ -106,13 +104,13 @@ spec:
     size: 20Gi
 ```
 
-或者使用 `rcctl`：
+或使用 <Rcctl />：
 
 ```sh
 rcctl -n agents workspace create agent-1 --runtime-class gvisor
 ```
 
-要让 gVisor 成为所有 Workspace 的默认运行时，在 manager 配置中设置它。如果只想用于部分<KubernetesNamespace>命名空间</KubernetesNamespace>，请使用 `defaults.rules`：
+如需设为集群默认值（或用 `defaults.rules` 限定部分<KubernetesNamespace>命名空间</KubernetesNamespace>）：
 
 ```yaml
 managerConfig:
@@ -122,11 +120,11 @@ managerConfig:
         runtimeClassName: gvisor
 ```
 
-WorkspaceWarmPool 以同样的方式使用 `spec.runtimeClassName`。不要把 `docker.runtimeClass` 指向 gVisor：预设会拒绝 <TechDocker />。
+对于 <RcWorkspaceWarmPool />，同样通过 `spec.runtimeClassName` 指定运行时。不要将 `docker.runtimeClass` 指向 `gvisor`：预设会拒绝 <TechDocker />。
 
 ## 调度到 gVisor 节点 {#place-it-on-gvisor-nodes}
 
-如果只有部分<KubernetesNode>节点</KubernetesNode>安装了 `runsc`，请添加一个 <RcRuntimeDefinition />，把 gVisor <RcWorkspace /> 调度到这些节点。预设已经禁用 <TechDocker /> 并使用 `nvproxy`，所以这个定义只需要调度设置。见 [gVisor 示例](../../../configuration/runtime-definitions.md#gvisor-route-to-gvisor-nodes)和[把每种运行时放到对应节点上](README.md#place-each-runtime-on-its-nodes)。
+若仅部分<KubernetesNode>节点</KubernetesNode>安装了 `runsc`，添加 <RcRuntimeDefinition /> 将 gVisor <RcWorkspace /> 调度到目标节点。内置预设已禁用 <TechDocker /> 并启用 `nvproxy`，因此定义中只需填写 `spec.pod` 调度规则。见 [gVisor 示例](../../../configuration/runtime-definitions.md#gvisor-route-to-gvisor-nodes)与[把每种运行时放到对应节点上](README.md#place-each-runtime-on-its-nodes)。
 
 ## 验证 {#verify}
 
@@ -144,10 +142,10 @@ rcctl -n agents workspace delete smoke-gvisor
 
 ## 限制 {#limitations}
 
-- 不支持 <TechDocker />。kwok e2e 测试 [`runtime_profiles_dra_test.go`](../../../../../../test/e2e/kwok/runtime_profiles_dra_test.go) 检查了开启 Docker 的 gVisor <RcWorkspace /> 会以 `IncompatibleRuntimeCapabilities` 失败，并且不会创建 <KubernetesPod />。
-- 不支持 `Block` 卷，因此也不支持 `ext4-block` 归档。
-- 系统调用比 `runc` 慢。恢复大量小文件是最明显的例子（见上文）。
-- 依据：[支持矩阵](../support-matrix.md)把 gVisor 标为 GA（多租户），[性能](../../operate/performance.md)页有它的参考基线。仓库中没有在真实 gVisor <KubernetesNode>节点</KubernetesNode>上运行的自动化测试，也没有 `nvproxy` GPU 的测试。
+- **不支持 <TechDocker />：** kwok e2e 测试 [`runtime_profiles_dra_test.go`](../../../../../../test/e2e/kwok/runtime_profiles_dra_test.go) 验证了开启 Docker 的 gVisor <RcWorkspace /> 会以 `IncompatibleRuntimeCapabilities` 失败且不会创建 <KubernetesPod />。
+- **不支持 `Block` 卷：** 无法使用 `ext4-block` 归档。
+- **系统调用开销：** 系统调用密集负载（如大量小文件恢复）性能低于 `runc`。
+- **验证覆盖范围：** [支持矩阵](../support-matrix.md)评级为 GA（多租户），[性能](../../operate/performance.md)提供参考基线；仓库内暂无真实 gVisor <KubernetesNode>节点</KubernetesNode>或 `nvproxy` GPU 的自动化 CI 测试。
 
 ## 另请参阅 {#see-also}
 

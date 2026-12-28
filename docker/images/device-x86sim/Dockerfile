@@ -12,7 +12,7 @@
 # Stage 1: Download, verify, and extract the upstream x86sim AppImage without FUSE
 # ------------------------------------------------------------------------------
 # renovate: datasource=github-releases depName=x86sim/x86sim extractVersion=^v(?<version>.*)$
-ARG X86SIM_VERSION=0.18.0
+ARG X86SIM_VERSION=0.20.0
 
 FROM --platform=$BUILDPLATFORM debian:trixie-slim AS x86sim-extract
 

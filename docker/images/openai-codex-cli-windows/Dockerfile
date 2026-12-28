@@ -9,11 +9,11 @@ ARG RUNNER_BASE_IMAGE=ghcr.io/nekomeowww/rc/runner-windows:latest
 FROM ${RUNNER_BASE_IMAGE} AS codex-base
 
 # renovate: datasource=npm depName=@openai/codex
-ARG CODEX_VERSION=0.179.0
+ARG CODEX_VERSION=0.180.0
 # renovate: datasource=npm depName=pnpm
-ARG PNPM_VERSION=12.30.1
+ARG PNPM_VERSION=12.31.0
 # renovate: datasource=npm depName=bun
-ARG BUN_VERSION=1.4.5
+ARG BUN_VERSION=1.5.0
 
 USER ContainerAdministrator
 

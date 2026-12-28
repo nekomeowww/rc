@@ -1,0 +1,6 @@
+icon: i-lucide-square-terminal
+order:
+  - README
+  - rcctl
+  - rc-manager
+  - rc-kube

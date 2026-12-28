@@ -1,0 +1,6 @@
+collapsed: true
+order:
+  - gpu
+  - docker
+  - kvm
+  - lxcfs

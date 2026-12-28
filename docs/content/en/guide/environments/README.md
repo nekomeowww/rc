@@ -13,7 +13,7 @@ to each of them.
 
 ## Prerequisites {#prerequisites}
 
-- `rcctl` and a cluster with rc installed. See the [Quick start](../quick-start.md).
+- `rcctl` and a cluster with rc installed. See the [Quick start](../get-started/quick-start.md).
 - A <KubernetesStorageClass /> that supports <KubernetesCSIVolumeClone>CSI volume cloning</KubernetesCSIVolumeClone>. See
   [Storage volumes](../operate/storage-volumes.md#storageclass-requirements).
 
@@ -181,6 +181,6 @@ Every EnvSpec field, and the WorkspaceEnvironment fields that builds use.
 ## Next steps {#next-steps}
 
 - [`rcctl env`](../cli/env.md): the Environment commands of the command line.
-- [Concepts](../concepts.md): how Environments relate to Workspaces.
+- [Concepts](../get-started/concepts.md): how Environments relate to Workspaces.
 - [Storage volumes](../operate/storage-volumes.md): the volume modes Environment volumes use.
 - [EnvSpec design notes](../../../../ai/references/envspec/INDEX.md): why the EnvSpec looks the way it does.

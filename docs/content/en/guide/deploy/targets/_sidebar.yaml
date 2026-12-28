@@ -1,0 +1,11 @@
+collapsed: true
+order:
+  - devices
+  - for-macos-cluster
+  - for-windows-hyperv-cluster
+  - for-windows-11-cluster
+  - for-windows-11-worker
+badges:
+  for-windows-11-cluster:
+    - experimental
+    - headless

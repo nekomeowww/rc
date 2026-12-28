@@ -57,7 +57,7 @@ make test
 make test-integration
 ```
 
-改动控制器、RBAC、部署或集群集成时，还要运行 `make test-e2e`。见[端到端测试](e2e.md)。
+改动控制器、RBAC、部署或集群集成时，还要运行 `make test-e2e`。见[端到端测试](testing/e2e.md)。
 
 </Step>
 
@@ -198,7 +198,7 @@ var failedReasons = map[string]struct{}{
 
 推送前检查 diff 和提交信息。如果隐私数据已经上了 GitHub，请停下来告诉维护者；未经批准不要改写已推送的历史。`safety/no-private-data` 这条 [alint](tools/alint.md) 规则会在代码、测试、文档和 manifest 中检查这类数据。
 
-文档也不写验证日志。只在某个环境测得的数量或耗时遵循[性能结论的规则](benchmarks.md#rules-for-performance-claims)。
+文档也不写验证日志。只在某个环境测得的数量或耗时遵循[性能结论的规则](testing/benchmarks.md#rules-for-performance-claims)。
 
 ## 面向编码 Agent 的技能 {#skills-for-coding-agents}
 

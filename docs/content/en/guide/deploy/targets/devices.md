@@ -180,13 +180,13 @@ WebDriver); that belongs in the device image or in an agent above rc.
 Three resources in the group `devices.rc.ayaka.io/v1alpha1` describe Devices:
 
 <Cards min="14rem">
-  <Card icon="i-mingcute-book-2-line" title="DeviceDefinition" link="../../../reference/crds/device-definition.md" :badges="['Cluster']">
+  <Card icon="i-mingcute-book-2-line" title="DeviceDefinition" link="../../../reference/crds/devices/device-definition.md" :badges="['Cluster']">
     A catalog entry: platform (<code>AppleiOS</code>, <code>Android</code>, <code>LinuxVM</code>, <code>RaspberryPi</code>, <code>Custom</code>), driver, runtime image, form factor, assets, and endpoints.
   </Card>
-  <Card icon="i-mingcute-cellphone-line" title="Device" link="../../../reference/crds/device.md" :badges="['Namespaced']">
+  <Card icon="i-mingcute-cellphone-line" title="Device" link="../../../reference/crds/devices/device.md" :badges="['Namespaced']">
     One instance from a definition. <code>spec.desiredState</code> is <code>Running</code>, <code>Paused</code>, or <code>Suspended</code>. It owns a state PVC, a Pod, a Service, and access tokens.
   </Card>
-  <Card icon="i-mingcute-flash-line" title="DeviceWarmPool" link="../../../reference/crds/device-warm-pool.md" :badges="['Namespaced']">
+  <Card icon="i-mingcute-flash-line" title="DeviceWarmPool" link="../../../reference/crds/devices/device-warm-pool.md" :badges="['Namespaced']">
     Pre-booted standby Pods (<code>spec.replicas</code>, optionally paused) that a new Device claims to skip a cold boot.
   </Card>
 </Cards>

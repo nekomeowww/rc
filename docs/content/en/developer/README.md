@@ -15,7 +15,7 @@ const loop = [
 
 This tab is for people who change rc itself: the manager, `rc-kube`, `rcctl`,
 the CRDs, the Helm chart, and these docs. If you only want to run rc, start
-with the [Guide](../guide/README.md) instead.
+with the [Guide](../guide/get-started/README.md) instead.
 
 The pages here summarize the rules in
 [`CONTRIBUTING.md`](../../../../CONTRIBUTING.md) and
@@ -55,19 +55,19 @@ An expandable map of the repository, package naming, and the process zones that 
 
 </Card>
 
-<Card icon="i-lucide-flask-conical" title="Unit & Integration Tests" link="testing.md">
+<Card icon="i-lucide-flask-conical" title="Unit & Integration Tests" link="testing/README.md">
 
 `make test`, envtest with `make test-integration`, test file layout, and regression tests.
 
 </Card>
 
-<Card icon="i-lucide-container" title="End-to-End Tests" link="e2e.md">
+<Card icon="i-lucide-container" title="End-to-End Tests" link="testing/e2e.md">
 
 The two Kind suites, their make targets and variables, and the CI workflow that runs them.
 
 </Card>
 
-<Card icon="i-lucide-gauge" title="Benchmarks" link="benchmarks.md">
+<Card icon="i-lucide-gauge" title="Benchmarks" link="testing/benchmarks.md">
 
 Go micro-benchmarks, the Workspace lifecycle benchmark, and the rules for performance claims.
 

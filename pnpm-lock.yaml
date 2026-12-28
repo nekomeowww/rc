@@ -274,6 +274,9 @@ catalogs:
     vue-tsc:
       specifier: ^3.3.11
       version: 3.4.5
+    yaml:
+      specifier: ^2.9.1
+      version: 2.9.1
   vitest:
     vitest:
       specifier: ^5.0.0
@@ -376,6 +379,9 @@ importers:
       vue-tsc:
         specifier: catalog:docs
         version: 3.4.5(typescript@5.9.3)
+      yaml:
+        specifier: catalog:docs
+        version: 2.9.1
 
   test/e2e/dataplane/sdk:
     dependencies:

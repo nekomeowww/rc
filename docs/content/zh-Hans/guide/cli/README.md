@@ -2,7 +2,7 @@
 
 `rcctl` 是 rc 的命令行客户端。本页介绍如何安装它，它如何选择集群和命名空间，以及每个命令分组的用途。所有命令的所有参数见 [`rcctl` 参考](../../reference/cli/rcctl.md)。
 
-`rcctl` 运行在你的机器上。它通过你的 kubeconfig 访问 <Kubernetes /> API，所以只要 `kubectl` 能用的地方，它就能用，不需要额外的服务器。它创建和读取 rc 资源（<RcRepository />、<RcWorktree />、<RcWorkspace /> 等），并通过 <KubernetesPod /> exec 访问运行中的 Workspace。如果你刚接触 rc，请先阅读 [快速开始](../quick-start.md) 和 [核心概念](../concepts.md)。
+`rcctl` 运行在你的机器上。它通过你的 kubeconfig 访问 <Kubernetes /> API，所以只要 `kubectl` 能用的地方，它就能用，不需要额外的服务器。它创建和读取 rc 资源（<RcRepository />、<RcWorktree />、<RcWorkspace /> 等），并通过 <KubernetesPod /> exec 访问运行中的 Workspace。如果你刚接触 rc，请先阅读 [快速开始](../get-started/quick-start.md) 和 [核心概念](../get-started/concepts.md)。
 
 ## 安装 {#install}
 

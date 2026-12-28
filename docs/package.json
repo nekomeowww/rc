@@ -38,6 +38,7 @@
     "vite": "catalog:docs",
     "vitepress": "catalog:docs",
     "vitest": "catalog:vitest",
-    "vue-tsc": "catalog:docs"
+    "vue-tsc": "catalog:docs",
+    "yaml": "catalog:docs"
   }
 }

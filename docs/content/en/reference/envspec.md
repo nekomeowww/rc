@@ -360,5 +360,5 @@ A Workspace lists its environments in `spec.environments`, each with a
 
 - [Build an environment from an EnvSpec](../guide/environments/build.md#build-an-environment-from-an-envspec): run an EnvSpec.
 - [How a commit proposes an EnvSpec](../guide/environments/capture.md#how-a-commit-proposes-an-envspec): where a committed EnvSpec comes from.
-- [WorkspaceEnvironment](crds/workspace-environment.md): every field of the resource.
+- [WorkspaceEnvironment](crds/workspaces/workspace-environment.md): every field of the resource.
 - [EnvSpec design notes](../../../ai/references/envspec/INDEX.md): why the EnvSpec looks the way it does.

@@ -43,11 +43,12 @@ import (
 const command = "make docs-reference"
 
 // kind is one CRD reference page. The page of a kind is named after the
-// kind in kebab case, for example workspace-environment.md.
+// kind in kebab case and sits in the folder of its API group, for example
+// workspaces/workspace-environment.md for workspaces.rc.ayaka.io.
 type kind struct {
 	kind string
 	// intro is trusted Markdown placed after the kind's description, with
-	// links relative to the reference/crds directory.
+	// links relative to the reference/crds/<group> directory.
 	intro string
 	// related names the glossary terms of the docs site that the kind works
 	// with, by their component names in docs/.vitepress/components/glossary
@@ -57,11 +58,12 @@ type kind struct {
 }
 
 // NOTICE: every CRD in config/crd/bases needs an entry, so a new kind fails
-// generation until it gets a page intro (and a row in crds/README.md).
+// generation until it gets a page intro (and a row in crds/README.md). The
+// order of the entries is the order of the kinds in the docs sidebar.
 var kinds = []kind{
 	{
 		kind:  "Workspace",
-		intro: "See [Concepts: Workspaces](../../guide/concepts.md#workspaces) and the [Quick Start](../../guide/quick-start.md).",
+		intro: "See [Concepts: Workspaces](../../../guide/get-started/concepts.md#workspaces) and the [Quick Start](../../../guide/get-started/quick-start.md).",
 		related: []string{
 			"RcWorkspacePod",
 			"RcWorkspaceEnvironment",
@@ -72,7 +74,7 @@ var kinds = []kind{
 	},
 	{
 		kind:  "WorkspaceEnvironment",
-		intro: "See [Workspace Environments](../../guide/environments/README.md).",
+		intro: "See [Workspace Environments](../../../guide/environments/README.md).",
 		related: []string{
 			"RcEnvSpec",
 			"RcHomeEnvironment",
@@ -83,7 +85,7 @@ var kinds = []kind{
 	},
 	{
 		kind:  "WorkspaceExec",
-		intro: "See [Concepts: Processes](../../guide/concepts.md#processes) and [Command Line Interface](../../guide/cli/README.md).",
+		intro: "See [Concepts: Processes](../../../guide/get-started/concepts.md#processes) and [Command Line Interface](../../../guide/cli/README.md).",
 		related: []string{
 			"RcWorkspace",
 			"RcKube",
@@ -92,7 +94,7 @@ var kinds = []kind{
 	},
 	{
 		kind:  "WorkspaceWarmPool",
-		intro: "See [Warm Pools](../../guide/operate/warm-pools.md).",
+		intro: "See [Warm Pools](../../../guide/operate/warm-pools.md).",
 		related: []string{
 			"RcWorkspace",
 			"RcWorkspacePod",
@@ -100,7 +102,7 @@ var kinds = []kind{
 	},
 	{
 		kind:  "Actor",
-		intro: "See [needy Actors](../../configuration/components.md#needy-actors).",
+		intro: "See [needy Actors](../../../configuration/components.md#needy-actors).",
 		related: []string{
 			"RcWorkspace",
 			"RcManager",
@@ -108,7 +110,7 @@ var kinds = []kind{
 	},
 	{
 		kind:  "Repository",
-		intro: "See [Concepts: Repositories and Worktrees](../../guide/concepts.md#code-repositories-and-worktrees).",
+		intro: "See [Concepts: Repositories and Worktrees](../../../guide/get-started/concepts.md#code-repositories-and-worktrees).",
 		related: []string{
 			"RcWorktree",
 			"RcRepositorySync",
@@ -119,7 +121,7 @@ var kinds = []kind{
 	},
 	{
 		kind:  "RepositorySync",
-		intro: "See [Concepts: Repositories and Worktrees](../../guide/concepts.md#code-repositories-and-worktrees).",
+		intro: "See [Concepts: Repositories and Worktrees](../../../guide/get-started/concepts.md#code-repositories-and-worktrees).",
 		related: []string{
 			"RcRepository",
 			"TechGit",
@@ -127,7 +129,7 @@ var kinds = []kind{
 	},
 	{
 		kind:  "RepositoryExec",
-		intro: "See [Concepts: Repositories and Worktrees](../../guide/concepts.md#code-repositories-and-worktrees).",
+		intro: "See [Concepts: Repositories and Worktrees](../../../guide/get-started/concepts.md#code-repositories-and-worktrees).",
 		related: []string{
 			"RcRepository",
 			"RcWorktreeExec",
@@ -135,7 +137,7 @@ var kinds = []kind{
 	},
 	{
 		kind:  "Worktree",
-		intro: "See [Concepts: Repositories and Worktrees](../../guide/concepts.md#code-repositories-and-worktrees).",
+		intro: "See [Concepts: Repositories and Worktrees](../../../guide/get-started/concepts.md#code-repositories-and-worktrees).",
 		related: []string{
 			"RcRepository",
 			"RcWorkspace",
@@ -146,7 +148,7 @@ var kinds = []kind{
 	},
 	{
 		kind:  "WorktreeExec",
-		intro: "See [Concepts: Repositories and Worktrees](../../guide/concepts.md#code-repositories-and-worktrees).",
+		intro: "See [Concepts: Repositories and Worktrees](../../../guide/get-started/concepts.md#code-repositories-and-worktrees).",
 		related: []string{
 			"RcWorktree",
 			"RcRepositoryExec",
@@ -154,7 +156,7 @@ var kinds = []kind{
 	},
 	{
 		kind:  "DeviceDefinition",
-		intro: "See the [Device runtime design](../../../../design/device-runtime.md).",
+		intro: "See the [Device runtime design](../../../../../design/device-runtime.md).",
 		related: []string{
 			"RcDevice",
 			"RcDeviceWarmPool",
@@ -162,7 +164,7 @@ var kinds = []kind{
 	},
 	{
 		kind:  "Device",
-		intro: "See the [Device runtime design](../../../../design/device-runtime.md).",
+		intro: "See the [Device runtime design](../../../../../design/device-runtime.md).",
 		related: []string{
 			"RcDeviceDefinition",
 			"RcDeviceWarmPool",
@@ -171,7 +173,7 @@ var kinds = []kind{
 	},
 	{
 		kind:  "DeviceWarmPool",
-		intro: "See the [Device runtime design](../../../../design/device-runtime.md).",
+		intro: "See the [Device runtime design](../../../../../design/device-runtime.md).",
 		related: []string{
 			"RcDevice",
 			"RcDeviceDefinition",
@@ -179,7 +181,7 @@ var kinds = []kind{
 	},
 	{
 		kind:  "Credential",
-		intro: "See [Credentials](../../guide/operate/security/credentials.md).",
+		intro: "See [Credentials](../../../guide/operate/security/credentials.md).",
 		related: []string{
 			"RcAgentCredential",
 			"RcRepository",
@@ -189,7 +191,7 @@ var kinds = []kind{
 	},
 	{
 		kind:  "AgentCredential",
-		intro: "See [Credentials](../../guide/operate/security/credentials.md).",
+		intro: "See [Credentials](../../../guide/operate/security/credentials.md).",
 		related: []string{
 			"RcCredential",
 			"RcWorkspace",
@@ -198,7 +200,7 @@ var kinds = []kind{
 	},
 	{
 		kind:  "RuntimeDefinition",
-		intro: "See [RuntimeDefinitions](../../configuration/runtime-definitions.md) and [Isolation](../../guide/operate/security/isolation.md).",
+		intro: "See [RuntimeDefinitions](../../../configuration/runtime-definitions.md) and [Isolation](../../../guide/operate/security/isolation.md).",
 		related: []string{
 			"KubernetesRuntimeClass",
 			"RcWorkspacePod",
@@ -234,6 +236,9 @@ func writeCRDPages(outputDir string) error {
 		return err
 	}
 
+	// pages lists the page names of each API group folder, in the order of kinds.
+	pages := make(map[string][]string)
+
 	for _, crd := range crds {
 		name := crd.Spec.Names.Kind
 
@@ -256,13 +261,60 @@ func writeCRDPages(outputDir string) error {
 			Rows:   rows,
 		}
 
-		err = refdoc.WriteFile(filepath.Join(outputDir, "crds", kebab(name)+".md"), crddoc.Render(page))
+		group := apiGroupFolder(crd)
+		pages[group] = append(pages[group], kebab(name))
+
+		err = refdoc.WriteFile(filepath.Join(outputDir, "crds", group, kebab(name)+".md"), crddoc.Render(page))
+		if err != nil {
+			return err
+		}
+	}
+
+	for group, names := range pages {
+		slices.SortFunc(names, func(a, b string) int {
+			return kindIndex(a) - kindIndex(b)
+		})
+
+		err = refdoc.WriteFile(filepath.Join(outputDir, "crds", group, "_sidebar.yaml"), sidebarFile(names))
 		if err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+// apiGroupFolder is the folder of a kind's pages: the first label of its API
+// group, such as workspaces for workspaces.rc.ayaka.io.
+func apiGroupFolder(crd *apiextensionsv1.CustomResourceDefinition) string {
+	group, _, _ := strings.Cut(crd.Spec.Group, ".")
+
+	return group
+}
+
+// kindIndex is the position of a page name in kinds.
+func kindIndex(page string) int {
+	return slices.IndexFunc(kinds, func(k kind) bool {
+		return kebab(k.kind) == page
+	})
+}
+
+// sidebarFile is the _sidebar.yaml of an API group folder. The docs site
+// reads it to list the kinds collapsed and in the order of kinds; see
+// docs/.vitepress/sidebar.ts.
+func sidebarFile(names []string) []byte {
+	var out strings.Builder
+
+	out.WriteString("# Code generated by refdocs. DO NOT EDIT.\n")
+	out.WriteString("# Regenerate with: " + command + "\n")
+	out.WriteString("collapsed: true\n")
+	out.WriteString("order:\n")
+
+	for _, name := range names {
+		out.WriteString("  - " + name + "\n")
+	}
+
+	return []byte(out.String())
 }
 
 // pageIntro is the intro of a kind, followed by a line of its related
@@ -284,10 +336,10 @@ func pageIntro(k kind) string {
 }
 
 // sourceRows links the Go types file and the sample manifests of a kind.
-// Paths are relative to docs/content/en/reference/crds; the docs build turns
-// links that leave docs/content into GitHub links.
+// Paths are relative to docs/content/en/reference/crds/<group>; the docs build
+// turns links that leave docs/content into GitHub links.
 func sourceRows(crd *apiextensionsv1.CustomResourceDefinition) ([]crddoc.Row, error) {
-	const up = "../../../../../"
+	const up = "../../../../../../"
 
 	group, _, _ := strings.Cut(crd.Spec.Group, ".")
 	lower := strings.ToLower(crd.Spec.Names.Kind)

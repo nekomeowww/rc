@@ -1,6 +1,6 @@
 # RuntimeDefinition
 
-本页说明 RuntimeDefinition 是什么、rc 如何为工作负载选出一个 RuntimeDefinition，以及如何编写它。每个字段见 [RuntimeDefinition 参考](../reference/crds/runtime-definition.md)。
+本页说明 RuntimeDefinition 是什么、rc 如何为工作负载选出一个 RuntimeDefinition，以及如何编写它。每个字段见 [RuntimeDefinition 参考](../reference/crds/configs/runtime-definition.md)。
 
 ## 它解决什么问题 {#what-problem-they-solve}
 
@@ -268,6 +268,6 @@ kubectl -n <namespace> exec <pod> -c rc-kube -- \
 
 ## 另请参阅 {#see-also}
 
-- [RuntimeDefinition 参考](../reference/crds/runtime-definition.md)：每个字段。
+- [RuntimeDefinition 参考](../reference/crds/configs/runtime-definition.md)：每个字段。
 - [选择运行时](../guide/deploy/runtimes/README.md)：比较并安装各运行时。
 - [隔离](../guide/operate/security/isolation.md)：每种运行时隔离了什么。

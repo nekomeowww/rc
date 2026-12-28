@@ -172,7 +172,7 @@ A warm pool keeps idle <KubernetesPod>Pods</KubernetesPod> ready, so a new objec
 | --- | --- |
 | needy image, KVM placement, daemon storage, NetworkPolicies | `needy` in `rc-manager-config`. Read at startup only. See [Change needy settings](manager-config.md#change-needy-settings). |
 | The `/dev/kvm` group | `needyKvmGroup` Helm value (passes `--needy-kvm-group`) or `needy.kvmGroup` |
-| One run | The Actor resource (`workspaces.rc.ayaka.io`). See [Actor](../reference/crds/actor.md). |
+| One run | The Actor resource (`workspaces.rc.ayaka.io`). See [Actor](../reference/crds/workspaces/actor.md). |
 
 ## Optional subcharts
 
@@ -181,5 +181,5 @@ The Helm chart can install cluster prerequisites in the same release: Node Featu
 ## See also
 
 - [Configuration](README.md): the layers and their precedence.
-- [Concepts](../guide/concepts.md): Workspaces, Environments, Repositories, and the other objects.
+- [Concepts](../guide/get-started/concepts.md): Workspaces, Environments, Repositories, and the other objects.
 - [Isolation](../guide/operate/security/isolation.md): what each runtime isolates.

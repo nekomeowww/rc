@@ -1,0 +1,66 @@
+# Sidebar labels. The tree comes from the folders under content/en and their _sidebar.yaml
+# files; see .vitepress/sidebar.ts.
+overview: Overview
+badges:
+  experimental: Experimental
+  headless: Headless
+# Label per folder, by its path under the locale root.
+folders:
+  guide: Guide
+  guide/get-started: Get Started
+  guide/get-started/components: Components
+  guide/environments: Environments
+  guide/environments/examples: Examples
+  guide/deploy: Deploy
+  guide/deploy/features: Features
+  guide/deploy/runtimes: Runtimes
+  guide/deploy/targets: Platforms
+  guide/operate: Operate
+  guide/operate/security: Security
+  guide/connect: Connect
+  guide/cli: CLI
+  use-cases: Use Cases
+  configuration: Configuration
+  reference: Reference
+  reference/crds: Custom Resources
+  reference/crds/workspaces: Workspaces
+  reference/crds/repositories: Repositories
+  reference/crds/devices: Devices
+  reference/crds/configs: Configs
+  reference/cli: Command Line
+  developer: Developer
+  developer/testing: Testing
+  developer/tools: Tooling
+# Label per page whose sidebar label differs from its first heading (or from
+# `overview` for a README), by its path under the locale root without .md.
+pages:
+  configuration/manager-config: "Manager Configuration"
+  configuration/runtime-definitions: "Runtime Definitions"
+  developer/testing/README: "Unit & Integration Tests"
+  guide/cli/run-and-exec: "rcctl run & exec"
+  guide/connect/README: "Protocols & SDKs"
+  guide/connect/data-plane: "Prerequisites"
+  guide/connect/e2b: "E2B SDK (envd)"
+  guide/connect/opensandbox: "OpenSandbox SDK (execd)"
+  guide/connect/ssh: "SSH"
+  guide/deploy/README: "Deployment Guide"
+  guide/deploy/runtimes/README: "Choose a Runtime"
+  guide/environments/build: "Create & Build"
+  guide/environments/capture: "Interactive"
+  guide/environments/examples/devcontainer: "Dev Container"
+  guide/environments/examples/go-toolchain: "Go Toolchain"
+  guide/environments/examples/nodejs-and-python: "Node.js & Python"
+  guide/environments/examples/prefix-by-hand: "Fill a Prefix by Hand"
+  guide/environments/examples/pytorch: "PyTorch"
+  guide/environments/examples/system-packages-and-dotfiles: "System Packages & Dotfiles"
+  guide/environments/use: "Attach & Activate"
+  guide/get-started/concepts: "Concepts"
+  guide/get-started/quick-start: "Quick Start"
+  guide/operate/registries-and-upgrades: "Registries & Upgrades"
+  guide/operate/security/sandbox-gateway: "Sandbox Gateway & mTLS"
+  guide/operate/storage-archive: "Archives & Snapshots"
+  guide/operate/storage-volumes: "Filesystem & Block Volumes"
+  reference/envspec: "EnvSpec"
+  reference/labels-and-annotations: "Labels & Annotations"
+  reference/manager-config: "Manager Configuration"
+  use-cases/run-gui-apps: "Run GUI Applications"

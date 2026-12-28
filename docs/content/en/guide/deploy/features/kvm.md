@@ -15,7 +15,7 @@ the parts in the next table.
 | <TechKata>Kata</TechKata> CLH <RcWorkspace>Workspaces</RcWorkspace> (`kata-clh-runtime-rs`) | Each <KubernetesPod /> is a Cloud Hypervisor microVM | The Kata runtime is installed only on KVM <KubernetesNode>nodes</KubernetesNode>; a <RcRuntimeDefinition /> can add a node selector | GA (multi-tenant) in the [Support Matrix](../support-matrix.md) |
 | <RcActor>needy Actor</RcActor> runner Pods | Each actor runs in a <TechFirecracker /> microVM (the `linux-firecracker` actor driver) | `needy.kvmResource`, `needy.kvmNodeSelector`, `needy.kvmTolerations`, `needy.kvmGroup` | Fake-client and schema tests only |
 | The needy daemon, optionally | It builds image layers that are not built yet | `needy.daemonKvm: true` | As above |
-| <TechAndroid /> and QEMU <RcDevice>Devices</RcDevice> | Their drivers set `requireKvm`, which defaults to `true` | <RcDeviceDefinition /> driver settings | **Proposed**; see [Concepts](../../concepts.md#devices) |
+| <TechAndroid /> and QEMU <RcDevice>Devices</RcDevice> | Their drivers set `requireKvm`, which defaults to `true` | <RcDeviceDefinition /> driver settings | **Proposed**; see [Concepts](../../get-started/concepts.md#devices) |
 
 Two things do not need KVM on the node:
 

@@ -1,3 +1,32 @@
 # Cloudflare Workers static assets redirect rules.
 # Reference: https://developers.cloudflare.com/workers/static-assets/redirects/
 / /en/ 302
+
+# Pages that moved when the sidebar started following the content folders. `:lang` is `en` or
+# `zh-Hans`. `/<lang>/developer/testing` needs no rule: auto-trailing-slash serves the new
+# folder page at `/<lang>/developer/testing/`.
+/:lang/guide /:lang/guide/get-started/ 301
+/:lang/guide/ /:lang/guide/get-started/ 301
+/:lang/guide/features /:lang/guide/get-started/features 301
+/:lang/guide/quick-start /:lang/guide/get-started/quick-start 301
+/:lang/guide/concepts /:lang/guide/get-started/concepts 301
+/:lang/guide/components /:lang/guide/get-started/components/ 301
+/:lang/guide/components/ /:lang/guide/get-started/components/ 301
+/:lang/developer/e2e /:lang/developer/testing/e2e 301
+/:lang/developer/benchmarks /:lang/developer/testing/benchmarks 301
+/:lang/reference/crds/workspace /:lang/reference/crds/workspaces/workspace 301
+/:lang/reference/crds/workspace-environment /:lang/reference/crds/workspaces/workspace-environment 301
+/:lang/reference/crds/workspace-exec /:lang/reference/crds/workspaces/workspace-exec 301
+/:lang/reference/crds/workspace-warm-pool /:lang/reference/crds/workspaces/workspace-warm-pool 301
+/:lang/reference/crds/actor /:lang/reference/crds/workspaces/actor 301
+/:lang/reference/crds/repository /:lang/reference/crds/repositories/repository 301
+/:lang/reference/crds/repository-sync /:lang/reference/crds/repositories/repository-sync 301
+/:lang/reference/crds/repository-exec /:lang/reference/crds/repositories/repository-exec 301
+/:lang/reference/crds/worktree /:lang/reference/crds/repositories/worktree 301
+/:lang/reference/crds/worktree-exec /:lang/reference/crds/repositories/worktree-exec 301
+/:lang/reference/crds/device-definition /:lang/reference/crds/devices/device-definition 301
+/:lang/reference/crds/device /:lang/reference/crds/devices/device 301
+/:lang/reference/crds/device-warm-pool /:lang/reference/crds/devices/device-warm-pool 301
+/:lang/reference/crds/credential /:lang/reference/crds/configs/credential 301
+/:lang/reference/crds/agent-credential /:lang/reference/crds/configs/agent-credential 301
+/:lang/reference/crds/runtime-definition /:lang/reference/crds/configs/runtime-definition 301

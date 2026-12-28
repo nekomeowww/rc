@@ -69,7 +69,7 @@ make test-integration
 ```
 
 Run `make test-e2e` too when you change a controller, RBAC, deployment, or
-cluster integration. See [End-to-End Tests](e2e.md).
+cluster integration. See [End-to-End Tests](testing/e2e.md).
 
 </Step>
 
@@ -238,7 +238,7 @@ checks code, tests, docs, and manifests for it.
 
 Docs also leave out validation logs. Counts or timings measured in one
 environment follow the
-[rules for performance claims](benchmarks.md#rules-for-performance-claims).
+[rules for performance claims](testing/benchmarks.md#rules-for-performance-claims).
 
 ## Skills for coding agents
 

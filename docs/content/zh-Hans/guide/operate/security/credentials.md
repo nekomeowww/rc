@@ -179,5 +179,5 @@ rc 自己签发和吊销 [needy Actor](../../../configuration/components.md#need
 
 - [安全模型](README.md)
 - [命令行界面](../../cli/README.md)
-- [自定义资源：Credential](../../../reference/crds/credential.md) 和 [AgentCredential](../../../reference/crds/agent-credential.md)
+- [自定义资源：Credential](../../../reference/crds/configs/credential.md) 和 [AgentCredential](../../../reference/crds/configs/agent-credential.md)
 - [Sandbox Gateway 与 mTLS](sandbox-gateway.md)：datad 访问令牌。

@@ -1,0 +1,65 @@
+# 侧边栏标签。目录树来自 content/en 下的文件夹及其 _sidebar.yaml，见 .vitepress/sidebar.ts。
+overview: 概览
+badges:
+  experimental: 实验性
+  headless: 无桌面
+# 每个文件夹的标签，按其在语言根目录下的路径。
+folders:
+  guide: 指南
+  guide/get-started: 开始使用
+  guide/get-started/components: 组件
+  guide/environments: 环境
+  guide/environments/examples: 示例
+  guide/deploy: 部署
+  guide/deploy/features: 功能特性
+  guide/deploy/runtimes: 运行时
+  guide/deploy/targets: 平台
+  guide/operate: 运维
+  guide/operate/security: 安全
+  guide/connect: 连接
+  guide/cli: CLI
+  use-cases: 使用场景
+  configuration: 配置
+  reference: 参考
+  reference/crds: 自定义资源
+  reference/crds/workspaces: 工作区类
+  reference/crds/repositories: 仓库类
+  reference/crds/devices: 设备类
+  reference/crds/configs: 配置类
+  reference/cli: 命令行
+  developer: 开发者
+  developer/testing: 测试
+  developer/tools: 工具
+# Label per page whose sidebar label differs from its first heading (or from
+# `overview` for a README), by its path under the locale root without .md.
+pages:
+  configuration/manager-config: "Manager 配置"
+  configuration/runtime-definitions: "Runtime Definition"
+  developer/testing/README: "单元测试与集成测试"
+  guide/cli/run-and-exec: "rcctl run & exec"
+  guide/connect/README: "协议与 SDK"
+  guide/connect/data-plane: "前提条件"
+  guide/connect/e2b: "E2B SDK（envd）"
+  guide/connect/opensandbox: "OpenSandbox SDK（execd）"
+  guide/connect/ssh: "SSH"
+  guide/deploy/README: "部署指南"
+  guide/deploy/runtimes/README: "选择运行时"
+  guide/environments/build: "创建与构建"
+  guide/environments/capture: "交互式"
+  guide/environments/examples/devcontainer: "Dev Container"
+  guide/environments/examples/go-toolchain: "Go 工具链"
+  guide/environments/examples/nodejs-and-python: "Node.js & Python"
+  guide/environments/examples/prefix-by-hand: "手动填充 Prefix 环境"
+  guide/environments/examples/pytorch: "PyTorch"
+  guide/environments/examples/system-packages-and-dotfiles: "系统软件包与 dotfiles"
+  guide/environments/use: "挂载与激活"
+  guide/get-started/concepts: "核心概念"
+  guide/get-started/quick-start: "快速开始"
+  guide/operate/registries-and-upgrades: "镜像仓库与升级"
+  guide/operate/security/sandbox-gateway: "Sandbox Gateway 与 mTLS"
+  guide/operate/storage-archive: "归档与快照"
+  guide/operate/storage-volumes: "文件系统卷与块设备卷"
+  reference/envspec: "EnvSpec"
+  reference/labels-and-annotations: "标签与注解"
+  reference/manager-config: "Manager 配置"
+  use-cases/run-gui-apps: "运行 GUI 应用"

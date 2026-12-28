@@ -399,7 +399,7 @@ export const techTerms = defineTerms({ kind: 'tech' }, [
     },
     links: {
       guide: 'guide/deploy/targets/devices.md#devices',
-      reference: 'reference/crds/device.md',
+      reference: 'reference/crds/devices/device.md',
     },
   },
   {

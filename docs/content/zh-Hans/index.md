@@ -19,7 +19,7 @@ features:
   - icon: i-lucide-git-branch
     title: Git 原生存储
     details: 只镜像一次，以卷克隆的方式分支 Worktree。
-    link: /zh-Hans/guide/concepts
+    link: /zh-Hans/guide/get-started/concepts
   - icon: i-lucide-box
     title: 持久化 Workspace
     details: home、凭据和进程，关掉终端也不会丢。
@@ -45,7 +45,7 @@ quickstart:
   lead: 镜像一次，分支一个 Worktree，再连接到一个你离开后仍在运行的 Workspace。
   link:
     text: 阅读快速开始
-    link: /zh-Hans/guide/quick-start
+    link: /zh-Hans/guide/get-started/quick-start
   steps:
     - label: 安装 rcctl
       command: brew install --cask nekomeowww/rc/rcctl

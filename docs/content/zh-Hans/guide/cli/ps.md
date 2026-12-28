@@ -31,4 +31,4 @@ rcctl -n development cp dev:/workspace/rc/artifacts ./artifacts
 ## 下一步 {#next-steps}
 
 - [`rcctl ps`](../../reference/cli/rcctl.md#rcctl-ps)、[`rcctl logs`](../../reference/cli/rcctl.md#rcctl-logs)、[`rcctl attach`](../../reference/cli/rcctl.md#rcctl-attach)、[`rcctl stop`](../../reference/cli/rcctl.md#rcctl-stop)、[`rcctl inspect`](../../reference/cli/rcctl.md#rcctl-inspect)、[`rcctl rm`](../../reference/cli/rcctl.md#rcctl-rm) 和 [`rcctl cp`](../../reference/cli/rcctl.md#rcctl-cp) 参考：所有参数。
-- [核心概念：进程](../concepts.md#processes)：`rc-kube` 如何托管进程。
+- [核心概念：进程](../get-started/concepts.md#processes)：`rc-kube` 如何托管进程。

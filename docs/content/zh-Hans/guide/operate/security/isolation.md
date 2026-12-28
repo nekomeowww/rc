@@ -104,5 +104,5 @@ Kata 在一个拥有独立客户机内核的轻量虚拟机中启动每个 Pod�
 ## 另请参阅 {#see-also}
 
 - [安全模型](README.md)
-- [自定义资源：RuntimeDefinition](../../../reference/crds/runtime-definition.md)
+- [自定义资源：RuntimeDefinition](../../../reference/crds/configs/runtime-definition.md)
 - [运行时配置与 DRA GPU 设计](../../../../../design/runtime-profiles-and-dra-gpu.md)

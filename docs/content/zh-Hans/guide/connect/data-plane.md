@@ -1,6 +1,6 @@
 # datad 前提条件 {#data-plane-prerequisites}
 
-SSH、<TechE2B /> SDK（`envd`）和 <TechOpenSandbox /> SDK（`execd`）都通过 <RcDatad /> 访问 <RcWorkspace />。datad 是 rc 专用的沙箱数据平面，由 <RcSandboxGateway /> 和 `rc-kube` 在每个 Workspace Pod 中运行的服务器组成，见[概念：datad](../concepts.md#datad)。按你的客户端页面操作之前，先检查下面的清单。本页其余部分说明 datad 如何工作、集群运维人员要准备什么、如何在 Workspace 上开启它，以及如何读取访问令牌。
+SSH、<TechE2B /> SDK（`envd`）和 <TechOpenSandbox /> SDK（`execd`）都通过 <RcDatad /> 访问 <RcWorkspace />。datad 是 rc 专用的沙箱数据平面，由 <RcSandboxGateway /> 和 `rc-kube` 在每个 Workspace Pod 中运行的服务器组成，见[概念：datad](../get-started/concepts.md#datad)。按你的客户端页面操作之前，先检查下面的清单。本页其余部分说明 datad 如何工作、集群运维人员要准备什么、如何在 Workspace 上开启它，以及如何读取访问令牌。
 
 `rcctl` 不需要这些配置，它通过 <Kubernetes /> API 访问 Workspace。选择客户端见[协议与 SDK](README.md)。
 

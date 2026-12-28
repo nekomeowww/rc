@@ -172,7 +172,7 @@ manager 是 rc 的控制平面。它是镜像 `ghcr.io/nekomeowww/rc/controller`
 | --- | --- |
 | needy 镜像、KVM 放置、守护进程存储、NetworkPolicy | `rc-manager-config` 中的 `needy`。仅在启动时读取。见[修改 needy 设置](manager-config.md#change-needy-settings)。 |
 | `/dev/kvm` 的用户组 | Helm value `needyKvmGroup`（传入 `--needy-kvm-group`）或 `needy.kvmGroup` |
-| 一次运行 | Actor 资源（`workspaces.rc.ayaka.io`）。见 [Actor](../reference/crds/actor.md)。 |
+| 一次运行 | Actor 资源（`workspaces.rc.ayaka.io`）。见 [Actor](../reference/crds/workspaces/actor.md)。 |
 
 ## 可选 subchart {#optional-subcharts}
 
@@ -181,5 +181,5 @@ Helm chart 可以在同一个 release 中安装集群前置组件：Node Feature
 ## 另请参阅 {#see-also}
 
 - [配置](README.md)：各个层级及其优先级。
-- [概念](../guide/concepts.md)：Workspace、Environment、Repository 及其他对象。
+- [概念](../guide/get-started/concepts.md)：Workspace、Environment、Repository 及其他对象。
 - [隔离](../guide/operate/security/isolation.md)：每种运行时隔离了什么。

@@ -2,7 +2,7 @@
 
 本节以表格形式列出 rc 的 API 对象、命令行参数、Helm values 和元数据键。字段、参数和 values 页面由源码生成，因此会列出当前版本接受的全部内容。
 
-可以用这些页面查找某个字段、条件或标签。如何使用这些对象，请从[指南](../guide/README.md)开始。集群级设置见[配置](../configuration/README.md)。
+可以用这些页面查找某个字段、条件或标签。如何使用这些对象，请从[指南](../guide/get-started/README.md)开始。集群级设置见[配置](../configuration/README.md)。
 
 <Cards>
 

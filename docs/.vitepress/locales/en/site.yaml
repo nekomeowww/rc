@@ -1,0 +1,8 @@
+# Navigation bar, edit link, and homepage button labels of .vitepress/config.ts.
+docs: Docs
+changelog: Changelog
+releases: Releases
+ecosystem: Ecosystem
+editLink: Edit this page on GitHub
+getStarted: Get Started
+deploy: Deploy

@@ -39,4 +39,4 @@ rcctl -n development cp dev:/workspace/rc/artifacts ./artifacts
 ## Next steps {#next-steps}
 
 - [`rcctl ps`](../../reference/cli/rcctl.md#rcctl-ps), [`rcctl logs`](../../reference/cli/rcctl.md#rcctl-logs), [`rcctl attach`](../../reference/cli/rcctl.md#rcctl-attach), [`rcctl stop`](../../reference/cli/rcctl.md#rcctl-stop), [`rcctl inspect`](../../reference/cli/rcctl.md#rcctl-inspect), [`rcctl rm`](../../reference/cli/rcctl.md#rcctl-rm), and [`rcctl cp`](../../reference/cli/rcctl.md#rcctl-cp) reference: every flag.
-- [Concepts: Processes](../concepts.md#processes): how `rc-kube` supervises processes.
+- [Concepts: Processes](../get-started/concepts.md#processes): how `rc-kube` supervises processes.

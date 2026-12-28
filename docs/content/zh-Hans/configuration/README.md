@@ -52,8 +52,8 @@ rc 的配置分为四层。每一层是一种不同的对象，通常由不同�
 | Helm values | `charts/rc/values.yaml` 和你的 values 文件 | 平台运维人员 | `helm upgrade` 时 | [Helm Chart](helm.md) | [Helm values](../reference/helm-values.md) |
 | Manager 标志 | manager Deployment 的 `args` | 平台运维人员 | manager 重启时 | [以哪个值为准](#which-value-wins-in-the-manager) | [rc-manager](../reference/cli/rc-manager.md) |
 | `rc-manager-config` | manager 命名空间中的 ConfigMap，键为 `config.yaml` | 平台运维人员 | 保存时（热加载），`needy` 除外 | [rc-manager-config](manager-config.md) | [字段](../reference/manager-config.md) |
-| RuntimeDefinition、DeviceDefinition | 集群作用域的自定义资源 | 平台运维人员 | 每个工作负载下一次调谐时 | [RuntimeDefinition](runtime-definitions.md) | [RuntimeDefinition](../reference/crds/runtime-definition.md)、[DeviceDefinition](../reference/crds/device-definition.md) |
-| Workspace 及其他 spec | 命名空间作用域的自定义资源 | 用户、Agent、`rcctl` | 该对象下一次调谐时 | [概念](../guide/concepts.md) | [自定义资源](../reference/crds/README.md) |
+| RuntimeDefinition、DeviceDefinition | 集群作用域的自定义资源 | 平台运维人员 | 每个工作负载下一次调谐时 | [RuntimeDefinition](runtime-definitions.md) | [RuntimeDefinition](../reference/crds/configs/runtime-definition.md)、[DeviceDefinition](../reference/crds/devices/device-definition.md) |
+| Workspace 及其他 spec | 命名空间作用域的自定义资源 | 用户、Agent、`rcctl` | 该对象下一次调谐时 | [概念](../guide/get-started/concepts.md) | [自定义资源](../reference/crds/README.md) |
 
 Helm chart 根据 `managerConfig.config` 渲染 ConfigMap，根据 `runtimeDefinitions` 渲染 RuntimeDefinition。所以使用 Helm 时，第 1 到第 3 层可以来自同一个 values 文件。但在运行时它们仍是独立的：你可以直接编辑 ConfigMap 或某个 RuntimeDefinition，manager 读取的是线上的对象。下一次 `helm upgrade` 会把 values 文件中的内容写回去。
 

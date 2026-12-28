@@ -1,0 +1,13 @@
+icon: i-lucide-terminal
+collapsed: true
+order:
+  - README
+  - credentials
+  - repo
+  - worktree
+  - env
+  - workspace
+  - run-and-exec
+  - ps
+  - devices
+  - doctor

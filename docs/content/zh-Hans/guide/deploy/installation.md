@@ -273,6 +273,6 @@ kubectl delete -f https://github.com/nekomeowww/rc/releases/latest/download/inst
 
 ## 后续步骤 {#next-steps}
 
-- [快速开始](../quick-start.md)：创建你的第一个 <RcWorkspace />。
+- [快速开始](../get-started/quick-start.md)：创建你的第一个 <RcWorkspace />。
 - [支持矩阵](support-matrix.md)：检查操作系统、运行时和存储的组合。
 - [运维](../operate/README.md)：升级、渐进式发布、指标和诊断。

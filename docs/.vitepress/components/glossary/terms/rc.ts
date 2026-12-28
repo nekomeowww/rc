@@ -16,9 +16,9 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': 'Git 远端的一个有名称的镜像，存放在父 PVC 上，跟踪一个 Git ref。你从它创建 Worktree。',
       },
       links: {
-        concept: 'guide/concepts.md#repository',
+        concept: 'guide/get-started/concepts.md#repository',
         guide: 'guide/cli/repo.md',
-        reference: 'reference/crds/repository.md',
+        reference: 'reference/crds/repositories/repository.md',
       },
     },
     {
@@ -32,9 +32,9 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': '一次性请求，让父 PVC 重新与远端及所跟踪的 ref 保持一致。它从不触碰已有的 Worktree。',
       },
       links: {
-        concept: 'guide/concepts.md#repository',
+        concept: 'guide/get-started/concepts.md#repository',
         guide: 'guide/cli/repo.md',
-        reference: 'reference/crds/repository-sync.md',
+        reference: 'reference/crds/repositories/repository-sync.md',
       },
     },
     {
@@ -48,9 +48,9 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': 'Repository 跟踪的完整 Git 引用或提交。不设置时为远端的默认分支。',
       },
       links: {
-        concept: 'guide/concepts.md#repository',
+        concept: 'guide/get-started/concepts.md#repository',
         guide: 'guide/cli/repo.md',
-        reference: 'reference/crds/repository.md',
+        reference: 'reference/crds/repositories/repository.md',
       },
     },
     {
@@ -65,9 +65,9 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': '从 Repository 父 PVC 克隆出的独立子 PVC，拥有自己完整的 Git 仓库。',
       },
       links: {
-        concept: 'guide/concepts.md#worktree',
+        concept: 'guide/get-started/concepts.md#worktree',
         guide: 'guide/cli/worktree.md',
-        reference: 'reference/crds/worktree.md',
+        reference: 'reference/crds/repositories/worktree.md',
       },
     },
     {
@@ -81,9 +81,9 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': '把 Workspace 中 /workspace 下的路径连接到一个可写的 Worktree 或一个只读的 Repository。',
       },
       links: {
-        concept: 'guide/concepts.md#workspace-mount',
+        concept: 'guide/get-started/concepts.md#workspace-mount',
         guide: 'guide/cli/workspace.md#mount-worktrees',
-        reference: 'reference/crds/workspace.md',
+        reference: 'reference/crds/workspaces/workspace.md',
       },
     },
     {
@@ -98,7 +98,7 @@ export const rcTerms: GlossaryTerm[] = [
       },
       links: {
         guide: 'reference/labels-and-annotations.md',
-        reference: 'reference/crds/worktree.md',
+        reference: 'reference/crds/repositories/worktree.md',
       },
     },
   ]),
@@ -116,9 +116,9 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': '引用同一命名空间中某个 Secret 的 Git 或进程凭据。只有你选择它时，进程才会获得它。',
       },
       links: {
-        concept: 'guide/concepts.md#credentials',
+        concept: 'guide/get-started/concepts.md#credentials',
         guide: 'guide/cli/credentials.md',
-        reference: 'reference/crds/credential.md',
+        reference: 'reference/crds/configs/credential.md',
       },
     },
     {
@@ -132,9 +132,9 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': '一种编码 Agent 的凭据文件，例如 Codex 的 auth.json。用 --agent-credential 选择它。',
       },
       links: {
-        concept: 'guide/concepts.md#credentials',
+        concept: 'guide/get-started/concepts.md#credentials',
         guide: 'guide/cli/credentials.md#agent-credential',
-        reference: 'reference/crds/agent-credential.md',
+        reference: 'reference/crds/configs/agent-credential.md',
       },
     },
   ]),
@@ -152,9 +152,9 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': '一台有名称、持久化的开发机：home 卷、环境、挂载、凭据和计算资源。',
       },
       links: {
-        concept: 'guide/concepts.md#workspace',
+        concept: 'guide/get-started/concepts.md#workspace',
         guide: 'guide/cli/workspace.md',
-        reference: 'reference/crds/workspace.md',
+        reference: 'reference/crds/workspaces/workspace.md',
       },
     },
     {
@@ -168,9 +168,9 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': '运行 Workspace 的可替换 Kubernetes Pod。拥有 home 和进程记录的是 Workspace，而不是 Pod。',
       },
       links: {
-        concept: 'guide/concepts.md#workspace-pod',
+        concept: 'guide/get-started/concepts.md#workspace-pod',
         guide: 'guide/cli/workspace.md',
-        reference: 'reference/crds/workspace.md',
+        reference: 'reference/crds/workspaces/workspace.md',
       },
     },
     {
@@ -184,7 +184,7 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': 'Workspace Pod 的容器镜像，包含 shell、Git 和常用工具。在 Linux 上控制器会注入 rc-kube。',
       },
       links: {
-        concept: 'guide/concepts.md#runner-image',
+        concept: 'guide/get-started/concepts.md#runner-image',
         guide: 'guide/cli/workspace.md#choose-a-runner-image',
       },
     },
@@ -199,9 +199,9 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': '不带 --name 的 rcctl run 会创建它。在它的进程退出后不久，rc 会删除它以及它创建的 Worktree。',
       },
       links: {
-        concept: 'guide/concepts.md#temporary-workspace',
+        concept: 'guide/get-started/concepts.md#temporary-workspace',
         guide: 'guide/cli/workspace.md#lifetimes-and-auto-suspension',
-        reference: 'reference/crds/workspace.md',
+        reference: 'reference/crds/workspaces/workspace.md',
       },
     },
     {
@@ -215,9 +215,9 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': '预先启动 Linux Workspace Pod 和 home PVC，新的 Workspace 可以认领其中一个，而不必冷启动。',
       },
       links: {
-        concept: 'guide/concepts.md#workspacewarmpool',
+        concept: 'guide/get-started/concepts.md#workspacewarmpool',
         guide: 'guide/operate/warm-pools.md',
-        reference: 'reference/crds/workspace-warm-pool.md',
+        reference: 'reference/crds/workspaces/workspace-warm-pool.md',
       },
     },
   ]),
@@ -238,9 +238,9 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': 'Workspace 启动时所基于的可复用、带版本的配置：工具、dotfiles 和语言运行时，由一份 EnvSpec 定义。',
       },
       links: {
-        concept: 'guide/concepts.md#workspaceenvironment',
+        concept: 'guide/get-started/concepts.md#workspaceenvironment',
         guide: 'guide/environments/README.md',
-        reference: 'reference/crds/workspace-environment.md',
+        reference: 'reference/crds/workspaces/workspace-environment.md',
       },
     },
     {
@@ -254,7 +254,7 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': '描述环境的 YAML 文件。它是唯一的事实来源，其他一切都可以从它重新构建。',
       },
       links: {
-        concept: 'guide/concepts.md#envspec',
+        concept: 'guide/get-started/concepts.md#envspec',
         guide: 'guide/environments/README.md#the-envspec-is-the-environment',
         reference: 'reference/envspec.md',
       },
@@ -270,9 +270,9 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': '作用域为 Home 的环境，提供 runner 镜像和 home 的初始内容。一个 Workspace 至多有一个。',
       },
       links: {
-        concept: 'guide/concepts.md#home-and-prefix-environments',
+        concept: 'guide/get-started/concepts.md#home-and-prefix-environments',
         guide: 'guide/environments/README.md#home-and-prefix-environments',
-        reference: 'reference/crds/workspace-environment.md',
+        reference: 'reference/crds/workspaces/workspace-environment.md',
       },
     },
     {
@@ -286,9 +286,9 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': '作用域为 Prefix 的环境，放在 /opt/rc/envs/<name> 下。一个 Workspace 可以挂载多个，并在每个 shell 中激活一个。',
       },
       links: {
-        concept: 'guide/concepts.md#home-and-prefix-environments',
+        concept: 'guide/get-started/concepts.md#home-and-prefix-environments',
         guide: 'guide/environments/README.md#home-and-prefix-environments',
-        reference: 'reference/crds/workspace-environment.md',
+        reference: 'reference/crds/workspaces/workspace-environment.md',
       },
     },
     {
@@ -302,9 +302,9 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': '环境的一个已提交状态：EnvSpec、激活信息和一个缓存卷。每个 Workspace 都固定在其中一个上。',
       },
       links: {
-        concept: 'guide/concepts.md#revision',
+        concept: 'guide/get-started/concepts.md#revision',
         guide: 'guide/environments/README.md#revisions-and-pinning',
-        reference: 'reference/crds/workspace-environment.md',
+        reference: 'reference/crds/workspaces/workspace-environment.md',
       },
     },
     {
@@ -318,9 +318,9 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': '环境的可编辑副本，用 rcctl env edit 打开。在你提交之前，新的 Workspace 看不到它。',
       },
       links: {
-        concept: 'guide/concepts.md#draft',
+        concept: 'guide/get-started/concepts.md#draft',
         guide: 'guide/environments/capture.md',
-        reference: 'reference/crds/workspace-environment.md',
+        reference: 'reference/crds/workspaces/workspace-environment.md',
       },
     },
     {
@@ -334,7 +334,7 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': '在空白存储上运行 EnvSpec，生成一个新修订版本（rcctl env build）。',
       },
       links: {
-        concept: 'guide/concepts.md#build',
+        concept: 'guide/get-started/concepts.md#build',
         guide: 'guide/environments/build.md',
         reference: 'reference/envspec.md',
       },
@@ -350,9 +350,9 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': '把草稿提升为下一个修订版本（rcctl env commit），并根据你修改的文件提议一份 EnvSpec。',
       },
       links: {
-        concept: 'guide/concepts.md#commit',
+        concept: 'guide/get-started/concepts.md#commit',
         guide: 'guide/environments/capture.md#how-a-commit-proposes-an-envspec',
-        reference: 'reference/crds/workspace-environment.md',
+        reference: 'reference/crds/workspaces/workspace-environment.md',
       },
     },
     {
@@ -366,7 +366,7 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': 'shell 从一个激活的环境中获得的内容：变量、PATH 条目和 shell 钩子。',
       },
       links: {
-        concept: 'guide/concepts.md#activation',
+        concept: 'guide/get-started/concepts.md#activation',
         guide: 'guide/environments/use.md#activate-environments-in-a-shell',
         reference: 'reference/envspec.md',
       },
@@ -386,9 +386,9 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': 'rc 在 Workspace 或环境草稿中至多运行一次的一条命令。rcctl exec 和 rcctl run 会创建它。',
       },
       links: {
-        concept: 'guide/concepts.md#workspaceexec',
+        concept: 'guide/get-started/concepts.md#workspaceexec',
         guide: 'guide/cli/run-and-exec.md',
-        reference: 'reference/crds/workspace-exec.md',
+        reference: 'reference/crds/workspaces/workspace-exec.md',
       },
     },
     {
@@ -402,8 +402,8 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': '用户请求的、针对某个 Repository 运行任意命令的一次执行。',
       },
       links: {
-        concept: 'guide/concepts.md#resources-at-a-glance',
-        reference: 'reference/crds/repository-exec.md',
+        concept: 'guide/get-started/concepts.md#resources-at-a-glance',
+        reference: 'reference/crds/repositories/repository-exec.md',
       },
     },
     {
@@ -417,8 +417,8 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': '用户请求的、针对某个 Worktree 子 PVC 运行任意命令的一次执行。',
       },
       links: {
-        concept: 'guide/concepts.md#resources-at-a-glance',
-        reference: 'reference/crds/worktree-exec.md',
+        concept: 'guide/get-started/concepts.md#resources-at-a-glance',
+        reference: 'reference/crds/repositories/worktree-exec.md',
       },
     },
     {
@@ -432,9 +432,9 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': '一次 needy 运行：驱动程序在 KVM 节点上自己 Pod 中的 Firecracker VM 里运行，命令发往执行器 Workspace。',
       },
       links: {
-        concept: 'guide/components/README.md#actor',
+        concept: 'guide/get-started/components/README.md#actor',
         guide: 'configuration/components.md#needy-actors',
-        reference: 'reference/crds/actor.md',
+        reference: 'reference/crds/workspaces/actor.md',
       },
     },
   ]),
@@ -454,7 +454,7 @@ export const rcTerms: GlossaryTerm[] = [
       links: {
         concept: 'configuration/runtime-definitions.md',
         guide: 'guide/deploy/runtimes/README.md',
-        reference: 'reference/crds/runtime-definition.md',
+        reference: 'reference/crds/configs/runtime-definition.md',
       },
     },
     {
@@ -470,7 +470,7 @@ export const rcTerms: GlossaryTerm[] = [
       links: {
         concept: 'configuration/runtime-definitions.md',
         guide: 'guide/deploy/runtimes/README.md',
-        reference: 'reference/crds/runtime-definition.md',
+        reference: 'reference/crds/configs/runtime-definition.md',
       },
     },
     {
@@ -486,7 +486,7 @@ export const rcTerms: GlossaryTerm[] = [
       links: {
         concept: 'configuration/runtime-definitions.md',
         guide: 'guide/deploy/runtimes/README.md',
-        reference: 'reference/crds/workspace.md',
+        reference: 'reference/crds/workspaces/workspace.md',
       },
     },
     {
@@ -500,7 +500,7 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': 'manager 写入 Pod 的文档，告诉 rc-kube 每个容器中运行哪些 Module，以及以什么模式运行。',
       },
       links: {
-        concept: 'guide/components/README.md',
+        concept: 'guide/get-started/components/README.md',
         guide: 'configuration/components.md#rc-kube',
         reference: 'reference/cli/rc-kube.md',
       },
@@ -516,7 +516,7 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': 'Pod 内 rc-kube 中有自身状态的一部分，例如 supervisor、SSH 监听器或 docker sidecar。',
       },
       links: {
-        concept: 'guide/components/README.md',
+        concept: 'guide/get-started/components/README.md',
         guide: 'configuration/components.md#rc-kube',
         reference: 'reference/cli/rc-kube.md',
       },
@@ -536,9 +536,9 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': '集群级的目录条目，描述一种受支持的虚拟或物理设备：平台、驱动、资产和端点。',
       },
       links: {
-        concept: 'guide/concepts.md#devices',
+        concept: 'guide/get-started/concepts.md#devices',
         guide: 'guide/deploy/targets/devices.md#devices',
-        reference: 'reference/crds/device-definition.md',
+        reference: 'reference/crds/devices/device-definition.md',
       },
     },
     {
@@ -552,9 +552,9 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': '实验性的设备实例，例如 iOS 模拟器，从 DeviceDefinition 创建并在自己的 Pod 中运行。',
       },
       links: {
-        concept: 'guide/concepts.md#devices',
+        concept: 'guide/get-started/concepts.md#devices',
         guide: 'guide/cli/devices.md',
-        reference: 'reference/crds/device.md',
+        reference: 'reference/crds/devices/device.md',
       },
     },
     {
@@ -568,9 +568,9 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': '为某个 DeviceDefinition 预先启动、可选暂停的 Device Pod。新的 Device 可以认领其中一个，跳过冷启动。',
       },
       links: {
-        concept: 'guide/concepts.md#devices',
+        concept: 'guide/get-started/concepts.md#devices',
         guide: 'guide/deploy/targets/devices.md#devices',
-        reference: 'reference/crds/device-warm-pool.md',
+        reference: 'reference/crds/devices/device-warm-pool.md',
       },
     },
   ]),
@@ -588,7 +588,7 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': '保存已停止 Workspace 的 home，并在它再次启动时恢复。',
       },
       links: {
-        concept: 'guide/components/README.md#storage-archive',
+        concept: 'guide/get-started/components/README.md#storage-archive',
         guide: 'guide/operate/storage-archive.md',
         reference: 'reference/manager-config.md',
       },
@@ -608,7 +608,7 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': '把 rc 资源变成 Pod、PVC、Job 和 Secret 的控制器。',
       },
       links: {
-        concept: 'guide/components/README.md#rc-manager',
+        concept: 'guide/get-started/components/README.md#rc-manager',
         guide: 'configuration/components.md#rc-manager',
         reference: 'reference/cli/rc-manager.md',
       },
@@ -625,7 +625,7 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': 'Pod 内的守护进程。它运行所在容器的 Module，托管进程及其输出记录，并提供 datad 在 Pod 内的服务。',
       },
       links: {
-        concept: 'guide/concepts.md#supervisor-rc-kube',
+        concept: 'guide/get-started/concepts.md#supervisor-rc-kube',
         guide: 'configuration/components.md#rc-kube',
         reference: 'reference/cli/rc-kube.md',
       },
@@ -641,7 +641,7 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': '面向用户、Agent 和运维人员的命令行工具。它用你的 kubeconfig 访问 Kubernetes API server。',
       },
       links: {
-        concept: 'guide/components/README.md#rcctl',
+        concept: 'guide/get-started/components/README.md#rcctl',
         guide: 'guide/cli/README.md',
         reference: 'reference/cli/rcctl.md',
       },
@@ -661,7 +661,7 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': 'datad 的公共入口（rc-data-plane-gateway），供 E2B、OpenSandbox 和 SSH 客户端连接。它校验令牌或 SSH 密钥，再通过 mTLS 转发。',
       },
       links: {
-        concept: 'guide/concepts.md#datad',
+        concept: 'guide/get-started/concepts.md#datad',
         guide: 'guide/operate/security/sandbox-gateway.md',
         reference: 'configuration/components.md#data-plane-gateway',
       },
@@ -678,9 +678,9 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': 'rc 专用的沙箱数据平面：客户端连接的 Sandbox Gateway，以及 rc-kube 在每个 Workspace Pod 中运行的 E2B envd、OpenSandbox execd 和 SSH 服务器。',
       },
       links: {
-        concept: 'guide/concepts.md#datad',
+        concept: 'guide/get-started/concepts.md#datad',
         guide: 'guide/connect/data-plane.md',
-        reference: 'reference/crds/workspace.md',
+        reference: 'reference/crds/workspaces/workspace.md',
       },
     },
     {
@@ -695,7 +695,7 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': '环境构建器：在 Pod 内检测、规划、构建并激活 EnvSpec。',
       },
       links: {
-        concept: 'guide/components/README.md#enva',
+        concept: 'guide/get-started/components/README.md#enva',
         guide: 'guide/environments/README.md#activation-and-enva',
         reference: 'reference/envspec.md',
       },
@@ -710,7 +710,7 @@ export const rcTerms: GlossaryTerm[] = [
         'zh-Hans': '把每个 rc 控制器写成一张阶段表来运行的库，每次处理只写一次状态。',
       },
       links: {
-        concept: 'guide/components/README.md#reconcilex',
+        concept: 'guide/get-started/components/README.md#reconcilex',
         guide: 'developer/tools/reconcilex.md',
       },
     },

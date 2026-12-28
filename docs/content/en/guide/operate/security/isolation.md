@@ -104,5 +104,5 @@ You can mix runtimes in one cluster. Use `defaults.rules` and `rollouts` in [rc-
 ## See also
 
 - [Security Model](README.md)
-- [Custom Resources: RuntimeDefinition](../../../reference/crds/runtime-definition.md)
+- [Custom Resources: RuntimeDefinition](../../../reference/crds/configs/runtime-definition.md)
 - [Runtime profiles and DRA GPU design](../../../../../design/runtime-profiles-and-dra-gpu.md)

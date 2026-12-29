@@ -8,6 +8,7 @@
     "build": "vitepress build",
     "preview": "vitepress preview",
     "og:scenes": "node .vitepress/plugins/og-image/capture.ts",
+    "readme:cover": "node scripts/render-readme-cover.ts",
     "typecheck": "vue-tsc --noEmit",
     "test": "vitest"
   },

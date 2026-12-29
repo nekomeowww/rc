@@ -18,8 +18,11 @@ package archive
 
 import (
 	"context"
-	"sync"
+	"fmt"
+	"strings"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
 )
 
 // Credentials are short-lived AWS STS or static S3 credentials scoped to a
@@ -38,98 +41,83 @@ type Client interface {
 	DeletePrefix(ctx context.Context, bucket, region, prefix string) error
 }
 
-type clientFingerprint struct {
-	region          string
-	endpoint        string
-	accessRoleARN   string
-	sessionDuration time.Duration
-	staticAccessKey string
-	staticSecretKey string
-}
-
-func fingerprintForConfig(cfg Config) clientFingerprint {
-	return clientFingerprint{
-		region:          cfg.DefaultRegion,
-		endpoint:        cfg.Endpoint,
-		accessRoleARN:   cfg.AccessRoleARN,
-		sessionDuration: cfg.SessionDuration,
-		staticAccessKey: cfg.StaticAccessKeyID,
-		staticSecretKey: cfg.StaticSecretAccessKey,
+// ApplyToSecret encodes credentials, an optional Kopia repository password,
+// and the STS expiry annotation onto secret, clearing any stale StringData or
+// expiry annotation when static credentials are used. When SessionToken is
+// non-empty and Expiration is zero, fallbackExpiry is recorded as the expiry
+// timestamp. It returns the effective UTC expiry timestamp (or zero when no
+// session token is present).
+func (c Credentials) ApplyToSecret(secret *corev1.Secret, repoPassword string, fallbackExpiry time.Time) time.Time {
+	data := map[string][]byte{
+		SecretKeyAccessKey: []byte(c.AccessKeyID),
+		SecretKeySecretKey: []byte(c.SecretAccessKey),
 	}
-}
-
-// ReactiveClientOption configures a ReactiveClient.
-type ReactiveClientOption func(*ReactiveClient)
-
-// WithInitialClient pre-populates ReactiveClient with a Client already built
-// for cfg so the first ResolveClient call with an identical transport
-// fingerprint reuses it without rebuilding.
-func WithInitialClient(cfg Config, c Client) ReactiveClientOption {
-	return func(r *ReactiveClient) {
-		if c != nil {
-			r.initialized = true
-			r.fingerprint = fingerprintForConfig(cfg)
-			r.client = c
-		}
+	if repoPassword != "" {
+		data[SecretKeyRepoPassword] = []byte(repoPassword)
 	}
-}
 
-// ReactiveClient caches a Client keyed by its transport/auth Config
-// fingerprint and transparently rebuilds it when hot-reloaded configuration
-// changes region, endpoint, role ARN, session duration, or static credentials.
-type ReactiveClient struct {
-	mu          sync.RWMutex
-	factory     func(context.Context, Config) (Client, error)
-	initialized bool
-	fingerprint clientFingerprint
-	client      Client
-}
+	var expiresAt time.Time
+	if c.SessionToken != "" {
+		data[SecretKeySessionToken] = []byte(c.SessionToken)
 
-// NewReactiveClient constructs a ReactiveClient that builds Clients with
-// factory, for example s3archive.NewFromConfig.
-func NewReactiveClient(factory func(context.Context, Config) (Client, error), opts ...ReactiveClientOption) *ReactiveClient {
-	rc := &ReactiveClient{factory: factory}
-
-	for _, opt := range opts {
-		if opt != nil {
-			opt(rc)
+		expiresAt = c.Expiration.UTC()
+		if expiresAt.IsZero() && !fallbackExpiry.IsZero() {
+			expiresAt = fallbackExpiry.UTC()
 		}
 	}
 
-	return rc
+	if secret == nil {
+		return expiresAt
+	}
+
+	if secret.Type == "" {
+		secret.Type = corev1.SecretTypeOpaque
+	}
+
+	secret.Data = data
+	secret.StringData = nil
+
+	if expiresAt.IsZero() {
+		delete(secret.Annotations, CredsExpiresAtAnnotation)
+		return expiresAt
+	}
+
+	if secret.Annotations == nil {
+		secret.Annotations = make(map[string]string)
+	}
+
+	secret.Annotations[CredsExpiresAtAnnotation] = expiresAt.Format(time.RFC3339)
+
+	return expiresAt
 }
 
-// ResolveClient returns a Client matching cfg's transport and credential
-// settings, rebuilding and caching a new Client whenever those settings change.
-// It returns (nil, nil) when cfg configures no archive credential source.
-func (r *ReactiveClient) ResolveClient(ctx context.Context, cfg Config) (Client, error) {
-	fingerprint := fingerprintForConfig(cfg)
-
-	r.mu.RLock()
-	if r.initialized && r.fingerprint == fingerprint {
-		cached := r.client
-		r.mu.RUnlock()
-
-		return cached, nil
+// ParseCredsExpiresAt parses the STS expiry timestamp annotation from secret.
+// It returns (zero, false, nil) when the annotation is absent, and returns an
+// error when the annotation is present but not a valid RFC3339 timestamp so
+// callers can surface or refresh corrupted credential metadata.
+func ParseCredsExpiresAt(secret *corev1.Secret) (time.Time, bool, error) {
+	if secret == nil || secret.Annotations == nil {
+		return time.Time{}, false, nil
 	}
 
-	r.mu.RUnlock()
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	if r.initialized && r.fingerprint == fingerprint {
-		return r.client, nil
+	raw := strings.TrimSpace(secret.Annotations[CredsExpiresAtAnnotation])
+	if raw == "" {
+		return time.Time{}, false, nil
 	}
 
-	built, err := r.factory(ctx, cfg)
+	parsed, err := time.Parse(time.RFC3339, raw)
 	if err != nil {
-		return nil, err
+		return time.Time{}, false, fmt.Errorf("parse %s annotation %q: %w", CredsExpiresAtAnnotation, raw, err)
 	}
 
-	r.client = built
-	r.fingerprint = fingerprint
-	r.initialized = true
+	return parsed.UTC(), true, nil
+}
 
-	return built, nil
+// SecretHasSessionToken reports whether secret stores an STS session token.
+func SecretHasSessionToken(secret *corev1.Secret) bool {
+	if secret == nil {
+		return false
+	}
+
+	return len(secret.Data[SecretKeySessionToken]) > 0 || secret.StringData[SecretKeySessionToken] != ""
 }

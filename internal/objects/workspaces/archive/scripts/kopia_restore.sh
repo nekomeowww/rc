@@ -34,6 +34,9 @@
 #     - NOTICE: --delete-extra is intentionally omitted; on ext4 PVCs it tries
 #       to remove root-owned 0700 lost+found (absent from the snapshot) and
 #       fails with `openfdat .../lost+found: permission denied`.
+if [ -f "$ARCHIVE_RESTORE_MARKER" ]; then
+  exit 0
+fi
 kopia repository connect s3 "$@"
 snap_id="${ARCHIVE_SNAPSHOT_ID:-}"
 if [ -z "$snap_id" ] || [ "$snap_id" = "latest" ]; then

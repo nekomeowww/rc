@@ -72,7 +72,7 @@ const (
 // message describing ws's archived home backend.
 func (ws *Workspace) ArchivedHomeStatusMessage() string {
 	if ws != nil && ws.Raw != nil && ws.Raw.Status.StorageArchive != nil &&
-		archiveobj.IsVolumeSnapshot(ws.Raw.Status.StorageArchive.SnapshotID) {
+		archiveobj.SnapshotID(ws.Raw.Status.StorageArchive.SnapshotID).IsVolumeSnapshot() {
 		return archivedVolumeSnapshotMessage
 	}
 
@@ -123,7 +123,7 @@ func NewArchiver(archiveClient archiveobj.Client, clk clock.PassiveClock) *Archi
 // snapshots need a live lookup until the next archived status is persisted.
 func snapshotSourceMode(ctx context.Context, live client.Reader, raw *workspacesv1alpha1.Workspace) (corev1.PersistentVolumeMode, error) {
 	archive := raw.Status.StorageArchive
-	name, ok := archiveobj.VolumeSnapshotNameFromID(archive.SnapshotID)
+	name, ok := archiveobj.SnapshotID(archive.SnapshotID).VolumeSnapshotName()
 	if !ok {
 		return "", nil
 	}
@@ -142,7 +142,7 @@ func (a *Archiver) ResolveVolumeSnapshotRestore(ws *Workspace) (string, string) 
 		return "", ""
 	}
 
-	snapName, ok := archiveobj.VolumeSnapshotNameFromID(ws.Raw.Status.StorageArchive.SnapshotID)
+	snapName, ok := archiveobj.SnapshotID(ws.Raw.Status.StorageArchive.SnapshotID).VolumeSnapshotName()
 	if !ok {
 		return "", ""
 	}
@@ -293,7 +293,7 @@ func (a *Archiver) SyncSuspended(ctx context.Context, kube client.Client, live c
 	}
 
 	if homepvcs.RecoverableFromArchive(raw) && (plan.HomeClaimUnbound || (plan.HomeClaimMissing && archiveobj.IsRestoring(raw))) {
-		if name, ok := archiveobj.VolumeSnapshotNameFromID(raw.Status.StorageArchive.SnapshotID); ok {
+		if name, ok := archiveobj.SnapshotID(raw.Status.StorageArchive.SnapshotID).VolumeSnapshotName(); ok {
 			return a.cancelSnapshotRestore(ctx, kube, live, ws, name)
 		}
 	}
@@ -303,7 +303,7 @@ func (a *Archiver) SyncSuspended(ctx context.Context, kube client.Client, live c
 	}
 
 	incompleteRestore := archiveobj.IsRestoring(raw) &&
-		(raw.Status.StorageArchive == nil || !archiveobj.IsVolumeSnapshot(raw.Status.StorageArchive.SnapshotID))
+		(raw.Status.StorageArchive == nil || !archiveobj.SnapshotID(raw.Status.StorageArchive.SnapshotID).IsVolumeSnapshot())
 
 	// Never create archive-hold/push Pods against an unbound PVC or an
 	// incomplete S3 restore. A bound PVC restored from a CSI VolumeSnapshot is
@@ -334,7 +334,7 @@ func (a *Archiver) SyncSuspended(ctx context.Context, kube client.Client, live c
 		elapsed = now.Sub(raw.Status.SuspendedAt.Time)
 	}
 
-	after := plan.ManagerConfig.StorageArchive.AfterSuspended(raw.Spec.Storage.Archive)
+	after := plan.ManagerConfig.StorageArchive.ResolveAfterSuspended(raw.Spec.Storage.Archive)
 	useVolSnap := plan.ManagerConfig.StorageArchive.UseVolumeSnapshot(raw)
 
 	if !archiveobj.IsArchiving(raw) && elapsed < after {
@@ -627,8 +627,8 @@ func (a *Archiver) PrepareWake(ctx context.Context, kube client.Client, live cli
 		a.clearFailureBackoff(raw.UID, archiveRetryPhaseRestore)
 	}
 
-	snapID := raw.Status.StorageArchive.SnapshotID
-	if archiveobj.IsVolumeSnapshot(snapID) {
+	snapID := archiveobj.SnapshotID(raw.Status.StorageArchive.SnapshotID)
+	if snapID.IsVolumeSnapshot() {
 		// CSI VolumeSnapshot restores populate the Home PVC directly via
 		// PVC.Spec.DataSource with zero restore Jobs, initContainers, or STS
 		// credential Secrets.
@@ -652,13 +652,13 @@ func (a *Archiver) PrepareWake(ctx context.Context, kube client.Client, live cli
 		return conditions.BlockFor("RestoreFailed", "Waiting to retry the archive restore", remaining)
 	}
 
-	useJob := archiveCfg.UseRestoreJob() || archiveobj.UseExt4BlockRestore(snapID, plan.HomeBlockVolume)
+	useJob := archiveCfg.UseRestoreJob() || snapID.UseExt4BlockRestore(plan.HomeBlockVolume)
 
-	if !useJob && archiveobj.IsExt4BlockSnapshot(snapID) && !plan.HomeBlockVolume {
+	if !useJob && snapID.IsExt4Block() && !plan.HomeBlockVolume {
 		return errors.New("cannot restore ext4-block archive snapshot onto a Filesystem home PVC")
 	}
 
-	target, repoPass, err := resolveArchiveTargetAndPass(raw, archiveCfg, useJob && archiveobj.UseExt4BlockRestore(snapID, plan.HomeBlockVolume))
+	target, repoPass, err := resolveArchiveTargetAndPass(raw, archiveCfg, useJob && snapID.UseExt4BlockRestore(plan.HomeBlockVolume))
 	if err != nil {
 		return err
 	}
@@ -669,10 +669,15 @@ func (a *Archiver) PrepareWake(ctx context.Context, kube client.Client, live cli
 	}
 
 	if useJob {
-		restoreJob := archiveobj.BuildRestoreJob(
-			raw, plan.HomeClaimName, plan.HomeBlockVolume, plan.RCKubeImage, archiveCfg, *target,
-			plan.ManagerConfig.ArchivePlacement(raw, plan),
-		)
+		restoreJob := archiveobj.BuildRestoreJob(archiveobj.JobSpec{
+			Workspace:       raw,
+			HomeClaimName:   plan.HomeClaimName,
+			HomeBlockVolume: plan.HomeBlockVolume,
+			RCKubeImage:     plan.RCKubeImage,
+			Config:          archiveCfg,
+			Target:          *target,
+			Placement:       plan.ManagerConfig.ArchivePlacement(raw, plan),
+		})
 
 		return launchArchiveJob(
 			ctx, kube, ws, restoreJob, "archive restore Job", "Created Workspace S3 archive restore Job",
@@ -681,14 +686,7 @@ func (a *Archiver) PrepareWake(ctx context.Context, kube client.Client, live cli
 	}
 
 	plan.StorageArchiveStatus = archiveStatusWithSnapshot(raw, workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring, "")
-	plan.RestoreArchive = &archiveobj.RestorePlan{
-		Target:          *target,
-		SecretName:      archiveobj.CredsSecretName(raw),
-		KopiaImage:      archiveCfg.KopiaImageOrDefault(),
-		HomeBlockVolume: plan.HomeBlockVolume,
-		Config:          archiveCfg,
-		Override:        raw.Spec.Storage.Archive,
-	}
+	plan.RestoreArchive = archiveobj.NewRestorePlan(raw, archiveCfg, *target, plan.HomeBlockVolume)
 
 	return nil
 }
@@ -795,7 +793,7 @@ func (a *Archiver) syncArchived(ctx context.Context, kube client.Client, live cl
 		return err
 	}
 
-	if snapName, ok := archiveobj.VolumeSnapshotNameFromID(raw.Status.StorageArchive.SnapshotID); ok {
+	if snapName, ok := archiveobj.SnapshotID(raw.Status.StorageArchive.SnapshotID).VolumeSnapshotName(); ok {
 		// NOTICE: listed live because PruneOldReady deletes the older ready
 		// snapshots; a cached list that misses a newer snapshot would count the
 		// kept ones wrong and delete one that should stay.
@@ -1206,10 +1204,15 @@ func (a *Archiver) syncPushJob(ctx context.Context, kube client.Client, live cli
 			return err
 		}
 
-		pushJob := archiveobj.BuildPushJob(
-			raw, plan.HomeClaimName, plan.HomeBlockVolume, plan.RCKubeImage, archiveCfg, *target,
-			plan.ManagerConfig.ArchivePlacement(raw, plan),
-		)
+		pushJob := archiveobj.BuildPushJob(archiveobj.JobSpec{
+			Workspace:       raw,
+			HomeClaimName:   plan.HomeClaimName,
+			HomeBlockVolume: plan.HomeBlockVolume,
+			RCKubeImage:     plan.RCKubeImage,
+			Config:          archiveCfg,
+			Target:          *target,
+			Placement:       plan.ManagerConfig.ArchivePlacement(raw, plan),
+		})
 
 		return launchArchiveJob(
 			ctx, kube, ws, pushJob, "archive Job", "Created Workspace S3 archive Job",
@@ -1350,14 +1353,14 @@ func (a *Archiver) ensureHoldPod(ctx context.Context, kube client.Client, live c
 func createHoldPod(ctx context.Context, kube client.Client, ws *Workspace) error {
 	raw, plan := ws.Raw, ws.Plan
 	mgrCfg := plan.ManagerConfig
-	hold := archiveobj.BuildHoldPod(
-		raw,
-		plan.HomeClaimName,
-		plan.HomeBlockVolume,
-		mgrCfg.StorageArchive,
-		mgrCfg.ArchivePlacement(raw, plan),
-		archiveobj.WithHoldNodeName(ws.HomeNode()),
-	)
+	hold := archiveobj.BuildHoldPod(archiveobj.HoldPodSpec{
+		Workspace:       raw,
+		HomeClaimName:   plan.HomeClaimName,
+		HomeBlockVolume: plan.HomeBlockVolume,
+		Config:          mgrCfg.StorageArchive,
+		Placement:       mgrCfg.ArchivePlacement(raw, plan),
+		NodeName:        ws.HomeNode(),
+	})
 
 	// NOTICE: raw create, with no expectation. The name is deterministic and
 	// AlreadyExists counts as success, so a stale cache cannot create it twice.
@@ -1438,18 +1441,24 @@ func (a *Archiver) refreshRestoreCredsSecret(ctx context.Context, kube client.Cl
 
 	now := a.clk.Now().UTC()
 	if err == nil {
-		expiresAt, hasExpiry := archiveobj.CredsExpiresAt(secret)
-		if !hasExpiry && !archiveobj.SecretHasSessionToken(secret) {
+		expiresAt, hasExpiry, parseErr := archiveobj.ParseCredsExpiresAt(secret)
+		switch {
+		case parseErr != nil:
+			logf.FromContext(ctx).Info(
+				"Archive restore credentials Secret has malformed expiry annotation; refreshing",
+				"secret", key.Name,
+				"error", parseErr,
+			)
+		case !hasExpiry && !archiveobj.SecretHasSessionToken(secret):
 			return 0, nil
-		}
-		if hasExpiry {
+		case hasExpiry:
 			if refreshAt := expiresAt.Add(-archiveobj.CredsRefreshMargin); now.Before(refreshAt) {
 				return refreshAt.Sub(now), nil
 			}
 		}
 	}
 
-	isBlock := ws.Status.StorageArchive != nil && archiveobj.IsExt4BlockSnapshot(ws.Status.StorageArchive.SnapshotID)
+	isBlock := ws.Status.StorageArchive != nil && archiveobj.SnapshotID(ws.Status.StorageArchive.SnapshotID).IsExt4Block()
 
 	target, repoPass, err := resolveArchiveTargetAndPass(ws, archiveCfg, isBlock)
 	if err != nil {
@@ -1551,7 +1560,7 @@ func cancelJobBeforeWake(ctx context.Context, kube client.Client, live client.Re
 func resolveArchiveTargetAndPass(raw *workspacesv1alpha1.Workspace, archiveCfg archiveobj.Config, isBlock bool) (*archiveobj.Target, string, error) {
 	target := archiveCfg.ResolveTarget(raw)
 
-	err := archiveobj.ValidateTarget(target)
+	err := target.Validate()
 	if err != nil {
 		return nil, "", err
 	}
@@ -1747,8 +1756,8 @@ func readArchiveJobSnapshotID(ctx context.Context, live client.Reader, job *batc
 	}
 
 	if term != nil {
-		if candidate := strings.TrimSpace(term.Message); archiveobj.IsValidSnapshotID(candidate) {
-			return candidate, nil
+		if candidate, ok := archiveobj.ParseS3SnapshotID(term.Message); ok {
+			return candidate.String(), nil
 		}
 	}
 

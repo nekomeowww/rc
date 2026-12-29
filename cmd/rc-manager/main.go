@@ -317,7 +317,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 		os.Exit(1)
 	}
 
-	managerEnv := archiveEnvironment(archiveConfig)
+	managerEnv := archiveEnvironment(*archiveConfig)
 	cfgRuntime, err := initManagerConfig(mgr, mgrOpts.Config, explicitOverlay, managerconfig.WithEnvironment(managerEnv))
 	if err != nil {
 		setupLog.Error(err, "Failed to initialize manager configuration")
@@ -327,10 +327,16 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 	startup := cfgRuntime.store.Current().Config
 	effectiveArchiveConfig := archiveConfig.WithManagerConfig(startup.StorageArchive)
 
-	archiveClient, err := s3archive.NewFromConfig(context.Background(), effectiveArchiveConfig)
+	var archiveClient archiveobj.Client
+
+	s3ArchiveClient, err := s3archive.NewClientFromConfig(context.Background(), effectiveArchiveConfig)
 	if err != nil {
 		setupLog.Error(err, "Unable to initialize storage archive client")
 		os.Exit(1)
+	}
+
+	if s3ArchiveClient != nil {
+		archiveClient = s3ArchiveClient
 	}
 
 	reconcileMetrics, err := metrics.NewReconcileMetrics(otel.Meter(metrics.InstrumentationName))

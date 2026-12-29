@@ -566,62 +566,50 @@ func TestBlockArchiveScripts(t *testing.T) {
 	})
 }
 
-func TestBuildersAndInjection(t *testing.T) {
+func TestBuildHoldPod(t *testing.T) {
 	t.Parallel()
 
 	ws := &workspacesv1alpha1.Workspace{
-		Name:      "ws-1",
-		Namespace: "default",
-	}
-	target := Target{
-		Bucket:     testBucket,
-		Region:     testRegion,
-		Prefix:     "cluster/default/ws-1",
-		SnapshotID: Ext4BlockSnapshotPrefix + "abc123",
+		Name:      testWorkspaceName,
+		Namespace: testNamespace,
 	}
 	placement := podspec.Placement{
 		NodeSelector: map[string]string{
-			"pool": "workers",
+			testPoolLabelKey: testPoolWorkersValue,
 		},
 	}
 
-	hold := BuildHoldPod(ws, "ws-1-home", true, Config{}, placement)
-	assert.Equal(t, HoldPodName(ws), hold.Name)
-	assert.Equal(t, ws.Name, hold.Labels[WorkspaceManagedByLabel])
-	assert.Equal(t, "true", hold.Annotations[KarpenterDoNotDisruptKey])
-	require.Len(t, hold.Spec.Containers, 1)
-	assert.Len(t, hold.Spec.Containers[0].VolumeDevices, 1)
+	t.Run("attaches block device for block home PVC", func(t *testing.T) {
+		t.Parallel()
 
-	pushBlock := BuildPushJob(ws, "ws-1-home", true, "rc-kube:test", Config{Format: FormatExt4Block}, target, placement)
-	assert.Equal(t, PushJobName(ws), pushBlock.Name)
-	require.Len(t, pushBlock.Spec.Template.Spec.Containers, 1)
-	assert.Equal(t, BlockPushContainerName, pushBlock.Spec.Template.Spec.Containers[0].Name)
-
-	restoreBlock := BuildRestoreJob(ws, "ws-1-home", true, "rc-kube:test", Config{}, target, placement)
-	assert.Equal(t, RestoreJobName(ws), restoreBlock.Name)
-	require.Len(t, restoreBlock.Spec.Template.Spec.Containers, 1)
-	assert.Equal(t, BlockRestoreContainerName, restoreBlock.Spec.Template.Spec.Containers[0].Name)
-
-	pod := &corev1.Pod{
-		Spec: corev1.PodSpec{
-			InitContainers: []corev1.Container{
-				{Name: "mount-home"},
-				{Name: "other-init"},
-			},
-		},
-	}
-	InjectRestoreInitContainer(pod, &RestorePlan{
-		Target: Target{
-			Bucket: testBucket,
-			Region: testRegion,
-			Prefix: "cluster/default/ws-1",
-		},
-		SecretName:      CredsSecretName(ws),
-		HomeBlockVolume: true,
+		hold := BuildHoldPod(HoldPodSpec{
+			Workspace:       ws,
+			HomeClaimName:   testHomeClaimName,
+			HomeBlockVolume: true,
+			Placement:       placement,
+		})
+		assert.Equal(t, HoldPodName(ws), hold.Name)
+		assert.Equal(t, ws.Name, hold.Labels[WorkspaceManagedByLabel])
+		assert.Equal(t, "true", hold.Annotations[KarpenterDoNotDisruptKey])
+		assert.Equal(t, corev1.RestartPolicyAlways, hold.Spec.RestartPolicy)
+		require.Len(t, hold.Spec.Containers, 1)
+		assert.Len(t, hold.Spec.Containers[0].VolumeDevices, 1)
+		assert.Empty(t, hold.Spec.Containers[0].VolumeMounts)
 	})
-	require.Len(t, pod.Spec.InitContainers, 3)
-	assert.Equal(t, RestoreInitName, pod.Spec.InitContainers[1].Name)
-	assert.True(t, PodHasRestoreInitContainer(pod))
+
+	t.Run("mounts filesystem home PVC read-only", func(t *testing.T) {
+		t.Parallel()
+
+		hold := BuildHoldPod(HoldPodSpec{
+			Workspace:     ws,
+			HomeClaimName: testHomeClaimName,
+			Placement:     placement,
+		})
+		require.Len(t, hold.Spec.Containers, 1)
+		require.Len(t, hold.Spec.Containers[0].VolumeMounts, 1)
+		assert.Equal(t, HomeMountPath, hold.Spec.Containers[0].VolumeMounts[0].MountPath)
+		assert.True(t, hold.Spec.Containers[0].VolumeMounts[0].ReadOnly)
+	})
 }
 
 // ROOT CAUSE:
@@ -639,23 +627,34 @@ func TestBuildersAndInjection(t *testing.T) {
 func TestNodePinnedHoldPodAndDisruptedToleration(t *testing.T) {
 	t.Parallel()
 
+	const (
+		nodePinHomeClaim = "ws-node-pin-home"
+		pinnedWorkerNode = "worker-node-1"
+	)
+
 	ws := &workspacesv1alpha1.Workspace{
 		Name:      "ws-node-pin",
-		Namespace: "default",
+		Namespace: testNamespace,
 	}
 	placement := podspec.Placement{
 		NodeSelector: map[string]string{
-			"pool": "workers",
+			testPoolLabelKey: testPoolWorkersValue,
 		},
 	}
 
 	t.Run("pins node via hostname affinity without mounting the home PVC", func(t *testing.T) {
 		t.Parallel()
 
-		hold := BuildHoldPod(ws, "ws-node-pin-home", true, Config{}, placement, WithHoldNodeName("worker-node-1"))
+		hold := BuildHoldPod(HoldPodSpec{
+			Workspace:       ws,
+			HomeClaimName:   nodePinHomeClaim,
+			HomeBlockVolume: true,
+			Placement:       placement,
+			NodeName:        pinnedWorkerNode,
+		})
 		assert.Equal(t, "true", hold.Annotations[KarpenterDoNotDisruptKey])
-		assert.Equal(t, "worker-node-1", hold.Annotations[HoldNodeAnnotation])
-		assert.True(t, IsNodePinnedHoldPod(hold, "ws-node-pin-home"))
+		assert.Equal(t, pinnedWorkerNode, hold.Annotations[HoldNodeAnnotation])
+		assert.True(t, IsNodePinnedHoldPod(hold, nodePinHomeClaim))
 		assert.Empty(t, hold.Spec.Volumes)
 		require.Len(t, hold.Spec.Containers, 1)
 		assert.Empty(t, hold.Spec.Containers[0].VolumeMounts)
@@ -672,7 +671,7 @@ func TestNodePinnedHoldPodAndDisruptedToleration(t *testing.T) {
 				Key:      corev1.LabelHostname,
 				Operator: corev1.NodeSelectorOpIn,
 				Values: []string{
-					"worker-node-1",
+					pinnedWorkerNode,
 				},
 			},
 		)
@@ -687,7 +686,12 @@ func TestNodePinnedHoldPodAndDisruptedToleration(t *testing.T) {
 			Effect:   corev1.TaintEffectNoSchedule,
 		}
 
-		hold := BuildHoldPod(ws, "ws-node-pin-home", false, Config{}, placement, WithHoldNodeName("worker-node-1"))
+		hold := BuildHoldPod(HoldPodSpec{
+			Workspace:     ws,
+			HomeClaimName: nodePinHomeClaim,
+			Placement:     placement,
+			NodeName:      pinnedWorkerNode,
+		})
 		assert.Contains(t, hold.Spec.Tolerations, expected)
 
 		target := Target{
@@ -695,34 +699,16 @@ func TestNodePinnedHoldPodAndDisruptedToleration(t *testing.T) {
 			Region: testRegion,
 			Prefix: "cluster/default/ws-node-pin",
 		}
-		pushJob := BuildPushJob(ws, "ws-node-pin-home", true, "rc-kube:test", Config{Format: FormatExt4Block}, target, placement)
+		pushJob := BuildPushJob(JobSpec{
+			Workspace:       ws,
+			HomeClaimName:   nodePinHomeClaim,
+			HomeBlockVolume: true,
+			RCKubeImage:     testRCKubeImage,
+			Config:          Config{Format: FormatExt4Block},
+			Target:          target,
+			Placement:       placement,
+		})
 		assert.Contains(t, pushJob.Spec.Template.Spec.Tolerations, expected)
 		assert.True(t, IsBlockPushJob(pushJob))
-	})
-}
-
-func BenchmarkArchiveJobs(b *testing.B) {
-	ws := &workspacesv1alpha1.Workspace{Name: "ws", Namespace: "bench"}
-	target := Target{
-		Bucket:     testBucket,
-		Region:     testRegion,
-		Prefix:     "cluster/bench/ws",
-		SnapshotID: Ext4BlockSnapshotPrefix + "abc123",
-	}
-	cfg := Config{Format: FormatExt4Block}
-
-	b.Run("push", func(b *testing.B) {
-		b.ReportAllocs()
-
-		for b.Loop() {
-			BuildPushJob(ws, "ws-home", true, "rc-kube:test", cfg, target, podspec.Placement{})
-		}
-	})
-	b.Run("restore", func(b *testing.B) {
-		b.ReportAllocs()
-
-		for b.Loop() {
-			BuildRestoreJob(ws, "ws-home", true, "rc-kube:test", cfg, target, podspec.Placement{})
-		}
 	})
 }

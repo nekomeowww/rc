@@ -150,7 +150,7 @@ func (s *workspaceState) observeUnboundHome() (reconcilex.Observation, error) {
 	// Cancel the restore through the normal suspend path, which stops
 	// consumers before dropping the unbound PVC. Never initiate fallback.
 	if ws.DesiredSuspended() && homepvcs.RecoverableFromArchive(raw) &&
-		archiveobj.IsVolumeSnapshot(raw.Status.StorageArchive.SnapshotID) {
+		archiveobj.SnapshotID(raw.Status.StorageArchive.SnapshotID).IsVolumeSnapshot() {
 		s.home = homeRestoreCancelled
 		return reconcilex.Unhealthy(workspaceobj.ReasonProvisioning, "Workspace home volume restore waits for the Workspace to run"), nil
 	}

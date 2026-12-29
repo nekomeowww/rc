@@ -21,7 +21,7 @@ package s3archive
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"time"
 
 	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
@@ -43,42 +43,38 @@ func New(ctx context.Context, opts ...pkgaws.S3ArchiveClientOption) (*Client, er
 	return &Client{client: client}, nil
 }
 
-// NewFromConfig builds the archive Client that cfg configures, or returns
-// (nil, nil) when cfg configures no archive credential source.
-func NewFromConfig(ctx context.Context, cfg archiveobj.Config) (archiveobj.Client, error) {
-	hasRole := cfg.AccessRoleARN != ""
-	hasStatic := cfg.StaticAccessKeyID != "" && cfg.StaticSecretAccessKey != ""
-
-	if !hasRole && !hasStatic {
-		return nil, nil
-	}
-
-	if hasRole && hasStatic {
-		return nil, errors.New("configure either RC_ARCHIVE_ACCESS_ROLE_ARN or static S3 credentials, not both")
-	}
-
-	opts := []pkgaws.S3ArchiveClientOption{
-		pkgaws.WithRegion(cfg.DefaultRegion),
-	}
-	if cfg.Endpoint != "" {
-		opts = append(opts, pkgaws.WithEndpoint(cfg.Endpoint))
-	}
-
-	if hasRole {
-		opts = append(opts, pkgaws.WithAccessRoleARN(cfg.AccessRoleARN))
-		if cfg.SessionDuration > 0 {
-			opts = append(opts, pkgaws.WithSessionDuration(cfg.SessionDuration))
-		}
-	} else {
-		opts = append(opts, pkgaws.WithStaticCredentials(cfg.StaticAccessKeyID, cfg.StaticSecretAccessKey))
-	}
-
-	client, err := New(ctx, opts...)
+// NewClientFromConfig builds the S3 archive Client configured by cfg, or
+// returns (nil, nil) when cfg configures no archive credential source.
+func NewClientFromConfig(ctx context.Context, cfg archiveobj.Config) (*Client, error) {
+	auth, err := cfg.ResolveAuth()
 	if err != nil {
 		return nil, err
 	}
 
-	return client, nil
+	if auth == nil {
+		return nil, nil
+	}
+
+	opts := []pkgaws.S3ArchiveClientOption{
+		pkgaws.WithRegion(auth.Region),
+	}
+	if auth.EndpointURL != "" {
+		opts = append(opts, pkgaws.WithEndpoint(auth.EndpointURL))
+	}
+
+	switch auth.Mode {
+	case archiveobj.AuthModeRole:
+		opts = append(opts, pkgaws.WithAccessRoleARN(auth.AccessRoleARN))
+		if auth.SessionDuration > 0 {
+			opts = append(opts, pkgaws.WithSessionDuration(auth.SessionDuration))
+		}
+	case archiveobj.AuthModeStatic:
+		opts = append(opts, pkgaws.WithStaticCredentials(auth.AccessKeyID, auth.SecretAccessKey))
+	default:
+		return nil, fmt.Errorf("unsupported storage archive auth mode %q", auth.Mode)
+	}
+
+	return New(ctx, opts...)
 }
 
 // MintScopedCredentials mints prefix-scoped S3 credentials via pkg/aws.

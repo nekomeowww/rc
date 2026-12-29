@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/samber/lo"
 	"go.opentelemetry.io/otel/attribute"
@@ -582,12 +583,45 @@ func validateDockerVolumeModeValue(p *field.Path, value string) field.ErrorList 
 	return validateOptionalEnum(p, value, DockerStorageVolumeModeFilesystem, DockerStorageVolumeModeBlock)
 }
 
+var (
+	allowedArchiveFormats      = []string{ArchiveFormatKopia, ArchiveFormatExt4Block, ArchiveFormatVolumeSnapshot}
+	allowedArchiveRestoreModes = []string{ArchiveRestoreModePod, ArchiveRestoreModeJob}
+)
+
+// ValidateArchiveFormat checks that value is empty or a supported storage archive format.
+func ValidateArchiveFormat(value string) error {
+	if value == "" || slices.Contains(allowedArchiveFormats, value) {
+		return nil
+	}
+
+	return fmt.Errorf("must be %q, %q, or %q", ArchiveFormatKopia, ArchiveFormatExt4Block, ArchiveFormatVolumeSnapshot)
+}
+
+// ValidateArchiveRestoreMode checks that value is empty or a supported storage archive restore mode.
+func ValidateArchiveRestoreMode(value string) error {
+	if value == "" || slices.Contains(allowedArchiveRestoreModes, value) {
+		return nil
+	}
+
+	return fmt.Errorf("must be %q or %q", ArchiveRestoreModePod, ArchiveRestoreModeJob)
+}
+
+// ValidateArchiveSessionDuration checks that dur is a whole-second duration
+// within [MinArchiveSessionDuration, MaxArchiveSessionDuration].
+func ValidateArchiveSessionDuration(dur time.Duration) error {
+	if dur < MinArchiveSessionDuration || dur > MaxArchiveSessionDuration || dur%time.Second != 0 {
+		return fmt.Errorf("must be a whole-second duration between %s and %s", MinArchiveSessionDuration, MaxArchiveSessionDuration)
+	}
+
+	return nil
+}
+
 func validateArchiveRestoreModeValue(p *field.Path, value string) field.ErrorList {
-	return validateOptionalEnum(p, value, ArchiveRestoreModePod, ArchiveRestoreModeJob)
+	return validateOptionalEnum(p, value, allowedArchiveRestoreModes...)
 }
 
 func validateArchiveFormatValue(p *field.Path, value string) field.ErrorList {
-	return validateOptionalEnum(p, value, ArchiveFormatKopia, ArchiveFormatExt4Block, ArchiveFormatVolumeSnapshot)
+	return validateOptionalEnum(p, value, allowedArchiveFormats...)
 }
 
 func validateVolumeModeValue(p *field.Path, value string) field.ErrorList {

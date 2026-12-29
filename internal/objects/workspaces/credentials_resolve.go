@@ -113,12 +113,40 @@ func (p *credentialProjection) shouldStage(mountPath string) bool {
 type credentialProjection struct {
 	PodCredentials
 
-	runtime podspec.Runtime
-	paths   map[string]string
-	envs    map[string]string
+	runtime        podspec.Runtime
+	paths          map[string]string
+	envs           map[string]string
+	sshConfigOwner string
+}
+
+func (p *credentialProjection) normalizeMountPath(mountPath, credName string) (string, error) {
+	if p.runtime.OS() != corev1.Linux {
+		return mountPath, nil
+	}
+
+	clean := path.Clean(mountPath)
+	if !path.IsAbs(clean) || clean == "/" {
+		return "", conditions.Block(
+			ReasonInvalidCredential,
+			fmt.Sprintf("Credential %s has invalid mount path %q", credName, mountPath),
+		)
+	}
+
+	return clean, nil
 }
 
 func (p *credentialProjection) claimPath(mountPath, credName string) error {
+	if p.runtime.OS() == corev1.Linux {
+		mountPath = path.Clean(mountPath)
+	}
+
+	if p.sshConfigOwner != "" && p.runtime.OS() == corev1.Linux && mountPath == path.Clean(p.runtime.SSHCredentialMountPath("config")) {
+		return conditions.Block(
+			ReasonCredentialConflict,
+			fmt.Sprintf("Credentials %s and %s conflict on SSH config path %s", p.sshConfigOwner, credName, mountPath),
+		)
+	}
+
 	if owner, exists := p.paths[mountPath]; exists {
 		return conditions.Block(
 			ReasonCredentialConflict,
@@ -127,6 +155,22 @@ func (p *credentialProjection) claimPath(mountPath, credName string) error {
 	}
 
 	p.paths[mountPath] = credName
+
+	return nil
+}
+
+func (p *credentialProjection) reserveSSHConfigInclude(credName string) error {
+	configPath := path.Clean(p.runtime.SSHCredentialMountPath("config"))
+	if owner, exists := p.paths[configPath]; exists {
+		return conditions.Block(
+			ReasonCredentialConflict,
+			fmt.Sprintf("Credentials %s and %s conflict on SSH config path %s", owner, credName, configPath),
+		)
+	}
+
+	if p.sshConfigOwner == "" {
+		p.sshConfigOwner = credName
+	}
 
 	return nil
 }
@@ -245,15 +289,20 @@ func projectProcessCredential(
 			return err
 		}
 
-		err = projection.claimPath(file.MountPath, credName)
+		mountPath, err := projection.normalizeMountPath(file.MountPath, credName)
 		if err != nil {
 			return err
 		}
 
-		if projection.shouldStage(file.MountPath) {
-			projection.AppendStagedSecretFile(file.DataRef, "data", file.MountPath)
+		err = projection.claimPath(mountPath, credName)
+		if err != nil {
+			return err
+		}
+
+		if projection.shouldStage(mountPath) {
+			projection.AppendStagedSecretFile(file.DataRef, "data", mountPath)
 		} else {
-			projection.AppendSecretFile(fmt.Sprintf("cred-%d-file-%d", credIndex, fileIndex), file.DataRef, "data", file.MountPath)
+			projection.AppendSecretFile(fmt.Sprintf("cred-%d-file-%d", credIndex, fileIndex), file.DataRef, "data", mountPath)
 		}
 	}
 
@@ -322,6 +371,17 @@ func projectSSHPrivateKeyCredential(
 		projection.AppendStagedSecretFile(spec.KnownHostsRef, "known_hosts", knownHostsPath)
 
 		if strings.TrimSpace(spec.Config) != "" {
+			err = projection.reserveSSHConfigInclude(credName)
+			if err != nil {
+				return err
+			}
+
+			fragmentPath := projection.runtime.SSHCredentialMountPath(path.Join("config.d", credwire.WorkspaceSSHConfigPrefix+credName+".conf"))
+			err = projection.claimPath(fragmentPath, credName)
+			if err != nil {
+				return err
+			}
+
 			projection.AppendSSHConfigFragment(credwire.SSHConfigFragment{
 				Name:           credName,
 				IdentityFile:   keyPath,

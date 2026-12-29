@@ -24,6 +24,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -34,6 +35,7 @@ import (
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/holders"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repoindex"
+	"github.com/nekomeowww/rc/internal/metrics"
 	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -47,6 +49,7 @@ import (
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get
+// +kubebuilder:rbac:groups=storage.k8s.io,resources=volumeattachments,verbs=get;list;watch
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update;patch
 
@@ -76,16 +79,22 @@ type Reconciler struct {
 // New builds the Worktree Reconciler. runnerImage runs the bootstrap
 // checkout.
 func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (*Reconciler, error) {
+	return NewWithMetrics(kube, runnerImage, nil, opts...)
+}
+
+// NewWithMetrics builds the Worktree Reconciler and records storage and
+// bootstrap telemetry to repoMetrics (which may be nil).
+func NewWithMetrics(kube *reconcilex.Kube, runnerImage string, repoMetrics *metrics.RepositoryMetrics, opts ...reconcilex.Option) (*Reconciler, error) {
 	if runnerImage == "" {
 		return nil, errors.New("worktree runner image must not be empty")
 	}
 
-	volume, err := NewVolumePhase()(NewVolumePhaseParams{})
+	volume, err := NewVolumePhase()(NewVolumePhaseParams{Metrics: repoMetrics})
 	if err != nil {
 		return nil, err
 	}
 
-	checkout, err := NewCheckoutPhase()(NewCheckoutPhaseParams{RunnerImage: runnerImage})
+	checkout, err := NewCheckoutPhase()(NewCheckoutPhaseParams{RunnerImage: runnerImage, Metrics: repoMetrics})
 	if err != nil {
 		return nil, err
 	}
@@ -132,10 +141,15 @@ func New(kube *reconcilex.Kube, runnerImage string, opts ...reconcilex.Option) (
 }
 
 // SetupWithManager builds the Reconciler and registers it with mgr.
-func SetupWithManager(mgr ctrl.Manager, runnerImage string) error {
+func SetupWithManager(mgr ctrl.Manager, runnerImage string, repoMetrics ...*metrics.RepositoryMetrics) error {
 	kube := reconcilex.NewKube(mgr.GetClient(), reconcilex.WithLiveReader(mgr.GetAPIReader()), reconcilex.WithScheme(mgr.GetScheme()))
 
-	reconciler, err := New(kube, runnerImage, reconcilex.WithManagerHooks(mgr))
+	var rm *metrics.RepositoryMetrics
+	if len(repoMetrics) > 0 {
+		rm = repoMetrics[0]
+	}
+
+	reconciler, err := NewWithMetrics(kube, runnerImage, rm, reconcilex.WithManagerHooks(mgr))
 	if err != nil {
 		return err
 	}
@@ -163,6 +177,10 @@ func SetupWithManager(mgr ctrl.Manager, runnerImage string) error {
 		// InUse, and the consumers deletion waits for. Pods of the parent
 		// volume: the consumers clone admission waits for.
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(worktreesForPod(cache))).
+		// Clone admission waits for the parent PV's VolumeAttachment to
+		// detach, and standalone bootstrap waits for the child PV's
+		// VolumeAttachment to detach before reporting CheckoutReady.
+		Watches(&storagev1.VolumeAttachment{}, handler.EnqueueRequestsFromMapFunc(repoindex.WorktreesForVolumeAttachment(cache)), builder.WithPredicates(repoindex.VolumeAttachmentDeleted)).
 		// Workspace mounts keep a deleting Worktree waiting, so a mount
 		// removed from a spec must wake it: the handler maps the old object
 		// of an update too.

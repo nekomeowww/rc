@@ -26,8 +26,10 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 
@@ -108,6 +110,8 @@ func SetupWithManager(mgr ctrl.Manager, runnerImage string) error {
 		})).
 		// A lost Job's Pods keep the writer until they stop.
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(repoindex.ForJobPod(cache, func() client.ObjectList { return new(repositoriesv1alpha1.WorktreeExecList) }))).
+		// Releasing the writer waits until CSI removes the child PV's VolumeAttachment.
+		Watches(&storagev1.VolumeAttachment{}, handler.EnqueueRequestsFromMapFunc(repoindex.WorktreeExecsForVolumeAttachment(cache)), builder.WithPredicates(repoindex.VolumeAttachmentDeleted)).
 		Named("repositories-worktreeexec").
 		Complete(reconciler)
 }

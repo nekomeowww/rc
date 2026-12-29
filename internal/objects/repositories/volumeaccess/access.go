@@ -11,6 +11,7 @@ import (
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -260,6 +261,19 @@ func (g Gate) consumersStopped(ctx context.Context, repository *repositoriesv1al
 					return false, nil
 				}
 			}
+		}
+
+		// NOTICE: PodSucceeded fires before kubelet completes NodeUnstageVolume
+		// (ext4 umount) and before CSI ControllerUnpublishVolume deletes the
+		// VolumeAttachment. Confirm outside the cache that no VolumeAttachment
+		// remains for the parent PV before admitting a Clone or next Write.
+		attached, err := volumeclaim.ClaimNameHasVolumeAttachment(ctx, g.Reader, repository.Namespace, repository.Status.VolumeClaimName)
+		if err != nil {
+			return false, fmt.Errorf("check VolumeAttachment: %w", err)
+		}
+
+		if attached {
+			return false, nil
 		}
 	}
 

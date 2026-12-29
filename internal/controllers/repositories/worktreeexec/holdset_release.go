@@ -19,10 +19,15 @@ package worktreeexecctrl
 import (
 	"fmt"
 
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
 	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
 // releaseWriter releases the writer of a terminal exec. It costs no API
@@ -41,6 +46,35 @@ func releaseWriter(req *pass) (reconcilex.Observation, error) {
 func release(req *pass) error {
 	if req.worktree == nil || !worktreeobj.Holds(req.worktree, req.holder) {
 		return nil
+	}
+
+	if jobName := req.Object().Status.JobName; jobName != "" {
+		pods, err := req.List[corev1.PodList](
+			client.InNamespace(req.Object().Namespace),
+			client.MatchingLabels{
+				batchv1.JobNameLabel:         jobName,
+				repoobj.WorktreeExecUIDLabel: string(req.Object().UID),
+			},
+		)
+		if err != nil {
+			return err
+		}
+
+		for index := range pods.Items {
+			if !conditions.IsPodTerminal(&pods.Items[index]) {
+				return nil
+			}
+		}
+	}
+
+	// NOTICE: releasing the Worktree writer opens the RWO volume to another
+	// consumer on another node. Confirm outside the cache that no
+	// VolumeAttachment remains on the child PV before dropping the holder.
+	if req.worktree.Status.VolumeClaimName != "" {
+		attached, err := volumeclaim.ClaimNameHasVolumeAttachment(req, req.Kube().LiveReader(), req.worktree.Namespace, req.worktree.Status.VolumeClaimName)
+		if err != nil || attached {
+			return err
+		}
 	}
 
 	err := req.access().Release(req, client.ObjectKeyFromObject(req.worktree), "", req.holder.Key())

@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -269,4 +270,61 @@ func TestWindowsDeferredBootstrapWaitsForRuntimeReadiness(t *testing.T) {
 	require.NoError(t, kubeClient.Get(ctx, req.NamespacedName, worktree))
 	require.True(t, meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionCheckoutReady))
 	require.True(t, meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady))
+}
+
+func TestCheckoutWaitsForBootstrapVolumeAttachmentDetach(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	c, _, _, worktree := cloneStorageFixture(t)
+	r := newReconciler(t, c, c)
+	req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(worktree)}
+
+	_, err := r.Reconcile(ctx, req)
+	require.NoError(t, err)
+
+	claim := new(corev1.PersistentVolumeClaim)
+	claimKey := client.ObjectKey{Namespace: worktree.Namespace, Name: volumeclaim.Name(volumeclaim.Worktree, worktree.Name, 0)}
+	require.NoError(t, c.Get(ctx, claimKey, claim))
+
+	pvName := "pv-child-bootstrap"
+	claim.Spec.VolumeName = pvName
+	require.NoError(t, c.Update(ctx, claim))
+	claim.Status.Phase = corev1.ClaimBound
+	require.NoError(t, c.Status().Update(ctx, claim))
+
+	_, err = r.Reconcile(ctx, req)
+	require.NoError(t, err)
+
+	va := &storagev1.VolumeAttachment{
+		Name: "csi-child-bootstrap",
+		Spec: storagev1.VolumeAttachmentSpec{
+			Attacher: "tns.csi.io",
+			NodeName: "node-1",
+			Source:   storagev1.VolumeAttachmentSource{PersistentVolumeName: &pvName},
+		},
+	}
+	require.NoError(t, c.Create(ctx, va))
+
+	jobKey := client.ObjectKey{Namespace: worktree.Namespace, Name: repoobj.WorktreeBootstrapJobName(worktree)}
+	job := new(batchv1.Job)
+	require.NoError(t, c.Get(ctx, jobKey, job))
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	require.NoError(t, c.Status().Update(ctx, job))
+
+	_, err = r.Reconcile(ctx, req)
+	require.NoError(t, err)
+	require.NoError(t, c.Get(ctx, req.NamespacedName, worktree))
+	checkout := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionCheckoutReady)
+	require.NotNil(t, checkout)
+	assert.Equal(t, metav1.ConditionFalse, checkout.Status)
+	assert.Equal(t, reasonVolumeDetaching, checkout.Reason)
+	assert.False(t, meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady))
+
+	require.NoError(t, c.Delete(ctx, va))
+	_, err = r.Reconcile(ctx, req)
+	require.NoError(t, err)
+	require.NoError(t, c.Get(ctx, req.NamespacedName, worktree))
+	assert.True(t, meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionCheckoutReady))
+	assert.True(t, meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady))
 }

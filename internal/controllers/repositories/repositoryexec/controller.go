@@ -27,8 +27,10 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -121,6 +123,7 @@ func SetupWithManager(mgr ctrl.Manager, runnerImage string) error {
 			return append(jobPods(ctx, obj), consumerPods(ctx, obj)...)
 		})).
 		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(repoindex.ForClaim(cache, execs))).
+		Watches(&storagev1.VolumeAttachment{}, handler.EnqueueRequestsFromMapFunc(repoindex.ForVolumeAttachment(cache, execs)), builder.WithPredicates(repoindex.VolumeAttachmentDeleted)).
 		Named("repositories-repositoryexec").
 		Complete(reconciler)
 }

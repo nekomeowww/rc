@@ -34,6 +34,14 @@ func releaseBootstrap(req *pass) (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, nil
 	}
 
+	// NOTICE: releasing the bootstrap Write reservation lets Worktree clones
+	// snapshot the parent volume immediately. Confirm outside the cache that
+	// bootstrap Pods have stopped and the VolumeAttachment has detached first.
+	stopped, err := req.gate().ConsumersStopped(req, req.persisted)
+	if err != nil || !stopped {
+		return reconcilex.Observation{}, err
+	}
+
 	return reconcilex.Observation{}, req.gate().Release(req, req.persisted, req.holder.Key())
 }
 

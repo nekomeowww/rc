@@ -55,7 +55,7 @@ catalogs:
     animejs: ^5.1.0
     es-toolkit: ^1.45.0
     mermaid: ^13.0.0
-    oxc-minify: ^0.146.0
+    oxc-minify: ^0.164.0
     reka-ui: ^2.13.1
     subset-font: ^2.10.0
     takumi-js: ~2.23.2

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.66.2](https://github.com/nekomeowww/rc/compare/v0.66.1...v0.66.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* **repositories:** gate volume handoff on VolumeAttachment detach and add storage metrics ([#726](https://github.com/nekomeowww/rc/issues/726)) ([a77ead3](https://github.com/nekomeowww/rc/commit/a77ead3a90a17560a8664786db6d56b14584ffa1))
+* **workspaces:** stage credentials as 0600 tmpfs with SSH config and harden Pod permissions ([#727](https://github.com/nekomeowww/rc/issues/727)) ([0b58ebd](https://github.com/nekomeowww/rc/commit/0b58ebd61c34af0a648ec469284408e713ba853a))
+
 ## [0.66.1](https://github.com/nekomeowww/rc/compare/v0.66.0...v0.66.1) (2026-12-29)
 
 

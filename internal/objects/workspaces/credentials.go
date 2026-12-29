@@ -65,7 +65,7 @@ func (resolved *ResolvedWorkspace) ApplyCredentials(credentials PodCredentials) 
 }
 
 // AppendSecretFile projects one Secret key as a direct read-only file mount.
-// Used for non-Linux Workspaces and non-home Linux system paths where UID 1000
+// Used for Windows containers and non-home Linux system paths where UID 1000
 // cannot write parent directories.
 func (credentials *PodCredentials) AppendSecretFile(volumeName string, ref configsv1alpha1.SecretKeyReference, itemPath string, mountPath string) {
 	credentials.Volumes = append(credentials.Volumes, corev1.Volume{

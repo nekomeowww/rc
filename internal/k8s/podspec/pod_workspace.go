@@ -197,7 +197,7 @@ func (runtime Runtime) workspaceBaseVolumes(intent WorkspacePodIntent) ([]corev1
 
 // WorkspacePod compiles a final Pod without post-construction platform rewrites.
 func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, error) {
-	err := validateWorkspacePodIntent(runtime.os, intent)
+	err := runtime.prepareWorkspacePodIntent(&intent)
 	if err != nil {
 		return nil, err
 	}
@@ -523,6 +523,23 @@ func applyPodLevelResources(pod *corev1.Pod, intent WorkspacePodIntent) {
 	if len(podRes.Requests) > 0 || len(podRes.Limits) > 0 {
 		pod.Spec.Resources = &podRes
 	}
+}
+
+func (runtime Runtime) prepareWorkspacePodIntent(intent *WorkspacePodIntent) error {
+	if intent.DevicesSecretName != "" && !runtime.SupportsDevicesMount() {
+		if runtime.os == Darwin {
+			return errors.New("darwin Workspace runtimes do not support device attachments")
+		}
+
+		return errors.New("device attachments require a runtime that supports device mounts")
+	}
+
+	if runtime.IsHyperVVM() {
+		intent.AdditionalVolumes = nil
+		intent.AdditionalMounts = nil
+	}
+
+	return validateWorkspacePodIntent(runtime.os, *intent)
 }
 
 func validateWorkspacePodIntent(osName corev1.OSName, intent WorkspacePodIntent) error {

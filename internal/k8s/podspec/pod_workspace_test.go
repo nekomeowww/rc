@@ -506,3 +506,64 @@ func TestWorkspacePod(t *testing.T) {
 		}
 	})
 }
+
+// ROOT CAUSE: Hyper-V inherited container volume and device wiring, while
+// Darwin discarded literal credential variables with unsupported projections.
+// Reference: https://github.com/nekomeowww/rc/pull/634
+func TestWorkspacePodWithoutProjections(t *testing.T) {
+	t.Parallel()
+
+	hyperV, err := Resolve(Target{
+		OS: corev1.Windows,
+		Placement: Placement{
+			NodeSelector: map[string]string{VirtualKubeletProviderKey: HyperVVirtualKubeletProvider},
+		},
+	})
+	require.NoError(t, err)
+
+	const extraVolume = "extra"
+
+	mode := corev1.EnvVar{Name: "TOOL_MODE", Value: "ci"}
+	intent := WorkspacePodIntent{
+		Image:             "example/runner",
+		AdditionalVolumes: []corev1.Volume{{Name: extraVolume, Secret: &corev1.SecretVolumeSource{SecretName: extraVolume}}},
+		AdditionalMounts:  []corev1.VolumeMount{{Name: extraVolume, MountPath: "/extra"}},
+		AdditionalEnv:     []corev1.EnvVar{mode},
+	}
+
+	t.Run("Hyper-V keeps literal environment without additional mounts", func(t *testing.T) {
+		t.Parallel()
+
+		pod, err := hyperV.WorkspacePod(intent)
+		require.NoError(t, err)
+		assert.Empty(t, pod.Spec.Volumes)
+		require.Len(t, pod.Spec.Containers, 1)
+		assert.Empty(t, pod.Spec.Containers[0].VolumeMounts)
+		assert.Contains(t, pod.Spec.Containers[0].Env, mode)
+	})
+
+	t.Run("Hyper-V rejects device attachments", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := hyperV.WorkspacePod(WorkspacePodIntent{Image: intent.Image, DevicesSecretName: "devices"})
+		require.ErrorContains(t, err, "device attachments")
+	})
+
+	t.Run("Darwin keeps literal environment and the provider home mount", func(t *testing.T) {
+		t.Parallel()
+
+		darwin, err := Resolve(Target{OS: Darwin})
+		require.NoError(t, err)
+
+		darwinIntent := intent
+		darwinIntent.HomeHostPath = "/Users/user/home"
+		pod, err := darwin.WorkspacePod(darwinIntent)
+		require.NoError(t, err)
+		require.Len(t, pod.Spec.Volumes, 1)
+		assert.NotNil(t, pod.Spec.Volumes[0].HostPath)
+		require.Len(t, pod.Spec.Containers, 1)
+		assert.Len(t, pod.Spec.Containers[0].VolumeMounts, 1)
+		assert.Contains(t, pod.Spec.Containers[0].Env, mode)
+		assert.Contains(t, pod.Spec.Containers[0].Env, corev1.EnvVar{Name: darwinExecArgvEnv, Value: "1"})
+	})
+}

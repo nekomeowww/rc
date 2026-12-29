@@ -208,20 +208,67 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 			},
 		}
 
-		creds, resolveErr := ResolveWorkspaceCredentials(
-			t.Context(), newCredentialTestClient(t, objs...),
-			ns,
-			[]workspacesv1alpha1.LocalReference{
-				{Name: "codex-primary"},
-				{Name: "codex-backup"},
+		agents := []workspacesv1alpha1.LocalReference{
+			{Name: "codex-primary"},
+			{Name: "codex-backup"},
+		}
+		refs := []workspacesv1alpha1.LocalReference{
+			{Name: "proc-cred"},
+			{Name: "ssh-cred"},
+			{Name: "http-cred"},
+		}
+
+		// ROOT CAUSE: Non-Linux credentials fell back to direct Secret mounts
+		// even on VMs that only support validation and literal environment values.
+		// Reference: https://github.com/nekomeowww/rc/pull/634
+		for _, tc := range []struct {
+			name   string
+			target podspec.Target
+		}{
+			{
+				name: "Hyper-V VM",
+				target: podspec.Target{
+					OS: corev1.Windows,
+					Placement: podspec.Placement{
+						NodeSelector: map[string]string{podspec.VirtualKubeletProviderKey: podspec.HyperVVirtualKubeletProvider},
+					},
+				},
 			},
-			[]workspacesv1alpha1.LocalReference{
-				{Name: "proc-cred"},
-				{Name: "ssh-cred"},
-				{Name: "http-cred"},
-			},
-			linuxRuntime,
-		)
+			{name: "Darwin", target: podspec.Target{OS: podspec.Darwin}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				platform, err := podspec.Resolve(tc.target)
+				require.NoError(t, err)
+
+				kube := newCredentialTestClient(t, objs...)
+				got, err := ResolveWorkspaceCredentials(t.Context(), kube, ns, agents, refs, platform)
+				require.NoError(t, err)
+				assert.Equal(t, PodCredentials{Environment: []corev1.EnvVar{{Name: toolEnv, Value: "ci"}}}, got)
+
+				duplicate := []workspacesv1alpha1.LocalReference{refs[0], refs[0]}
+				_, err = ResolveWorkspaceCredentials(t.Context(), kube, ns, nil, duplicate, platform)
+				blocked, ok := stderrors.AsType[*conditions.BlockedError](err)
+				require.True(t, ok)
+				assert.Equal(t, ReasonCredentialConflict, blocked.Reason)
+
+				secret := &corev1.Secret{Name: sshSecretName, Namespace: ns}
+				require.NoError(t, kube.Delete(t.Context(), secret))
+				_, err = ResolveWorkspaceCredentials(t.Context(), kube, ns, agents, refs, platform)
+				blocked, ok = stderrors.AsType[*conditions.BlockedError](err)
+				require.True(t, ok)
+				assert.Equal(t, ReasonSecretNotFound, blocked.Reason)
+
+				require.NoError(t, kube.Create(t.Context(), secret))
+				_, err = ResolveWorkspaceCredentials(t.Context(), kube, ns, agents, refs, platform)
+				blocked, ok = stderrors.AsType[*conditions.BlockedError](err)
+				require.True(t, ok)
+				assert.Equal(t, ReasonSecretKeyNotFound, blocked.Reason)
+			})
+		}
+
+		creds, resolveErr := ResolveWorkspaceCredentials(t.Context(), newCredentialTestClient(t, objs...), ns, agents, refs, linuxRuntime)
 		require.NoError(t, resolveErr)
 		assert.Empty(t, creds.Volumes, "Linux home credentials are consolidated into the staged Projected volume")
 		assert.Empty(t, creds.Mounts, "Linux home credentials are symlinked from tmpfs instead of SubPath-mounted")

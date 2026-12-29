@@ -24,9 +24,6 @@ func (runtime Runtime) darwinWorkspacePod(intent WorkspacePodIntent, rendered re
 		return nil, errors.New("darwin Workspace runtimes do not support services")
 	}
 
-	if intent.DevicesSecretName != "" {
-		return nil, errors.New("darwin Workspace runtimes do not support device attachments")
-	}
 	// TODO: a Darwin runtime mounts no ConfigMap to read an activation file
 	// from. Pass the activation another way once Darwin Workspaces support
 	// environments.
@@ -92,7 +89,7 @@ func (runtime Runtime) darwinWorkspacePod(intent WorkspacePodIntent, rendered re
 		Image:           intent.Image,
 		ImagePullPolicy: intent.ImagePullPolicy,
 		Resources:       intent.Resources,
-		Env:             []corev1.EnvVar{{Name: darwinExecArgvEnv, Value: "1"}},
+		Env:             append([]corev1.EnvVar{{Name: darwinExecArgvEnv, Value: "1"}}, intent.AdditionalEnv...),
 		VolumeMounts:    mounts,
 		Lifecycle:       containerLifecycle,
 	}

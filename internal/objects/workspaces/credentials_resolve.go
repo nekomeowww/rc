@@ -70,7 +70,8 @@ func ValidateSecretKey(
 
 // ResolveWorkspaceCredentials resolves Workspace-scoped AgentCredentialRefs and
 // CredentialRefs into Pod credential Secret volumes, mounts, and environment
-// variables. It reads only from kube.
+// variables. Runtimes without projection support still validate references
+// and path conflicts and receive literal Process environment variables.
 func ResolveWorkspaceCredentials(
 	ctx context.Context, kube client.Reader,
 	namespace string,
@@ -79,9 +80,10 @@ func ResolveWorkspaceCredentials(
 	platform podspec.Runtime,
 ) (PodCredentials, error) {
 	projection := credentialProjection{
-		runtime: platform,
-		paths:   make(map[string]string),
-		envs:    make(map[string]string),
+		runtime:      platform,
+		projectFiles: runtimeCapabilities(platform).SupportsProjections,
+		paths:        make(map[string]string),
+		envs:         make(map[string]string),
 	}
 
 	err := resolveAgentCredentials(ctx, kube, namespace, agentRefs, &projection)
@@ -114,6 +116,7 @@ type credentialProjection struct {
 	PodCredentials
 
 	runtime        podspec.Runtime
+	projectFiles   bool
 	paths          map[string]string
 	envs           map[string]string
 	sshConfigOwner string
@@ -218,6 +221,10 @@ func resolveAgentCredentials(
 		}
 
 		seenAgents.Insert(agentCred.Spec.Agent)
+		if !projection.projectFiles {
+			continue
+		}
+
 		if projection.shouldStage(mountPath) {
 			projection.AppendStagedSecretFile(agentCred.Spec.SecretKeyRef, "auth.json", mountPath)
 		} else {
@@ -299,6 +306,10 @@ func projectProcessCredential(
 			return err
 		}
 
+		if !projection.projectFiles {
+			continue
+		}
+
 		if projection.shouldStage(mountPath) {
 			projection.AppendStagedSecretFile(file.DataRef, "data", mountPath)
 		} else {
@@ -364,6 +375,10 @@ func projectSSHPrivateKeyCredential(
 	err = projection.claimPath(knownHostsPath, credName)
 	if err != nil {
 		return err
+	}
+
+	if !projection.projectFiles {
+		return nil
 	}
 
 	if projection.shouldStage(keyPath) {

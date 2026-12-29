@@ -109,6 +109,8 @@ helm upgrade --install rc charts/rc \
 | `extraEnv` / `extraEnvFrom` | `[]` | Additional environment variables / Secret refs (for example OTLP or archive secrets) |
 | `dataPlaneGateway.enabled` | `false` | Deploy the optional `rc-data-plane-gateway` Deployment and Service |
 | `dataPlaneGateway.spiffe.mode` | `csi` | SPIFFE identity delivery mode: `csi` (`csi.spiffe.io`), `podCertificate`, or `none` |
+| `rcNode.enabled` | `true` | Deploy the privileged `rc-node` DaemonSet, the `hotmounts.workspaces.rc.ayaka.io` CSIDriver, and their RBAC for Worktree hot mounts (runs from the rc-kube image) |
+| `rcNode.kubeletDir` / `rcNode.criEndpoint` | `/var/lib/kubelet` / `unix:///run/containerd/containerd.sock` | kubelet root directory and CRI socket on the nodes |
 
 </details>
 

@@ -1,0 +1,144 @@
+# rc-node mounts, unmounts, and reports Worktree hot mounts on every Linux
+# node (ADR 0018). It must be privileged: it mounts in the host mount
+# namespace through the Bidirectional kubelet directory, finds the processes
+# that still use a detached file system through the host PID namespace, and
+# reaches the CRI socket to exec in Workspace containers.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node
+  namespace: system
+  labels:
+    app.kubernetes.io/name: rc
+    app.kubernetes.io/component: rc-node
+    app.kubernetes.io/managed-by: kustomize
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rc
+      app.kubernetes.io/component: rc-node
+  updateStrategy:
+    type: RollingUpdate
+  template:
+    metadata:
+      annotations:
+        kubectl.kubernetes.io/default-container: rc-node
+      labels:
+        app.kubernetes.io/name: rc
+        app.kubernetes.io/component: rc-node
+    spec:
+      serviceAccountName: node
+      hostPID: true
+      priorityClassName: system-node-critical
+      nodeSelector:
+        kubernetes.io/os: linux
+      tolerations:
+      - operator: Exists
+      containers:
+      - name: rc-node
+        image: rc-kube:latest
+        command:
+        - /usr/local/bin/rc-node
+        args:
+        - --node-name=$(NODE_NAME)
+        - --csi-endpoint=unix:///csi/csi.sock
+        - --kubelet-dir=/var/lib/kubelet
+        - --state-dir=/var/lib/rc/node
+        - --cri-endpoint=unix:///run/containerd/containerd.sock
+        - --health-listen=:9810
+        env:
+        - name: NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        securityContext:
+          privileged: true
+          runAsUser: 0
+          runAsGroup: 0
+        ports:
+        - containerPort: 9810
+          name: health
+          protocol: TCP
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: health
+          initialDelaySeconds: 10
+          periodSeconds: 20
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: health
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 10m
+            memory: 64Mi
+          limits:
+            memory: 256Mi
+        volumeMounts:
+        - name: kubelet-dir
+          mountPath: /var/lib/kubelet
+          mountPropagation: Bidirectional
+        - name: plugin-dir
+          mountPath: /csi
+        - name: cri-socket-dir
+          mountPath: /run/containerd
+        - name: state-dir
+          mountPath: /var/lib/rc/node
+      - name: node-driver-registrar
+        # Source: https://github.com/kubernetes-csi/node-driver-registrar/releases/tag/v2.13.0
+        # Reference: https://kubernetes-csi.github.io/docs/node-driver-registrar.html
+        image: registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.13.0
+        args:
+        - --csi-address=/csi/csi.sock
+        - --kubelet-registration-path=/var/lib/kubelet/plugins/hotmounts.workspaces.rc.ayaka.io/csi.sock
+        - --http-endpoint=:9809
+        ports:
+        - containerPort: 9809
+          name: registrar
+          protocol: TCP
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: registrar
+          initialDelaySeconds: 10
+          periodSeconds: 20
+        securityContext:
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: 5m
+            memory: 16Mi
+          limits:
+            memory: 64Mi
+        volumeMounts:
+        - name: plugin-dir
+          mountPath: /csi
+        - name: registration-dir
+          mountPath: /registration
+      volumes:
+      - name: kubelet-dir
+        hostPath:
+          path: /var/lib/kubelet
+          type: Directory
+      - name: plugin-dir
+        hostPath:
+          path: /var/lib/kubelet/plugins/hotmounts.workspaces.rc.ayaka.io
+          type: DirectoryOrCreate
+      - name: registration-dir
+        hostPath:
+          path: /var/lib/kubelet/plugins_registry
+          type: Directory
+      - name: cri-socket-dir
+        hostPath:
+          path: /run/containerd
+          type: Directory
+      - name: state-dir
+        hostPath:
+          path: /var/lib/rc/node
+          type: DirectoryOrCreate

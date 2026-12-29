@@ -131,17 +131,23 @@ var _ = SynchronizedAfterSuite(func() {}, func() {
 })
 
 // deployManager installs the CRDs and deploys the manager with the e2e runner
-// image into a namespace that enforces the restricted Pod Security Standard.
+// image, and checks that the manager passes the restricted Pod Security
+// Standard.
 // Every spec container shares this deployment, so it lives at suite level.
 func deployManager() {
 	By("creating manager namespace")
 	ExpectWithOffset(1, utils.CreateNamespace(namespace)).To(Succeed(), "Failed to create namespace")
 
-	By("labeling the namespace to enforce the restricted security policy")
+	// NOTICE: the rc-node DaemonSet runs privileged in the manager namespace
+	// (ADR 0018), so the namespace enforces privileged and only warns about
+	// restricted. expectManagerRestricted checks the manager Pod itself.
+	By("labeling the namespace to warn about the restricted security policy")
 	cmd := exec.Command("kubectl", "label", "--overwrite", "ns", namespace,
-		"pod-security.kubernetes.io/enforce=restricted")
+		"pod-security.kubernetes.io/enforce=privileged",
+		"pod-security.kubernetes.io/warn=restricted",
+		"pod-security.kubernetes.io/audit=restricted")
 	_, err := utils.Run(cmd)
-	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to label namespace with restricted policy")
+	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to label namespace with the security policy")
 
 	By("installing CRDs")
 	cmd = exec.Command("make", "install")
@@ -170,6 +176,21 @@ func deployManager() {
 	)
 	_, err = utils.Run(cmd)
 	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Controller-manager did not become available")
+
+	expectManagerRestricted()
+}
+
+// expectManagerRestricted checks that the controller-manager Pods pass the
+// restricted Pod Security Standard. A server-side dry run of the enforce
+// label makes the API server name every existing Pod that would violate it.
+func expectManagerRestricted() {
+	By("checking the controller-manager passes the restricted security policy")
+	cmd := exec.Command("kubectl", "label", "--dry-run=server", "--overwrite", "ns", namespace,
+		"pod-security.kubernetes.io/enforce=restricted")
+	output, err := utils.Run(cmd)
+	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to dry-run the restricted policy")
+	ExpectWithOffset(1, output).NotTo(ContainSubstring("rc-controller-manager"),
+		"the controller-manager violates the restricted security policy")
 }
 
 // undeployManager removes what deployManager created. Specs delete their own

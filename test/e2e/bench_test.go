@@ -126,9 +126,9 @@ var _ = Describe("Workspace lifecycle benchmark", Label("bench"), Ordered, Conti
 	}
 
 	// TODO(bench-worktree-mounts): add a variant whose Workspaces mount a
-	// Worktree. The e2e runner image has no git, so a Repository checkout Job
-	// cannot run, and the suite has no in-cluster Git remote. Add both when a
-	// ticket needs Worktree-mount numbers on Kind.
+	// Worktree, reusing the in-cluster Git remote of
+	// workspace_hot_mount_test.go, when a ticket needs Worktree-mount numbers
+	// on Kind.
 })
 
 func benchWorkload(name string) string {

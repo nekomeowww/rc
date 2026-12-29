@@ -1,0 +1,164 @@
+{{- if .Values.rcNode.enabled }}
+{{- $kubeletDir := .Values.rcNode.kubeletDir | trimSuffix "/" }}
+{{- $pluginDir := printf "%s/plugins/hotmounts.workspaces.rc.ayaka.io" $kubeletDir }}
+{{- $criSocketDir := .Values.rcNode.criEndpoint | trimPrefix "unix://" | dir }}
+# rc-node mounts, unmounts, and reports Worktree hot mounts on every Linux
+# node (ADR 0018). It is privileged: it mounts in the host mount namespace
+# through the Bidirectional kubelet directory, finds the processes that still
+# use a detached file system through the host PID namespace, and execs in
+# Workspace containers through the CRI socket.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "rc.rcNodeName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rc.rcNodeLabels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "rc.rcNodeSelectorLabels" . | nindent 6 }}
+  updateStrategy:
+    type: RollingUpdate
+  template:
+    metadata:
+      annotations:
+        kubectl.kubernetes.io/default-container: rc-node
+        {{- with .Values.rcNode.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "rc.rcNodeLabels" . | nindent 8 }}
+        {{- with .Values.rcNode.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "rc.rcNodeName" . }}
+      hostPID: true
+      {{- with .Values.rcNode.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      containers:
+        - name: rc-node
+          image: {{ include "rc.rcNodeImage" . | quote }}
+          imagePullPolicy: {{ .Values.rcNode.image.pullPolicy }}
+          command:
+            - /usr/local/bin/rc-node
+          args:
+            - --node-name=$(NODE_NAME)
+            - --csi-endpoint=unix:///csi/csi.sock
+            - --kubelet-dir={{ $kubeletDir }}
+            - --state-dir={{ .Values.rcNode.stateDir }}
+            - --cri-endpoint={{ .Values.rcNode.criEndpoint }}
+            - --health-listen=:{{ .Values.rcNode.healthPort }}
+            {{- range .Values.rcNode.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          securityContext:
+            privileged: true
+            runAsUser: 0
+            runAsGroup: 0
+          ports:
+            - containerPort: {{ .Values.rcNode.healthPort }}
+              name: health
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 10
+          {{- with .Values.rcNode.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: kubelet-dir
+              mountPath: {{ $kubeletDir }}
+              mountPropagation: Bidirectional
+            - name: plugin-dir
+              mountPath: /csi
+            - name: cri-socket-dir
+              mountPath: {{ $criSocketDir }}
+            - name: state-dir
+              mountPath: {{ .Values.rcNode.stateDir }}
+        - name: node-driver-registrar
+          image: "{{ .Values.rcNode.nodeDriverRegistrar.image.repository }}:{{ .Values.rcNode.nodeDriverRegistrar.image.tag }}"
+          imagePullPolicy: {{ .Values.rcNode.nodeDriverRegistrar.image.pullPolicy }}
+          args:
+            - --csi-address=/csi/csi.sock
+            - --kubelet-registration-path={{ $pluginDir }}/csi.sock
+            - --http-endpoint=:{{ .Values.rcNode.nodeDriverRegistrar.healthPort }}
+          ports:
+            - containerPort: {{ .Values.rcNode.nodeDriverRegistrar.healthPort }}
+              name: registrar
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: registrar
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          {{- with .Values.rcNode.nodeDriverRegistrar.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: plugin-dir
+              mountPath: /csi
+            - name: registration-dir
+              mountPath: /registration
+      volumes:
+        - name: kubelet-dir
+          hostPath:
+            path: {{ $kubeletDir }}
+            type: Directory
+        - name: plugin-dir
+          hostPath:
+            path: {{ $pluginDir }}
+            type: DirectoryOrCreate
+        - name: registration-dir
+          hostPath:
+            path: {{ $kubeletDir }}/plugins_registry
+            type: Directory
+        - name: cri-socket-dir
+          hostPath:
+            path: {{ $criSocketDir }}
+            type: Directory
+        - name: state-dir
+          hostPath:
+            path: {{ .Values.rcNode.stateDir }}
+            type: DirectoryOrCreate
+      {{- with .Values.rcNode.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.rcNode.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.rcNode.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

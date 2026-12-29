@@ -124,3 +124,40 @@ Data Plane Gateway container image reference (defaults to controller image).
 {{- $tag := default (default .Chart.AppVersion .Values.image.tag) .Values.dataPlaneGateway.image.tag -}}
 {{- printf "%s:%s" $repo $tag }}
 {{- end }}
+
+{{/*
+rc-node labels.
+*/}}
+{{- define "rc.rcNodeLabels" -}}
+helm.sh/chart: {{ include "rc.chart" . }}
+{{ include "rc.rcNodeSelectorLabels" . }}
+{{- if .Chart.AppVersion }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+{{- end }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end }}
+
+{{/*
+rc-node selector labels.
+*/}}
+{{- define "rc.rcNodeSelectorLabels" -}}
+app.kubernetes.io/name: {{ include "rc.name" . }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: rc-node
+{{- end }}
+
+{{/*
+rc-node name, used for its DaemonSet, ServiceAccount, and RBAC.
+*/}}
+{{- define "rc.rcNodeName" -}}
+{{- printf "%s-node" (include "rc.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{/*
+rc-node image: the rc-kube image unless rcNode.image.reference is set.
+*/}}
+{{- define "rc.rcNodeImage" -}}
+{{- $runtime := (.Values.managerConfig.config | default dict).runtime | default dict -}}
+{{- $fallback := printf "ghcr.io/nekomeowww/rc/rc-kube:%s" .Chart.AppVersion -}}
+{{- .Values.rcNode.image.reference | default $runtime.rcKubeImage | default $fallback }}
+{{- end }}

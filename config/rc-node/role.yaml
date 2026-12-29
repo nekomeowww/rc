@@ -1,0 +1,37 @@
+# rc-node reads the Workspace and carrier Pods of its node with the volumes
+# they reference, and writes the per-mount Pod conditions of ADR 0018.
+#
+# NOTICE: RBAC cannot limit pods/status patch to the Pods of one node.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/name: rc
+    app.kubernetes.io/component: rc-node
+    app.kubernetes.io/managed-by: kustomize
+  name: node-role
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  - persistentvolumeclaims
+  - persistentvolumes
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ""
+  resources:
+  - pods/status
+  verbs:
+  - patch
+- apiGroups:
+  - ""
+  - events.k8s.io
+  resources:
+  - events
+  verbs:
+  - create
+  - patch

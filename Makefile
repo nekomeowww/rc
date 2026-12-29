@@ -343,10 +343,11 @@ arch-metrics: lint-arch ## Report package dependency graph stats (goda) and top 
 ##@ Build
 
 .PHONY: build
-build: manifests generate fmt vet ## Build manager, rcctl, and rc-kube binaries.
+build: manifests generate fmt vet ## Build manager, rcctl, rc-kube, and rc-node binaries.
 	go build -o bin/manager ./cmd/rc-manager
 	go build -o bin/rcctl ./cmd/rcctl
 	go build -o bin/rc-kube ./cmd/rc-kube
+	go build -o bin/rc-node ./cmd/rc-node
 
 .PHONY: build-windows
 build-windows: ## Cross-compile the Windows amd64 runtime binaries for image staging.
@@ -378,7 +379,7 @@ docker-push: docker-push-rc-kube docker-push-env-tools ## Push docker images wit
 	$(CONTAINER_TOOL) push ${IMG}
 
 .PHONY: docker-build-rc-kube
-docker-build-rc-kube: ## Build the rc-kube image that the manager injects into Linux runtime Pods.
+docker-build-rc-kube: ## Build the rc-kube image that the manager injects into Linux runtime Pods and the rc-node DaemonSet runs.
 	$(CONTAINER_TOOL) build --build-arg VERSION="$(VERSION)" -f docker/images/rc-kube/Dockerfile -t ${RC_KUBE_IMG} .
 
 .PHONY: docker-push-rc-kube
@@ -458,6 +459,7 @@ docker-buildx-device-x86sim: ## Build and push the linux/amd64 rootless x86sim D
 render-installer: kustomize ## Render the consolidated installer YAML from committed manifests without re-running codegen.
 	mkdir -p "$(dir $(INSTALLER_OUTPUT))"
 	cd config/manager && "$(KUSTOMIZE)" edit set image controller=${IMG} runner=${RUNNER_IMG} rc-kube=${RC_KUBE_IMG} env-tools=${ENV_TOOLS_IMG}
+	cd config/rc-node && "$(KUSTOMIZE)" edit set image rc-kube=${RC_KUBE_IMG}
 	"$(KUSTOMIZE)" build config/default > "$(INSTALLER_OUTPUT)"
 
 .PHONY: build-installer
@@ -482,6 +484,7 @@ uninstall: manifests kustomize ## Uninstall CRDs from the K8s cluster specified 
 .PHONY: deploy
 deploy: manifests kustomize ## Deploy controller to the K8s cluster specified in ~/.kube/config.
 	cd config/manager && "$(KUSTOMIZE)" edit set image controller=${IMG} runner=${RUNNER_IMG} rc-kube=${RC_KUBE_IMG} env-tools=${ENV_TOOLS_IMG}
+	cd config/rc-node && "$(KUSTOMIZE)" edit set image rc-kube=${RC_KUBE_IMG}
 	"$(KUSTOMIZE)" build config/default | "$(KUBECTL)" apply -f -
 
 .PHONY: undeploy

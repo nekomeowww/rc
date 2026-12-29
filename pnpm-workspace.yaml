@@ -58,7 +58,7 @@ catalogs:
     oxc-minify: ^0.164.0
     reka-ui: ^2.13.1
     subset-font: ^2.10.0
-    takumi-js: ~2.23.2
+    takumi-js: ~2.24.0
     three: ^0.188.0
     unocss: 66.15.0
     # NOTICE: the same YAML plugin as `themeVitePlugins()`, so vitest loads `locales/*.yaml` as the site does.

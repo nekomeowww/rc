@@ -227,32 +227,32 @@ func Decode(value string) (Desired, error) {
 func (d Desired) Validate() error {
 	names := make(map[string]struct{}, len(d.Mounts))
 
-	for index, m := range d.Mounts {
-		if m.Name == "" || m.Worktree == "" || m.ClaimName == "" || m.Carrier == "" || m.Volume == "" {
+	for index, mount := range d.Mounts {
+		if mount.Name == "" || mount.Worktree == "" || mount.ClaimName == "" || mount.Carrier == "" || mount.Volume == "" {
 			return errors.New("hot mount " + strconv.Itoa(index) + " misses a name, worktree, claim, carrier, or volume")
 		}
 
-		if _, dup := names[m.Name]; dup {
-			return errors.New("hot mount " + m.Name + " is listed twice")
+		if _, dup := names[mount.Name]; dup {
+			return errors.New("hot mount " + mount.Name + " is listed twice")
 		}
 
-		names[m.Name] = struct{}{}
+		names[mount.Name] = struct{}{}
 
-		if !isRelativeClean(m.Path) {
-			return errors.New("hot mount " + m.Name + " has an invalid path " + strconv.Quote(m.Path))
+		if !isRelativeClean(mount.Path) {
+			return errors.New("hot mount " + mount.Name + " has an invalid path " + strconv.Quote(mount.Path))
 		}
 
-		if m.SubPath != "" && !isRelativeClean(m.SubPath) {
-			return errors.New("hot mount " + m.Name + " has an invalid sub path " + strconv.Quote(m.SubPath))
+		if mount.SubPath != "" && !isRelativeClean(mount.SubPath) {
+			return errors.New("hot mount " + mount.Name + " has an invalid sub path " + strconv.Quote(mount.SubPath))
 		}
 
-		if strings.Contains(m.Worktree, "/") || m.Worktree == "." || m.Worktree == ".." {
-			return errors.New("hot mount " + m.Name + " has an invalid worktree name")
+		if strings.Contains(mount.Worktree, "/") || mount.Worktree == "." || mount.Worktree == ".." {
+			return errors.New("hot mount " + mount.Name + " has an invalid worktree name")
 		}
 
 		for _, other := range d.Mounts[:index] {
-			if m.Path == other.Path || strings.HasPrefix(m.Path, other.Path+"/") || strings.HasPrefix(other.Path, m.Path+"/") {
-				return errors.New("hot mount paths " + m.Path + " and " + other.Path + " overlap")
+			if mount.Path == other.Path || strings.HasPrefix(mount.Path, other.Path+"/") || strings.HasPrefix(other.Path, mount.Path+"/") {
+				return errors.New("hot mount paths " + mount.Path + " and " + other.Path + " overlap")
 			}
 		}
 	}

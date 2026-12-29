@@ -75,6 +75,7 @@ func Wait(ctx context.Context, releaseFile string, opts ...Option) error {
 	}
 
 	<-ctx.Done()
+
 	_, _ = fmt.Fprintf(o.logOutput, "Received termination signal, waiting for release file %s\n", releaseFile)
 
 	ticker := time.NewTicker(o.pollInterval)

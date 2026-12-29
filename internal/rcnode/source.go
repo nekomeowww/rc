@@ -43,6 +43,27 @@ type source struct {
 	ownFileSystem bool
 }
 
+// NOTICE: kubelet keeps the volumes of a Pod at
+// <kubelet-dir>/pods/<pod-uid>/volumes/<plugin>/<volume>, and publishes a
+// CSI volume at its "mount" subdirectory. An inline volume is named after
+// the Pod volume, a PersistentVolume after the PersistentVolume (observed in
+// the runtime evidence note, "Setup").
+const (
+	csiPluginDir      = "kubernetes.io~csi"
+	emptyDirPluginDir = "kubernetes.io~empty-dir"
+)
+
+// podVolumePath returns where kubelet keeps volume of the Pod podUID.
+func podVolumePath(kubeletDir string, podUID types.UID, plugin, volume string) string {
+	return filepath.Join(kubeletDir, "pods", string(podUID), "volumes", plugin, volume)
+}
+
+// csiVolumePath returns where kubelet publishes the CSI volume of the Pod
+// podUID.
+func csiVolumePath(kubeletDir string, podUID types.UID, volume string) string {
+	return filepath.Join(podVolumePath(kubeletDir, podUID, csiPluginDir, volume), "mount")
+}
+
 // waitError is a reason to wait that a later Pod event resolves, such as a
 // carrier that is not running yet. Any other error fails the mount.
 type waitError struct {
@@ -105,10 +126,7 @@ func (c *controller) resolveSource(ctx context.Context, namespace string, mount 
 			return source{}, errors.New("PersistentVolume " + volume.Name + " or its carrier has an invalid name")
 		}
 
-		// NOTICE: kubelet publishes a CSI volume of a Pod at
-		// <kubelet-dir>/pods/<pod-uid>/volumes/kubernetes.io~csi/<volume>/mount
-		// (observed in the runtime evidence note, "Setup").
-		src.path = filepath.Join(c.kubeletDir, "pods", string(carrier.UID), "volumes", "kubernetes.io~csi", volume.Name, "mount")
+		src.path = csiVolumePath(c.kubeletDir, carrier.UID, volume.Name)
 		src.ownFileSystem = true
 
 		published, err := isMountPoint(c.mounts, src.path)

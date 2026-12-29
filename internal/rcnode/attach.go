@@ -108,7 +108,7 @@ func (p *pass) sync() error {
 	wanted, conflicts := wantedAttachments(desired)
 	maps.Copy(p.failed, conflicts)
 
-	released := false
+	dropped := false
 
 	for _, key := range slices.Sorted(maps.Keys(p.record.Attachments)) {
 		a := p.record.Attachments[key]
@@ -119,7 +119,7 @@ func (p *pass) sync() error {
 		}
 
 		if p.detach(key, a) {
-			released = true
+			dropped = true
 		}
 	}
 
@@ -137,7 +137,8 @@ func (p *pass) sync() error {
 		}
 	}
 
-	if released {
+	// A dropped attachment may let a terminating carrier go.
+	if dropped {
 		p.queue.Add(queueKey{kind: keyRelease, namespace: p.record.Namespace})
 	}
 
@@ -691,10 +692,8 @@ func busVolumes(pod *corev1.Pod, kubeletDir string) map[string]busVolume {
 			continue
 		}
 
-		// NOTICE: kubelet publishes an inline CSI volume at
-		// <kubelet-dir>/pods/<pod-uid>/volumes/kubernetes.io~csi/<volume-name>/mount.
 		buses[role] = busVolume{
-			target: filepath.Join(kubeletDir, "pods", string(pod.UID), "volumes", "kubernetes.io~csi", v.Name, "mount"),
+			target: csiVolumePath(kubeletDir, pod.UID, v.Name),
 			uid:    uid,
 			gid:    gid,
 		}

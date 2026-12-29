@@ -35,6 +35,9 @@ func defaultMounts() *fakeMounter {
 	return newFakeMounter(testWorkspaceBus, testRootsBus, carrierSource("carrier-uid-a"), carrierSource("carrier-uid-b"))
 }
 
+// testSubPath is the sub path of the Worktree that a sub path mount exposes.
+const testSubPath = "packages/app"
+
 func TestPassSync(t *testing.T) {
 	t.Parallel()
 
@@ -99,7 +102,7 @@ func TestPassSync(t *testing.T) {
 		t.Parallel()
 
 		m := testMount()
-		m.SubPath = "packages/app"
+		m.SubPath = testSubPath
 		m.ReadOnly = true
 		env := newTestEnv(t, defaultMounts(), workspacePod(m), carrierPod("carrier-a", "carrier-uid-a", testClaim))
 
@@ -107,11 +110,69 @@ func TestPassSync(t *testing.T) {
 		require.NoError(t, err)
 
 		source := carrierSource("carrier-uid-a")
-		assert.Equal(t, fakeMount{source: source + "/packages/app", readOnly: true}, env.mounts.attached[testWorkspaceBus+"/src"])
+		assert.Equal(t, fakeMount{source: source + "/" + testSubPath, readOnly: true}, env.mounts.attached[testWorkspaceBus+"/src"])
 		assert.Equal(t, fakeMount{source: source, readOnly: true}, env.mounts.attached[testRootsBus+"/wt-1"])
 
 		condition, _ := env.condition(m)
 		assert.Equal(t, hotmount.ReasonAttached, condition.Reason)
+	})
+
+	// ROOT CAUSE:
+	//
+	// sameIdentity treated a Worktree root as the same attachment whatever
+	// its mode, so a root attached read-write stayed writable after every
+	// mount of the Worktree turned read-only. The manager admits Worktree
+	// writers by the desired mode, so another Workspace could be admitted as
+	// the writer while this one still wrote through /mnt/rc/worktrees.
+	//
+	// A writable root no longer serves a read-only want: it is detached,
+	// reported Busy while held, and attached again read-only.
+	t.Run("attaches the Worktree root again read-only when its mounts turn read-only", func(t *testing.T) {
+		t.Parallel()
+
+		m := testMount()
+		m.SubPath = testSubPath
+		env := newTestEnv(t, defaultMounts(), workspacePod(m), carrierPod("carrier-a", "carrier-uid-a", testClaim))
+
+		_, err := env.reconcile()
+		require.NoError(t, err)
+		require.False(t, env.mounts.attached[testRootsBus+"/wt-1"].readOnly)
+
+		m.ReadOnly = true
+		env.setDesired(m)
+
+		for range 3 {
+			_, err = env.reconcile()
+			require.NoError(t, err)
+		}
+
+		source := carrierSource("carrier-uid-a")
+		assert.Equal(t, fakeMount{source: source + "/" + testSubPath, readOnly: true}, env.mounts.attached[testWorkspaceBus+"/src"])
+		assert.Equal(t, fakeMount{source: source, readOnly: true}, env.mounts.attached[testRootsBus+"/wt-1"], "no writable path to the Worktree is left")
+
+		condition, _ := env.condition(m)
+		assert.Equal(t, hotmount.ReasonAttached, condition.Reason)
+	})
+
+	t.Run("keeps a read-only Worktree root while a writable mount waits for it", func(t *testing.T) {
+		t.Parallel()
+
+		m := testMount()
+		m.SubPath = testSubPath
+		m.ReadOnly = true
+		env := newTestEnv(t, defaultMounts(), workspacePod(m), carrierPod("carrier-a", "carrier-uid-a", testClaim))
+
+		_, err := env.reconcile()
+		require.NoError(t, err)
+
+		m.ReadOnly = false
+		env.setDesired(m)
+
+		_, err = env.reconcile()
+		require.NoError(t, err)
+
+		assert.Equal(t, fakeMount{source: carrierSource("carrier-uid-a"), readOnly: true}, env.mounts.attached[testRootsBus+"/wt-1"], "a read-only root only loses function, so it is kept")
+		assert.False(t, env.mounts.attached[testWorkspaceBus+"/src"].readOnly, "the visible mount turns writable")
 	})
 
 	t.Run("idmaps the mount only when the Pod has hostUsers false", func(t *testing.T) {

@@ -15,3 +15,6 @@ Before the hot-mount feature is enabled by default, or when Worktree write admis
 
 ## Candidate `alint` Rule / Refactor
 Treat "attached read-write, wanted read-only" as a different identity for roots (detach, report Busy while held, then attach read-only), and keep "attached read-only, wanted read-write" as the same identity. Add a test in `attach_test.go` for both directions.
+
+## Resolution
+Fixed on `feat/hot-mount-node-plugin`: `sameIdentity` no longer lets a writable root serve a read-only want, so the root is detached (Busy while held) and attached again read-only. A read-only root kept for a writable want is unchanged. Tests: the two Worktree root subtests of `TestPassSync` in `internal/rcnode/attach_test.go`.

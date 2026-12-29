@@ -625,7 +625,9 @@ func wantedAttachments(desired hotmount.Desired) (map[string]wantedAttachment, m
 				root.Users = append(root.Users, sig)
 				// NOTICE: a Worktree root shared by several mounts is
 				// read-only only while every one of them is read-only.
-				// An attached root keeps its mode until it is detached.
+				// sameIdentity keeps an attached read-only root for a
+				// writable want, and replaces a writable one for a
+				// read-only want.
 				root.ReadOnly = root.ReadOnly && mount.ReadOnly
 			default:
 				root = wantedAttachment{
@@ -656,15 +658,19 @@ func wantedAttachments(desired hotmount.Desired) (map[string]wantedAttachment, m
 }
 
 // sameIdentity reports whether a recorded attachment serves the wanted
-// one. A Worktree root is the same while its claim is; a visible mount also
-// keeps its sub path and mode.
+// one. A visible mount keeps its claim, sub path, and mode. A Worktree root
+// keeps its claim, and serves a read-only want only while it is read-only
+// itself: the manager admits Worktree writers by the desired mode, so a
+// writable root left behind would give this Workspace a second write path.
+// A read-only root kept for a writable want only loses function, and is not
+// remounted under the processes that use it.
 func sameIdentity(a, w *attachment) bool {
 	if a.ClaimName != w.ClaimName {
 		return false
 	}
 
 	if a.Role == hotmount.RoleRoots {
-		return true
+		return a.ReadOnly || !w.ReadOnly
 	}
 
 	return a.SubPath == w.SubPath && a.ReadOnly == w.ReadOnly

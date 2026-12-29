@@ -218,7 +218,7 @@ setup-kwok: ## Install the kwok controller and its fast Node and Pod stages into
 .PHONY: setup-test-e2e
 setup-test-e2e: setup-kind ## Set up a Kind cluster for e2e tests if it does not exist.
 
-E2E_PROCS ?= 3
+E2E_PROCS ?= 4
 
 .PHONY: test-e2e-run
 test-e2e-run: setup-test-e2e ## Run the e2e tests without re-running codegen/vet.
@@ -410,7 +410,7 @@ docker-build-runner: ## Build the shared Repository, Worktree, and Workspace run
 
 .PHONY: docker-build-e2e-runner
 docker-build-e2e-runner: ## Build the minimal Workspace runtime image used by the Kind e2e suite.
-	$(CONTAINER_TOOL) build -f test/e2e/Dockerfile.runner -t ${E2E_RUNNER_IMG} .
+	$(CONTAINER_TOOL) build -f test/e2e/Dockerfile.runner -t ${E2E_RUNNER_IMG} test/e2e
 
 .PHONY: docker-push-runner
 docker-push-runner: ## Push the shared runner image.

@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"sync"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -72,12 +73,19 @@ func keepCluster() bool {
 // left behind by a previous run (for example after E2E_SKIP_CLEANUP=1 or an
 // interrupted run) while the manager is running to clear finalizers.
 func cleanupTestWorkspaces() {
+	var wg sync.WaitGroup
 	for _, ns := range []string{workspaceNamespace, quotaNamespace} {
-		By("deleting any existing Workspaces in " + ns)
-		_, _ = utils.Kubectl("delete", "workspaceexecs", "--all", "-n", ns, "--ignore-not-found", "--timeout=2m")
-		_, _ = utils.Kubectl("delete", "workspaces", "--all", "-n", ns, "--ignore-not-found", "--timeout=3m")
-		_, _ = utils.Kubectl("delete", "ns", ns, "--ignore-not-found", "--timeout=3m")
+		wg.Go(func() {
+			defer GinkgoRecover()
+
+			By("deleting any existing Workspaces in " + ns)
+			_, _ = utils.Kubectl("delete", "workspaceexecs", "--all", "-n", ns, "--ignore-not-found", "--timeout=2m")
+			_, _ = utils.Kubectl("delete", "workspaces", "--all", "-n", ns, "--ignore-not-found", "--timeout=3m")
+			_, _ = utils.Kubectl("delete", "ns", ns, "--ignore-not-found", "--timeout=3m")
+		})
 	}
+
+	wg.Wait()
 
 	_, _ = utils.Kubectl("delete", "priorityclass", runtimePriorityClass, "--ignore-not-found")
 }

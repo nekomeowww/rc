@@ -46,9 +46,9 @@ const (
 
 	// The clocks are short so the suite stays fast. Every wait below adds
 	// slack for Pod start, the retention controller's requeue, and polling.
-	quietIdleTimeout  = 30 * time.Second
-	activeIdleTimeout = 40 * time.Second
-	maxRunDuration    = 90 * time.Second
+	quietIdleTimeout  = 20 * time.Second
+	activeIdleTimeout = 25 * time.Second
+	maxRunDuration    = 45 * time.Second
 	// clockSkew tolerates second-granularity status times and polling.
 	clockSkew = 3 * time.Second
 
@@ -99,7 +99,7 @@ var _ = Describe("Workspace runtime", func() {
     - name: agent
       # rc-kube is not in the image. The injected rc-kube puts itself on
       # PATH for the processes it starts.
-      command: ["sh", "-c", "while true; do rc-kube process touch; sleep 10; done"]
+      command: ["sh", "-c", "while true; do rc-kube process touch; sleep 5; done"]
 `, activeIdleTimeout)))).To(Succeed())
 		})
 

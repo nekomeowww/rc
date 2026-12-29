@@ -1531,5 +1531,4 @@ Flags:
 
 | Flag | Shorthand | Type | Default | Description |
 | --- | --- | --- | --- | --- |
-| `--reclone` | — | bool | `false` | Replace the unused child PVC from the parent Repository before retrying checkout |
-| `--wait` | — | bool | `false` | Wait for the retried bootstrap checkout to complete |
+| `--wait` | — | bool | `true` | Wait for the retried bootstrap checkout to complete |

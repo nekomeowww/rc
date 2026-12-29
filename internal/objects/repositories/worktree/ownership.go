@@ -8,12 +8,14 @@
 package worktree
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -100,7 +102,7 @@ func ReferenceBlockers(ctx context.Context, reader client.Reader, namespace, nam
 		return ListReferenceBlockers(ctx, reader, namespace, name)
 	}
 
-	return referenceBlockers(workspaces.Items, name), nil
+	return uniqueWorkspaces(mountReferences(workspaces.Items, name)), nil
 }
 
 // WorkspaceWorktreeIndex indexes Workspaces by the Worktrees their spec mounts.
@@ -139,9 +141,24 @@ func ListMountReferences(ctx context.Context, reader client.Reader, namespace, n
 		return nil, fmt.Errorf("list Workspace references for Worktree %q: %w", name, err)
 	}
 
+	return mountReferences(workspaces.Items, name), nil
+}
+
+// ListReferenceBlockers is ReferenceBlockers for clients without a cache
+// index: it lists every Workspace in the namespace.
+func ListReferenceBlockers(ctx context.Context, reader client.Reader, namespace, name string) ([]string, error) {
+	refs, err := ListMountReferences(ctx, reader, namespace, name)
+	if err != nil {
+		return nil, err
+	}
+
+	return uniqueWorkspaces(refs), nil
+}
+
+func mountReferences(workspaces []workspacesv1alpha1.Workspace, name string) []MountReference {
 	refs := make([]MountReference, 0)
 
-	for _, workspace := range workspaces.Items {
+	for _, workspace := range workspaces {
 		if !workspace.DeletionTimestamp.IsZero() && !slices.Contains(workspace.Finalizers, WorkspaceCleanupFinalizer) {
 			continue
 		}
@@ -157,48 +174,19 @@ func ListMountReferences(ctx context.Context, reader client.Reader, namespace, n
 	}
 
 	slices.SortFunc(refs, func(left, right MountReference) int {
-		if cmp := strings.Compare(left.Workspace, right.Workspace); cmp != 0 {
-			return cmp
-		}
-
-		return strings.Compare(left.Mount, right.Mount)
+		return cmp.Or(
+			strings.Compare(left.Workspace, right.Workspace),
+			strings.Compare(left.Mount, right.Mount),
+		)
 	})
 
-	return refs, nil
+	return refs
 }
 
-// ListReferenceBlockers is ReferenceBlockers for clients without a cache
-// index: it lists every Workspace in the namespace.
-func ListReferenceBlockers(ctx context.Context, reader client.Reader, namespace, name string) ([]string, error) {
-	workspaces := new(workspacesv1alpha1.WorkspaceList)
-
-	err := reader.List(ctx, workspaces, client.InNamespace(namespace))
-	if err != nil {
-		return nil, fmt.Errorf("list Workspace references for Worktree %q: %w", name, err)
-	}
-
-	return referenceBlockers(workspaces.Items, name), nil
-}
-
-func referenceBlockers(workspaces []workspacesv1alpha1.Workspace, name string) []string {
-	blockers := make([]string, 0)
-
-	for _, workspace := range workspaces {
-		if !workspace.DeletionTimestamp.IsZero() && !slices.Contains(workspace.Finalizers, WorkspaceCleanupFinalizer) {
-			continue
-		}
-
-		for _, mount := range workspace.Spec.Mounts {
-			if mount.WorktreeRef != nil && mount.WorktreeRef.Name == name {
-				blockers = append(blockers, workspace.Name)
-				break
-			}
-		}
-	}
-
-	slices.Sort(blockers)
-
-	return blockers
+func uniqueWorkspaces(refs []MountReference) []string {
+	return slices.Compact(lo.Map(refs, func(ref MountReference, _ int) string {
+		return ref.Workspace
+	}))
 }
 
 // ProtectVolume upgrades an existing owned PVC before an explicit adoption can

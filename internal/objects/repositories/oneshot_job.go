@@ -64,3 +64,9 @@ func JobFinished(job *batchv1.Job) bool {
 	_, _, _, terminal := TerminalJobOutcome(job) //nolint:dogsled // only terminal state is checked here
 	return terminal
 }
+
+// JobFailed reports whether job has recorded JobFailed=True.
+func JobFailed(job *batchv1.Job) bool {
+	failed := JobCondition(job, batchv1.JobFailed)
+	return failed != nil && failed.Status == corev1.ConditionTrue
+}

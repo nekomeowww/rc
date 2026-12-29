@@ -1605,6 +1605,12 @@ func waitWorkspaceGenerationReady(ctx context.Context, kubeClient client.Client,
 		switch readiness.State {
 		case workspaceclient.ReadinessReady:
 			return true, nil
+		case workspaceclient.ReadinessSuspended:
+			if workspace.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended {
+				return true, nil
+			}
+
+			return false, fmt.Errorf("workspace %q runtime failed for generation %d: %s", current.Name, generation, readiness.Condition.Message)
 		case workspaceclient.ReadinessWorktreeInUse:
 			return false, &worktreeInUseError{workspace: current.Name, message: readiness.Condition.Message}
 		case workspaceclient.ReadinessAdmissionRejected:
@@ -1630,36 +1636,6 @@ func waitWorkspaceGenerationReady(ctx context.Context, kubeClient client.Client,
 	}
 
 	return err
-}
-
-func waitWorkspaceGenerationSuspended(ctx context.Context, kubeClient client.Client, workspace *workspacesv1alpha1.Workspace, generation int64) error {
-	return cli.WaitUntil(ctx, cli.DefaultPollInterval, func(ctx context.Context) (bool, error) {
-		current := new(workspacesv1alpha1.Workspace)
-
-		err := kubeClient.Get(ctx, client.ObjectKeyFromObject(workspace), current)
-		if err != nil {
-			return false, fmt.Errorf("get: %w", err)
-		}
-
-		if current.Spec.DesiredState != workspacesv1alpha1.WorkspaceDesiredStateSuspended {
-			return true, nil
-		}
-
-		if current.Status.ObservedGeneration < generation {
-			return false, nil
-		}
-
-		if workspaceobj.IsSuspendedConfirmed(current) {
-			return true, nil
-		}
-
-		ready := meta.FindStatusCondition(current.Status.Conditions, workspacesv1alpha1.WorkspaceConditionReady)
-		if ready != nil && ready.ObservedGeneration >= generation && ready.Status == metav1.ConditionFalse && !workspaceclient.ReadinessTransient(ready.Reason) {
-			return false, fmt.Errorf("workspace %q failed while suspended for generation %d: %s", current.Name, generation, ready.Message)
-		}
-
-		return false, nil
-	})
 }
 
 // admissionRejectedError ends a wait the API server would keep failing. The
@@ -1708,22 +1684,6 @@ func finishTopologyChange(cmd *cobra.Command, kubeClient client.Client, result w
 	indicator := progress.Start(cmd.ErrOrStderr(), "waiting for Workspace mount update...")
 	defer indicator.Stop()
 
-	if result.workspace.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended {
-		err = waitWorkspaceGenerationSuspended(cmd.Context(), kubeClient, result.workspace, result.workspace.Generation)
-		if err != nil {
-			return err
-		}
-
-		indicator.Stop()
-
-		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "workspace/%s topology updated (suspended)\n", result.workspace.Name)
-		if err != nil {
-			return fmt.Errorf("fprintf: %w", err)
-		}
-
-		return nil
-	}
-
 	err = waitWorkspaceGenerationReady(cmd.Context(), kubeClient, result.workspace, result.workspace.Generation, indicator.Warn)
 	if err != nil {
 		if inUse, ok := errors.AsType[*worktreeInUseError](err); ok {
@@ -1738,6 +1698,17 @@ func finishTopologyChange(cmd *cobra.Command, kubeClient client.Client, result w
 		}
 
 		return err
+	}
+
+	if result.workspace.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended {
+		indicator.Stop()
+
+		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "workspace/%s topology updated (suspended)\n", result.workspace.Name)
+		if err != nil {
+			return fmt.Errorf("fprintf: %w", err)
+		}
+
+		return nil
 	}
 
 	current := new(workspacesv1alpha1.Workspace)

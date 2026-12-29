@@ -104,77 +104,48 @@ func (c *WorktreeClient) Start(ctx context.Context, request WorktreeAddRequest) 
 }
 
 // Retry requests a new bootstrap attempt on a Worktree whose bootstrap failed.
-// When reclone is true, the controller also replaces the unused child PVC
-// without closing the Worktree admission fence.
-func (c *WorktreeClient) Retry(ctx context.Context, namespace, name string, reclone bool) (*repositoriesv1alpha1.Worktree, string, error) {
+func (c *WorktreeClient) Retry(ctx context.Context, namespace, name string) (*repositoriesv1alpha1.Worktree, error) {
 	worktree := new(repositoriesv1alpha1.Worktree)
 
 	err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, worktree)
 	if err != nil {
-		return nil, "", fmt.Errorf("get Worktree %q: %w", name, err)
+		return nil, fmt.Errorf("get Worktree %q: %w", name, err)
 	}
 
 	if !worktree.DeletionTimestamp.IsZero() {
-		return nil, "", fmt.Errorf("worktree %q is deleting", name)
+		return nil, fmt.Errorf("worktree %q is deleting", name)
 	}
 
 	if worktreeobj.Deferred(worktree) {
-		return nil, "", fmt.Errorf("worktree %q uses deferred Workspace checkout and has no standalone bootstrap Job to retry", name)
+		return nil, fmt.Errorf("worktree %q uses deferred Workspace checkout and has no standalone bootstrap Job to retry", name)
 	}
 
 	if meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionCheckoutReady) {
-		return nil, "", fmt.Errorf("worktree %q has already completed bootstrap checkout", name)
+		return nil, fmt.Errorf("worktree %q has already completed bootstrap checkout", name)
 	}
 
 	checkout := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionCheckoutReady)
 	if checkout == nil || checkout.Reason != string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed) {
-		return nil, "", fmt.Errorf("worktree %q is not in %s state", name, repositoriesv1alpha1.WorktreeReasonBootstrapFailed)
+		return nil, fmt.Errorf("worktree %q is not in %s state", name, repositoriesv1alpha1.WorktreeReasonBootstrapFailed)
 	}
 
-	if reclone {
-		if worktreeobj.MountsClosed(worktree) {
-			return nil, "", fmt.Errorf("worktree %q storage admission is permanently closed and cannot be recloned", name)
-		}
-
-		state, err := worktreeobj.Decode(worktree)
-		if err != nil {
-			return nil, "", err
-		}
-
-		if len(state.Holders) > 0 {
-			return nil, "", fmt.Errorf("worktree %q is currently held and cannot be recloned", name)
-		}
-	}
-
-	retryValue := worktreeobj.FormatBootstrapRetry(uuid.NewString(), reclone)
 	before := worktree.DeepCopy()
-
 	if worktree.Annotations == nil {
 		worktree.Annotations = make(map[string]string, 1)
 	}
 
-	worktree.Annotations[worktreeobj.BootstrapRetryAnnotation] = retryValue
+	worktree.Annotations[worktreeobj.BootstrapRetryAnnotation] = uuid.NewString()
 
 	err = c.Patch(ctx, worktree, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 	if err != nil {
-		return nil, "", fmt.Errorf("request bootstrap retry on Worktree %q: %w", name, err)
+		return nil, fmt.Errorf("request bootstrap retry on Worktree %q: %w", name, err)
 	}
 
-	return worktree, retryValue, nil
+	return worktree, nil
 }
 
-// Wait waits for the isolated checkout bootstrap to complete.
+// Wait waits for the isolated checkout bootstrap (or a pending retry) to complete.
 func (c *WorktreeClient) Wait(ctx context.Context, worktree *repositoriesv1alpha1.Worktree, output io.Writer) error {
-	return c.wait(ctx, worktree, "", output)
-}
-
-// WaitForRetry waits until the controller observes retryValue and completes or
-// terminally fails the retried bootstrap attempt.
-func (c *WorktreeClient) WaitForRetry(ctx context.Context, worktree *repositoriesv1alpha1.Worktree, retryValue string, output io.Writer) error {
-	return c.wait(ctx, worktree, retryValue, output)
-}
-
-func (c *WorktreeClient) wait(ctx context.Context, worktree *repositoriesv1alpha1.Worktree, expectedRetry string, output io.Writer) error {
 	var result *repositoriesv1alpha1.Worktree
 
 	err := wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
@@ -185,7 +156,7 @@ func (c *WorktreeClient) wait(ctx context.Context, worktree *repositoriesv1alpha
 			return false, fmt.Errorf("get Worktree: %w", err)
 		}
 
-		if expectedRetry != "" && current.Status.ObservedBootstrapRetry != expectedRetry {
+		if _, pending := worktreeobj.BootstrapRetryPending(current); pending {
 			return false, nil
 		}
 

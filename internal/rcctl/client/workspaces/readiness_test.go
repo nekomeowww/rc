@@ -165,4 +165,19 @@ func TestClassifyReadiness(t *testing.T) {
 		assert.Equal(t, ReadinessPending, readiness.State)
 		assert.Nil(t, readiness.Condition)
 	})
+
+	t.Run("classifies suspended Workspace at or after generation even when a newer generation is pending", func(t *testing.T) {
+		t.Parallel()
+
+		ws := readinessWorkspace(2, readinessCondition(ready, metav1.ConditionFalse, workspaceobj.ReasonSuspended, 2))
+		ws.Generation = 3
+		ws.Spec.DesiredState = workspacesv1alpha1.WorkspaceDesiredStateSuspended
+
+		readiness := ClassifyReadiness(ws, 2)
+		assert.Equal(t, ReadinessSuspended, readiness.State)
+
+		if assert.NotNil(t, readiness.Condition) {
+			assert.Equal(t, ready, readiness.Condition.Type)
+		}
+	})
 }

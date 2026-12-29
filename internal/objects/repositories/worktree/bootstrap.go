@@ -37,9 +37,32 @@ const (
 	// EagerLabel opts a generated-for Worktree into the ordinary bootstrap Job.
 	// Workspace mount uses this mode so checkout failure is known before an
 	// existing runtime is disrupted.
-	EagerLabel          = metadata.LabelWorktreeEagerBootstrap
-	volumeRootMountPath = "/mnt/rc/worktrees"
+	EagerLabel = metadata.LabelWorktreeEagerBootstrap
+	// BootstrapRetryAnnotation carries an opaque token requesting a new
+	// bootstrap attempt after BootstrapFailed.
+	BootstrapRetryAnnotation = metadata.AnnotationWorktreeBootstrapRetry
+	volumeRootMountPath      = "/mnt/rc/worktrees"
 )
+
+// BootstrapRetryToken returns the normalized bootstrap-retry token on worktree.
+func BootstrapRetryToken(worktree *repositoriesv1alpha1.Worktree) string {
+	if worktree == nil {
+		return ""
+	}
+
+	return strings.TrimSpace(worktree.Annotations[BootstrapRetryAnnotation])
+}
+
+// BootstrapRetryPending reports whether worktree carries a bootstrap-retry
+// token that the controller has not yet recorded in status.observedBootstrapRetry.
+func BootstrapRetryPending(worktree *repositoriesv1alpha1.Worktree) (string, bool) {
+	token := BootstrapRetryToken(worktree)
+	if token == "" || worktree.Status.ObservedBootstrapRetry == token {
+		return "", false
+	}
+
+	return token, true
+}
 
 // VolumeRootMountPath returns the stable container path for a Worktree child
 // volume.

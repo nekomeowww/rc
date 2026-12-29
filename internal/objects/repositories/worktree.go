@@ -89,14 +89,6 @@ func WorktreeVolumeClaim(
 		}
 	}
 
-	if retry, ok := worktreeobj.PendingBootstrapRetry(worktree); ok && retry.Reclone {
-		if annotations == nil {
-			annotations = make(map[string]string, 1)
-		}
-
-		annotations[worktreeobj.BootstrapRetryAnnotation] = retry.Raw
-	}
-
 	return &corev1.PersistentVolumeClaim{
 		Name:        claimName,
 		Namespace:   worktree.Namespace,
@@ -237,8 +229,8 @@ func BuildWorktreeBootstrapJob(worktree *repositoriesv1alpha1.Worktree, claimNam
 		WorktreePathAnnotation: WorkerMountPath,
 	}
 
-	if retry, ok := worktreeobj.ParseBootstrapRetry(worktree); ok {
-		annotations[worktreeobj.BootstrapRetryAnnotation] = retry.Raw
+	if token := worktreeobj.BootstrapRetryToken(worktree); token != "" {
+		annotations[worktreeobj.BootstrapRetryAnnotation] = token
 	}
 
 	return &batchv1.Job{
@@ -383,6 +375,7 @@ for arg in "$@"; do
   prev="$arg"
 done
 if [ ! -f "$record" ] && [ -n "$create_branch" ] &&
+  ([ "$no_checkout" != "true" ] || [ -z "$(git -C "$PWD" ls-files)" ]) &&
   [ "$(git -C "$PWD" symbolic-ref --quiet --short HEAD 2>/dev/null || true)" = "$create_branch" ]; then
   first_entry="unborn"
   if git -C "$PWD" rev-parse --verify --quiet "refs/heads/$create_branch" >/dev/null; then
@@ -390,10 +383,6 @@ if [ ! -f "$record" ] && [ -n "$create_branch" ] &&
   fi
   case "$first_entry" in
   unborn | "branch: Created from "* | "commit (initial): "*)
-    if [ "$no_checkout" = "true" ] && [ -n "$(git -C "$PWD" ls-files)" ]; then
-      git -C "$PWD" read-tree --empty
-      git -C "$PWD" clean -ffdx
-    fi
     echo "Worktree $worktree_uid found branch $create_branch already checked out"
     printf '%s' "$worktree_uid" > "$record"
     exit 0

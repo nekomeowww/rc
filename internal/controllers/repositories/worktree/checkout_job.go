@@ -94,11 +94,6 @@ func bootstrapFailed(req *pass) bool {
 	return req.recordedCheckout != nil && req.recordedCheckout.Reason == string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed)
 }
 
-func jobFailed(job *batchv1.Job) bool {
-	failed := repoobj.JobCondition(job, batchv1.JobFailed)
-	return failed != nil && failed.Status == corev1.ConditionTrue
-}
-
 // Act runs the bootstrap Job once and records its result. A
 // Worktree of a Temporary Workspace is checked out by the Workspace runtime
 // instead, and this reads the result from its Pods.
@@ -120,10 +115,10 @@ func (p *CheckoutPhase) Act(req *pass) (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, nil
 	}
 
-	retry, retryPending := worktreeobj.PendingBootstrapRetry(worktree)
+	retryToken, retryPending := worktreeobj.BootstrapRetryPending(worktree)
 
 	if job == nil {
-		return p.actWithoutJob(req, deferred, retry, retryPending)
+		return p.actWithoutJob(req, deferred, retryToken, retryPending)
 	}
 
 	if !metav1.IsControlledBy(job, worktree) {
@@ -131,7 +126,7 @@ func (p *CheckoutPhase) Act(req *pass) (reconcilex.Observation, error) {
 	}
 
 	if retryPending && !deferred {
-		obs, handled, err := reconcileRetryJob(req, job, retry)
+		obs, handled, err := reconcileRetryJob(req, job, retryToken)
 		if handled || err != nil {
 			return obs, err
 		}
@@ -141,13 +136,15 @@ func (p *CheckoutPhase) Act(req *pass) (reconcilex.Observation, error) {
 		worktree.Status.WorktreePath = path
 	}
 
-	if failed := repoobj.JobCondition(job, batchv1.JobFailed); failed != nil && failed.Status == corev1.ConditionTrue {
+	if repoobj.JobFailed(job) {
+		failed := repoobj.JobCondition(job, batchv1.JobFailed)
+
 		message := failed.Message
 		if message == "" {
 			message = "Worktree bootstrap Job failed"
 		}
 
-		if req.recordedCheckout == nil || req.recordedCheckout.Reason != string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed) {
+		if !bootstrapFailed(req) {
 			p.metrics.RecordWorktreeBootstrapOutcome(req, metrics.WorktreeOutcomeFailure)
 		}
 
@@ -180,7 +177,7 @@ func (p *CheckoutPhase) Act(req *pass) (reconcilex.Observation, error) {
 	return reconcilex.Unhealthy(reasonInitializing, "Worktree bootstrap Job is running"), nil
 }
 
-func (p *CheckoutPhase) actWithoutJob(req *pass, deferred bool, retry worktreeobj.BootstrapRetry, retryPending bool) (reconcilex.Observation, error) {
+func (p *CheckoutPhase) actWithoutJob(req *pass, deferred bool, retryToken string, retryPending bool) (reconcilex.Observation, error) {
 	if deferred {
 		return observeWorkspaceCheckout(req)
 	}
@@ -206,28 +203,33 @@ func (p *CheckoutPhase) actWithoutJob(req *pass, deferred bool, retry worktreeob
 		if wait != nil || attached {
 			return reconcilex.Unhealthy(reasonVolumeDetaching, "Waiting for previous bootstrap volume attachment to detach before retry"), nil
 		}
-
-		req.Object().Status.ObservedBootstrapRetry = retry.Raw
 	}
 
-	return p.startBootstrap(req)
+	obs, err := p.startBootstrap(req)
+	if err != nil {
+		return reconcilex.Observation{}, err
+	}
+
+	if retryPending {
+		req.Object().Status.ObservedBootstrapRetry = retryToken
+	}
+
+	return obs, nil
 }
 
-func reconcileRetryJob(req *pass, job *batchv1.Job, retry worktreeobj.BootstrapRetry) (reconcilex.Observation, bool, error) {
-	if job.Annotations[worktreeobj.BootstrapRetryAnnotation] == retry.Raw {
-		req.Object().Status.ObservedBootstrapRetry = retry.Raw
+func reconcileRetryJob(req *pass, job *batchv1.Job, retryToken string) (reconcilex.Observation, bool, error) {
+	if job.Annotations[worktreeobj.BootstrapRetryAnnotation] == retryToken {
+		req.Object().Status.ObservedBootstrapRetry = retryToken
 		return reconcilex.Observation{}, false, nil
 	}
 
-	if !bootstrapFailed(req) && !jobFailed(job) {
+	if !bootstrapFailed(req) && !repoobj.JobFailed(job) {
 		return reconcilex.Observation{}, false, nil
 	}
 
-	if job.DeletionTimestamp.IsZero() {
-		err := req.Kube().Client().Delete(req, job, client.PropagationPolicy(metav1.DeletePropagationBackground))
-		if err != nil && !apierrors.IsNotFound(err) {
-			return reconcilex.Observation{}, true, fmt.Errorf("delete failed Worktree bootstrap Job for retry: %w", err)
-		}
+	err := oneshot.StopJob(req.Pass, job)
+	if err != nil {
+		return reconcilex.Observation{}, true, fmt.Errorf("delete failed Worktree bootstrap Job for retry: %w", err)
 	}
 
 	return reconcilex.Unhealthy(reasonInitializing, "Deleting failed bootstrap Job before retry"), true, nil
@@ -261,7 +263,9 @@ func expireBootstrapJob(req *pass) (reconcilex.Observation, error) {
 		return reconcilex.Observation{}, nil
 	}
 
-	if _, pending := worktreeobj.PendingBootstrapRetry(req.Object()); pending {
+	// Compare against the pass-start snapshot so a retry Job whose outcome
+	// was observed in this pass is never expired before status commits.
+	if token := worktreeobj.BootstrapRetryToken(req.Object()); token != "" && req.recordedBootstrapRetry != token {
 		return reconcilex.Observation{}, nil
 	}
 

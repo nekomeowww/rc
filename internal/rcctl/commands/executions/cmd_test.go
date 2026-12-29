@@ -18,6 +18,7 @@ package executions
 
 import (
 	"context"
+	"io"
 	"testing"
 	"time"
 
@@ -81,6 +82,11 @@ func TestExecCommandAcceptsDetachFlag(t *testing.T) {
 	command := newRunCommand(kubeconfig.NewFlags(), false)
 	err := command.ParseFlags([]string{"--detach", testDevelopmentName, "--", testAgentCommand, testTaskArgument})
 	require.NoError(t, err)
+
+	detach := command.Flag("detach")
+	require.NotNil(t, detach)
+	assert.Equal(t, "d", detach.Shorthand)
+	assert.Equal(t, "true", detach.Value.String())
 }
 
 func TestRunAndExecCommandsExposeNPMRegistry(t *testing.T) {
@@ -543,4 +549,15 @@ func TestExecResolveArgsFlagOrders(t *testing.T) {
 			assert.Equal(t, tc.wantCommand, commandArgs)
 		})
 	}
+
+	t.Run("help flag after workspace renders help via Execute", func(t *testing.T) {
+		t.Parallel()
+
+		cmd := newRunCommand(kubeconfig.NewFlags(), false)
+		cmd.SetArgs([]string{testDevelopmentName, "--help"})
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+
+		require.NoError(t, cmd.Execute())
+	})
 }

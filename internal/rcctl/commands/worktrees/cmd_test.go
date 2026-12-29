@@ -227,10 +227,10 @@ func TestWorktreeRetryCommandFlags(t *testing.T) {
 	t.Parallel()
 
 	command := newRetryCommand(kubeconfig.NewFlags())
-	require.NoError(t, command.ParseFlags([]string{"--reclone", "--wait", testWorktreeName}))
+	assert.Equal(t, "true", command.Flag("wait").Value.String(), "wait defaults to true like worktree add")
+	require.NoError(t, command.ParseFlags([]string{"--wait=false", testWorktreeName}))
 	require.NoError(t, command.Args(command, command.Flags().Args()))
-	assert.Equal(t, "true", command.Flag("reclone").Value.String())
-	assert.Equal(t, "true", command.Flag("wait").Value.String())
+	assert.Equal(t, "false", command.Flag("wait").Value.String())
 	assert.Equal(t, []string{testWorktreeName}, command.Flags().Args())
 	require.Error(t, command.Args(command, nil))
 }

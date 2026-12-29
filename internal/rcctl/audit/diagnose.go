@@ -180,9 +180,9 @@ func dependencyFindings(res Resource, graph graph, inventory Inventory) []Findin
 		}
 	}
 
-	if res.Kind == worktreeKind {
+	if res.Kind == worktreeKind && res.DeletingAt == nil {
 		if checkout := worktreeBootstrapFailure(res); checkout != nil {
-			add("WorktreeBootstrapFailed", "", fmt.Sprintf("Worktree bootstrap failed: %s (retry with: rcctl worktree retry %s [--reclone])", checkout.Message, res.Name))
+			add("WorktreeBootstrapFailed", "", "Worktree bootstrap failed: "+checkout.Message+" (retry with: rcctl worktree retry "+res.Name+")")
 		}
 	}
 

@@ -133,8 +133,7 @@ const (
 	// write, shared mount, and shared clone access on a Repository access Lease.
 	AnnotationRepositoryAccess = "repositories.rc.ayaka.io/access"
 	// AnnotationWorktreeBootstrapRetry: Opaque token requesting a new Worktree
-	// bootstrap attempt after BootstrapFailed. Prefix with "reclone:" to also
-	// replace an unused child PVC that has never completed checkout.
+	// bootstrap attempt after BootstrapFailed.
 	AnnotationWorktreeBootstrapRetry = "repositories.rc.ayaka.io/bootstrap-retry"
 	// AnnotationWorktreeExpandTo: Records the target storage size to expand a
 	// cloned Worktree PersistentVolumeClaim to after it binds.
@@ -538,11 +537,11 @@ var allAnnotations = []Instance{
 		Stage:        StageAlpha,
 	},
 	{
-		Description: "Opaque token requesting a new Worktree bootstrap attempt after BootstrapFailed. Prefix with \"reclone:\" to also replace an unused child PVC that has never completed checkout.",
+		Description: "Opaque token requesting a new Worktree bootstrap attempt after BootstrapFailed.",
 		Group:       "repositories",
 		Kind:        KindAnnotation,
 		Name:        AnnotationWorktreeBootstrapRetry,
-		Resources:   []string{"Worktree", "PersistentVolumeClaim", "Job"},
+		Resources:   []string{"Worktree", "Job"},
 		Stage:       StageAlpha,
 	},
 	{

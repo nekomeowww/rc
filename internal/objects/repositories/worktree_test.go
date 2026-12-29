@@ -1,6 +1,7 @@
 package repositories
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -314,7 +315,7 @@ func TestBuildWorktreeBootstrapJobRetryPolicy(t *testing.T) {
 
 	wt := newBootstrapWorktree("retry-feature", "uid-feature", false)
 	wt.Annotations = map[string]string{
-		worktreeobj.BootstrapRetryAnnotation: worktreeobj.FormatBootstrapRetry("retry-1", false),
+		worktreeobj.BootstrapRetryAnnotation: "retry-1",
 	}
 
 	job := BuildWorktreeBootstrapJob(wt, "claim", "runner:test")
@@ -344,8 +345,8 @@ func TestWorktreeBootstrapScriptRetriesAndFastFail(t *testing.T) {
 		output, err := runBootstrapJobCommand(t, wt, root)
 		require.Error(t, err, output)
 
-		var exitErr *exec.ExitError
-		require.ErrorAs(t, err, &exitErr)
+		exitErr, ok := errors.AsType[*exec.ExitError](err)
+		require.True(t, ok, output)
 		assert.Equal(t, int(WorktreeBootstrapExitGitError), exitErr.ExitCode(), output)
 	})
 
@@ -363,24 +364,23 @@ func TestWorktreeBootstrapScriptRetriesAndFastFail(t *testing.T) {
 		assert.NoFileExists(t, filepath.Join(gitDir, "index.lock"))
 	})
 
-	t.Run("finishes interrupted noCheckout retry before clean", func(t *testing.T) {
+	t.Run("does not wipe user staged files on legacy noCheckout volume", func(t *testing.T) {
 		t.Parallel()
 
-		wt := newBootstrapWorktree("interrupted-nc", "uid-interrupted-nc", true)
-		wt.Spec.Branch = "interrupted"
+		wt := newBootstrapWorktree("legacy-nc-staged", "uid-legacy-nc", true)
+		wt.Spec.Branch = "legacy-nc"
 		wt.Spec.Ref = "v1"
 		root := newBootstrapRepository(t)
-		// Simulate crash right after checkout -b, before read-tree --empty && clean -ffdx.
-		runGit(t, root, "checkout", "-b", "interrupted", "v1")
-		require.FileExists(t, filepath.Join(root, "README.md"))
+		runGit(t, root, "checkout", "-b", "legacy-nc", "v1")
+		runGit(t, root, "read-tree", "--empty")
+		runGit(t, root, "clean", "-ffdx")
 
-		runBootstrapJob(t, wt, root)
-		assert.NoFileExists(t, filepath.Join(root, "README.md"), "interrupted noCheckout must still clean tracked files")
-		assert.Empty(t, runGit(t, root, "ls-files"))
+		staged := filepath.Join(root, "wip.txt")
+		require.NoError(t, os.WriteFile(staged, []byte("keep me\n"), 0o600))
+		runGit(t, root, "add", "wip.txt")
 
-		gitDir := runGit(t, root, "rev-parse", "--absolute-git-dir")
-		record, err := os.ReadFile(filepath.Join(gitDir, "rc-worktree-checkout"))
-		require.NoError(t, err)
-		assert.Equal(t, "uid-interrupted-nc", string(record))
+		_, err := runBootstrapJobCommand(t, wt, root)
+		require.Error(t, err, "must fail cleanly rather than wiping staged user files")
+		assert.FileExists(t, staged)
 	})
 }

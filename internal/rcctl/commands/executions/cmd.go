@@ -127,7 +127,7 @@ func newRunCommand(kubeconfigFlags *kubeconfig.Flags, createWorkspace bool) *cob
 		cmd.Use = "exec [flags] WORKSPACE -- COMMAND [ARG...]"
 		cmd.Short = "Run a command in an existing Workspace"
 		cmd.Long = cmd.Short
-		cmd.Args = cobra.MinimumNArgs(2)
+		cmd.Args = cobra.MinimumNArgs(1)
 	}
 
 	addRunFlags(cmd, options)
@@ -152,26 +152,29 @@ func resolveExecArgs(cmd *cobra.Command, args []string) (string, []string, error
 
 	// If "--" already terminated flag parsing before WORKSPACE, keep the
 	// remaining positional arguments untouched.
-	if cmd.ArgsLenAtDash() == 0 {
-		if len(rest) == 0 || rest[0] == "" {
-			return "", nil, errors.New("exec requires WORKSPACE and COMMAND")
+	if cmd.ArgsLenAtDash() != 0 {
+		switch {
+		case len(rest) > 0 && rest[0] == "--":
+			rest = rest[1:]
+		case len(rest) > 0 && strings.HasPrefix(rest[0], "-"):
+			// Second-stage parse with SetInterspersed(false) parses rcctl flags
+			// placed between WORKSPACE and COMMAND (or "--") without consuming
+			// flags that follow the remote binary name.
+			err := cmd.ParseFlags(rest)
+			if err != nil {
+				if errors.Is(err, pflag.ErrHelp) {
+					return "", nil, pflag.ErrHelp
+				}
+
+				return "", nil, fmt.Errorf("parse exec flags: %w", err)
+			}
+
+			if help, _ := cmd.Flags().GetBool("help"); help {
+				return "", nil, pflag.ErrHelp
+			}
+
+			rest = cmd.Flags().Args()
 		}
-
-		return workspace, rest, nil
-	}
-
-	if len(rest) > 0 && rest[0] == "--" {
-		rest = rest[1:]
-	} else if len(rest) > 0 && strings.HasPrefix(rest[0], "-") {
-		// Second-stage parse with SetInterspersed(false) parses rcctl flags
-		// placed between WORKSPACE and COMMAND (or "--") without consuming
-		// flags that follow the remote binary name.
-		err := cmd.ParseFlags(rest)
-		if err != nil {
-			return "", nil, fmt.Errorf("parse exec flags: %w", err)
-		}
-
-		rest = cmd.Flags().Args()
 	}
 
 	if len(rest) == 0 || rest[0] == "" {

@@ -187,9 +187,9 @@ Stores the JSON hold set coordinating exclusive write, shared mount, and shared 
 
 ### `repositories.rc.ayaka.io/bootstrap-retry` {#repositories-rc-ayaka-io-bootstrap-retry}
 
-- **Applies to:** `Worktree`, `PersistentVolumeClaim`, `Job` · **Stage:** Alpha · **Internal-only:** No
+- **Applies to:** `Worktree`, `Job` · **Stage:** Alpha · **Internal-only:** No
 
-Opaque token requesting a new Worktree bootstrap attempt after BootstrapFailed. Prefix with "reclone:" to also replace an unused child PVC that has never completed checkout.
+Opaque token requesting a new Worktree bootstrap attempt after BootstrapFailed.
 
 ### `repositories.rc.ayaka.io/expand-to` {#repositories-rc-ayaka-io-expand-to}
 

@@ -150,16 +150,12 @@ func runWorktreeDelete(ctx context.Context, kubeClient client.Client, namespace 
 }
 
 func mountedWorktreeError(name string, refs []worktreeobj.MountReference) error {
-	workspaces := make([]string, 0, len(refs))
-	unmountCommands := make([]string, 0, len(refs))
-
-	for _, ref := range refs {
-		if !slices.Contains(workspaces, ref.Workspace) {
-			workspaces = append(workspaces, ref.Workspace)
-		}
-
-		unmountCommands = append(unmountCommands, fmt.Sprintf("rcctl workspace unmount %s %s", ref.Workspace, ref.Mount))
-	}
+	workspaces := slices.Compact(lo.Map(refs, func(ref worktreeobj.MountReference, _ int) string {
+		return ref.Workspace
+	}))
+	unmountCommands := lo.Map(refs, func(ref worktreeobj.MountReference, _ int) string {
+		return "rcctl workspace unmount " + ref.Workspace + " " + ref.Mount
+	})
 
 	if len(workspaces) == 1 {
 		return fmt.Errorf("worktree %q is mounted by Workspace %q; unmount it first with: %s", name, workspaces[0], strings.Join(unmountCommands, "; "))
@@ -169,10 +165,7 @@ func mountedWorktreeError(name string, refs []worktreeobj.MountReference) error 
 }
 
 func newRetryCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
-	var (
-		reclone bool
-		wait    bool
-	)
+	wait := true
 
 	cmd := &cobra.Command{
 		Use:   "retry NAME",
@@ -189,18 +182,18 @@ func newRetryCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				Kubernetes: clusterClient.Kubernetes,
 			}
 
-			worktree, retryValue, err := worktreeClient.Retry(cmd.Context(), namespace, args[0], reclone)
+			worktree, err := worktreeClient.Retry(cmd.Context(), namespace, args[0])
 			if err != nil {
 				return err
 			}
 
 			if wait {
-				err := worktreeClient.WaitForRetry(cmd.Context(), worktree, retryValue, cmd.ErrOrStderr())
+				err := worktreeClient.Wait(cmd.Context(), worktree, cmd.OutOrStdout())
 				if err != nil {
 					return err
 				}
 
-				_, err = fmt.Fprintf(cmd.OutOrStdout(), "worktree.repositories.rc.ayaka.io/%s ready\n", worktree.Name)
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "worktree/%s ready\n", worktree.Name)
 				if err != nil {
 					return fmt.Errorf("fprintf: %w", err)
 				}
@@ -208,7 +201,7 @@ func newRetryCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 				return nil
 			}
 
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "worktree.repositories.rc.ayaka.io/%s retry requested\n", worktree.Name)
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "worktree/%s retry requested\n", worktree.Name)
 			if err != nil {
 				return fmt.Errorf("fprintf: %w", err)
 			}
@@ -217,8 +210,7 @@ func newRetryCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
 		},
 	}
 
-	cmd.Flags().BoolVar(&reclone, "reclone", false, "Replace the unused child PVC from the parent Repository before retrying checkout")
-	cmd.Flags().BoolVar(&wait, "wait", false, "Wait for the retried bootstrap checkout to complete")
+	cmd.Flags().BoolVar(&wait, "wait", true, "Wait for the retried bootstrap checkout to complete")
 
 	return cmd
 }

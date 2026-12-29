@@ -133,7 +133,8 @@ function goToChapter(index: number) {
 }
 
 function chapterClasses(id: ChapterId) {
-  return active.value === id ? 'opacity-100 translate-y-0' : 'opacity-20 translate-y-3'
+  // A small screen stacks the panel over the scene, so a dimmed neighbour would show through it.
+  return active.value === id ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-3 lg:opacity-20'
 }
 
 /* The factory floor: the three.js scene on the stage, its labels, hover card, and stats. */
@@ -409,21 +410,21 @@ const iconClasses = [
 
       <div class="pointer-events-none relative mt-[calc(68px-100svh)]">
         <div
-          class="mx-auto h-[calc(100svh-68px)] max-w-[1200px] w-full flex items-end px-6 pb-10 transition-opacity duration-500 2xl:max-w-[1560px] min-[2400px]:max-w-[2100px] lg:items-center lg:pb-0"
+          class="mx-auto h-[calc(100svh-68px)] max-w-[1200px] w-full flex items-end px-3 pb-4 transition-opacity duration-500 sm:px-6 sm:pb-10 2xl:max-w-[1560px] min-[2400px]:max-w-[2100px] lg:items-center lg:pb-0"
           :class="chapterClasses('hero')"
         >
-          <div class="rc-rise pointer-events-auto min-w-0 w-full max-w-[34rem] flex flex-col items-start gap-6 min-[2400px]:max-w-[46rem] rounded-2xl bg-background/75 p-5 backdrop-blur lg:bg-transparent lg:p-0 lg:backdrop-blur-none">
+          <div class="rc-rise pointer-events-auto min-w-0 w-full max-w-[34rem] flex flex-col items-start gap-4 min-[2400px]:max-w-[46rem] rounded-2xl bg-background/75 p-4 backdrop-blur sm:gap-6 sm:p-5 lg:bg-transparent lg:p-0 lg:backdrop-blur-none">
             <span class="inline-flex items-center rounded-full bg-[var(--rc-home-surface)] px-3 py-1 text-xs text-muted-foreground backdrop-blur-[6px]">
               {{ hero.kicker }}
             </span>
-            <h1 class="text-[2.5rem] font-bold leading-[1.06] tracking-[-0.02em] sm:text-6xl xl:text-[3.9rem] min-[2400px]:text-[5.4rem]">
+            <h1 class="text-[1.875rem] font-bold leading-[1.08] tracking-[-0.02em] sm:text-6xl xl:text-[3.9rem] min-[2400px]:text-[5.4rem]">
               {{ hero.title }}
               <span class="block text-[hsl(var(--rc-accent-text))]">{{ hero.accent }}</span>
             </h1>
-            <p class="max-w-[30rem] text-pretty text-lg text-muted-foreground leading-relaxed min-[2400px]:max-w-[40rem] min-[2400px]:text-2xl">
+            <p class="max-w-[30rem] text-pretty text-[0.9375rem] text-muted-foreground leading-relaxed sm:text-lg min-[2400px]:max-w-[40rem] min-[2400px]:text-2xl">
               {{ hero.tagline }}
             </p>
-            <div class="flex flex-wrap items-center gap-3">
+            <div class="flex flex-wrap items-center gap-2 sm:gap-3">
               <a
                 v-for="button of buttons"
                 :key="button.text"
@@ -433,17 +434,18 @@ const iconClasses = [
                 :class="button.primary
                   ? ['bg-[hsl(var(--rc-accent))]', 'text-[hsl(var(--rc-accent-foreground))]', 'hover:bg-[hsl(var(--rc-accent)/0.9)]']
                   : ['bg-[var(--rc-home-surface)]', 'text-foreground', 'hover:bg-[hsl(var(--rc-accent)/0.12)]']"
-                class="group inline-flex items-center gap-2 rounded-xl px-5 py-3 text-sm font-semibold transition duration-200"
+                class="group inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-[0.8125rem] font-semibold transition duration-200 sm:gap-2 sm:px-5 sm:py-3 sm:text-sm"
               >
                 <span v-if="button.link?.includes('github.com')" class="i-lucide-github text-base" aria-hidden="true" />
-                {{ button.text }}
+                <!-- On the narrowest phones the GitHub button keeps only its icon, so the three buttons share one row. -->
+                <span :class="button.link?.includes('github.com') ? 'max-[389px]:sr-only' : ''">{{ button.text }}</span>
                 <span v-if="button.primary" class="i-lucide-arrow-right text-base transition-transform duration-200 group-hover:translate-x-0.5" aria-hidden="true" />
               </a>
             </div>
             <button
               v-if="hero.install"
               type="button"
-              class="group max-w-full inline-flex items-center gap-3 rounded-xl bg-[var(--rc-home-surface)] py-2.5 pl-4 pr-3 text-left text-sm font-mono backdrop-blur hover:bg-[hsl(var(--rc-accent)/0.1)]"
+              class="group max-w-full inline-flex items-center gap-3 rounded-xl bg-[var(--rc-home-surface)] py-2.5 pl-4 pr-3 text-left text-sm font-mono backdrop-blur hover:bg-[hsl(var(--rc-accent)/0.1)] max-sm:[@media(max-height:720px)]:hidden"
               :aria-label="t('rc.home.copy-command', { command: hero.install })"
               @click="copy(hero.install)"
             >
@@ -461,7 +463,7 @@ const iconClasses = [
         <div
           v-for="chapter of chapters"
           :key="chapter.id"
-          class="mx-auto h-[calc(100svh-68px)] max-w-[1200px] w-full flex items-end px-6 pb-10 2xl:max-w-[1560px] min-[2400px]:max-w-[2100px] lg:items-center lg:pb-0"
+          class="mx-auto h-[calc(100svh-68px)] max-w-[1200px] w-full flex items-end px-3 pb-4 sm:px-6 sm:pb-10 2xl:max-w-[1560px] min-[2400px]:max-w-[2100px] lg:items-center lg:pb-0"
         >
           <article
             :class="[
@@ -472,10 +474,12 @@ const iconClasses = [
               'flex',
               'flex-col',
               'items-start',
-              'gap-4',
+              'gap-3',
               'rounded-2xl',
               'bg-background/80',
-              'p-6',
+              'p-5',
+              'sm:gap-4',
+              'sm:p-6',
               'backdrop-blur',
               'transition-[opacity,transform]',
               'duration-500',
@@ -492,7 +496,8 @@ const iconClasses = [
             ]"
           >
             <div class="flex flex-wrap items-center gap-x-4 gap-y-3 lg:flex-col lg:items-start">
-              <ul class="m-0 flex list-none gap-2 p-0 lg:gap-2.5 min-[2400px]:gap-3.5" aria-hidden="true">
+              <!-- Bare logos, not tiles: the marks read as the things the chapter is about. -->
+              <ul class="m-0 flex list-none items-center gap-3.5 p-0 lg:gap-5 min-[2400px]:gap-7" aria-hidden="true">
                 <li
                   v-for="mark of chapterMarks[chapter.id]"
                   :key="mark.icon ?? mark.image"
@@ -500,45 +505,38 @@ const iconClasses = [
                     'flex',
                     'items-center',
                     'justify-center',
-                    'rounded-xl',
-                    'h-11',
-                    'w-11',
-                    'text-2xl',
-                    'lg:h-14',
-                    'lg:w-14',
-                    'lg:rounded-2xl',
-                    'lg:text-[1.875rem]',
-                    'min-[2400px]:h-20',
-                    'min-[2400px]:w-20',
-                    'min-[2400px]:text-[2.75rem]',
-                    chapterMarks[chapter.id].length === 1
-                      ? 'bg-[hsl(var(--rc-accent)/0.14)] text-[hsl(var(--rc-accent-text))]'
-                      : 'bg-[hsl(var(--secondary))] text-foreground',
+                    'text-[1.75rem]',
+                    'lg:text-[2.375rem]',
+                    'min-[2400px]:text-[3.5rem]',
+                    chapterMarks[chapter.id].length === 1 ? 'text-[hsl(var(--rc-accent-text))]' : 'text-foreground',
                   ]"
                 >
                   <img v-if="mark.image" :src="withBase(mark.image)" alt="" class="h-[1em] w-[1em] object-contain">
                   <span v-else :class="[mark.icon, mark.invert ? 'dark:invert' : '']" />
                 </li>
               </ul>
-              <span class="text-sm text-[hsl(var(--rc-accent-text))] font-medium min-[2400px]:text-lg">{{ kickerName(chapter.kicker) }}</span>
+              <!-- The icons already name the chapter on a small screen, where room is short. -->
+              <span class="hidden text-sm text-[hsl(var(--rc-accent-text))] font-medium lg:inline min-[2400px]:text-lg">{{ kickerName(chapter.kicker) }}</span>
             </div>
-            <h2 class="text-balance text-3xl font-semibold leading-[1.12] tracking-[-0.01em] md:text-4xl 2xl:text-5xl min-[2400px]:text-7xl">
+            <h2 class="text-balance text-2xl font-semibold leading-[1.15] tracking-[-0.01em] md:text-4xl 2xl:text-5xl min-[2400px]:text-7xl">
               {{ chapter.title }}
             </h2>
-            <p class="text-pretty text-muted-foreground leading-relaxed 2xl:text-lg min-[2400px]:text-2xl">
+            <p class="text-pretty text-[0.9375rem] text-muted-foreground leading-relaxed sm:text-base 2xl:text-lg min-[2400px]:text-2xl">
               {{ chapter.body }}
             </p>
-            <ul v-if="chapter.legend" class="m-0 flex flex-wrap list-none gap-2 p-0">
+            <!-- The legend and the floor chips point at the scene beside the text, so small screens leave them out. -->
+            <ul v-if="chapter.legend" class="m-0 hidden flex-wrap list-none gap-2 p-0 lg:flex">
               <li
                 v-for="item of legends[chapter.legend]"
                 :key="item.label"
                 class="inline-flex items-center gap-2 rounded-full bg-[var(--rc-home-surface)] px-3 py-1 text-[0.8125rem] min-[2400px]:text-base"
               >
-                <span class="h-2.5 w-2.5 rounded-[3px]" :style="{ background: item.color }" aria-hidden="true" />
+                <!-- The inset ring keeps a pale swatch such as runc's visible on the pale chip. -->
+                <span class="h-2.5 w-2.5 rounded-[3px] ring-1 ring-foreground/20 ring-inset" :style="{ background: item.color }" aria-hidden="true" />
                 {{ item.label }}
               </li>
             </ul>
-            <ul v-else-if="webgl && floorThings[chapter.id]?.length" class="m-0 flex flex-wrap list-none gap-2 p-0">
+            <ul v-else-if="webgl && floorThings[chapter.id]?.length" class="m-0 hidden flex-wrap list-none gap-2 p-0 lg:flex">
               <li v-for="item of floorThings[chapter.id]" :key="item.kind">
                 <button
                   type="button"

@@ -60,7 +60,7 @@ catalogs:
     subset-font: ^2.10.0
     takumi-js: ~2.23.2
     three: ^0.188.0
-    unocss: 66.7.5
+    unocss: 66.15.0
     # NOTICE: the same YAML plugin as `themeVitePlugins()`, so vitest loads `locales/*.yaml` as the site does.
     unplugin-yaml: ^4.2.1
     vaul-vue: ^0.4.1

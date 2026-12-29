@@ -30,15 +30,18 @@ import (
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/oneshot"
+	"github.com/nekomeowww/rc/internal/metrics"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
 	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
 // Reasons of the CheckoutReady condition.
 const (
 	reasonCheckoutReady       = "CheckoutReady"
 	reasonInitializing        = "Initializing"
+	reasonVolumeDetaching     = "VolumeDetaching"
 	reasonWaitingForWorkspace = "WaitingForWorkspace"
 )
 
@@ -49,12 +52,14 @@ const bootstrapJobTTLSeconds = int32(3 * 24 * 60 * 60)
 // CheckoutPhase owns CheckoutReady: the Git checkout in the child volume.
 type CheckoutPhase struct {
 	runnerImage string
+	metrics     *metrics.RepositoryMetrics
 }
 
 // NewCheckoutPhaseParams are the dependencies of CheckoutPhase.
 type NewCheckoutPhaseParams struct {
 	// RunnerImage runs the bootstrap checkout.
 	RunnerImage string
+	Metrics     *metrics.RepositoryMetrics
 }
 
 // NewCheckoutPhase returns the constructor of CheckoutPhase.
@@ -62,6 +67,7 @@ func NewCheckoutPhase() func(params NewCheckoutPhaseParams) (*CheckoutPhase, err
 	return func(params NewCheckoutPhaseParams) (*CheckoutPhase, error) {
 		return &CheckoutPhase{
 			runnerImage: params.RunnerImage,
+			metrics:     params.Metrics,
 		}, nil
 	}
 }
@@ -127,10 +133,33 @@ func (p *CheckoutPhase) Act(req *pass) (reconcilex.Observation, error) {
 			message = "Worktree bootstrap Job failed"
 		}
 
+		if req.recordedCheckout == nil || req.recordedCheckout.Reason != string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed) {
+			p.metrics.RecordWorktreeBootstrapOutcome(req, metrics.WorktreeOutcomeFailure)
+		}
+
 		return reconcilex.Unhealthy(repositoriesv1alpha1.WorktreeReasonBootstrapFailed, "%s", message), nil
 	}
 
 	if complete := repoobj.JobCondition(job, batchv1.JobComplete); complete != nil && complete.Status == corev1.ConditionTrue {
+		// NOTICE: publishing CheckoutReady opens the child RWO volume to
+		// Workspaces on other nodes. Confirm outside the cache that the
+		// bootstrap node has finished unmounting and detaching the
+		// VolumeAttachment first.
+		attached, err := volumeclaim.ClaimHasVolumeAttachment(req, req.Kube().LiveReader(), req.claim)
+		if err != nil {
+			return reconcilex.Observation{}, err
+		}
+
+		if attached {
+			return reconcilex.Unhealthy(reasonVolumeDetaching, "Waiting for bootstrap volume attachment to detach"), nil
+		}
+
+		if !complete.LastTransitionTime.IsZero() {
+			p.metrics.RecordVolumeDetachDuration(req, metrics.VolumeKindWorktree, req.Now().Sub(complete.LastTransitionTime.Time))
+		}
+
+		p.metrics.RecordWorktreeBootstrapOutcome(req, metrics.WorktreeOutcomeSuccess)
+
 		return reconcilex.Healthy(reasonCheckoutReady, "Child volume and isolated Git checkout are ready"), nil
 	}
 

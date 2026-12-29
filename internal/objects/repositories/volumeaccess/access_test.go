@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -243,4 +244,61 @@ func TestHolds(t *testing.T) {
 
 		assert.True(t, Holds(broken, key("writer")), "a caller that releases only held keys must still try")
 	})
+}
+
+func TestGateWaitsForVolumeAttachmentDetach(t *testing.T) {
+	t.Parallel()
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, coordinationv1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, storagev1.AddToScheme(scheme))
+	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+
+	pvName := "pv-parent-repo"
+	repository := &repositoriesv1alpha1.Repository{
+		Name: testSourceName, Namespace: metav1.NamespaceDefault, UID: testRepositoryUID, Generation: 1,
+		Status: repositoriesv1alpha1.RepositoryStatus{
+			ObservedGeneration: 1,
+			VolumeClaimName:    testSourceName,
+			Conditions: []metav1.Condition{{
+				Type:               repositoriesv1alpha1.RepositoryConditionStorageReady,
+				Status:             metav1.ConditionTrue,
+				ObservedGeneration: 1,
+			}},
+		},
+	}
+	claim := &corev1.PersistentVolumeClaim{
+		Name: testSourceName, Namespace: metav1.NamespaceDefault,
+		Spec: corev1.PersistentVolumeClaimSpec{VolumeName: pvName},
+	}
+	va := &storagev1.VolumeAttachment{
+		Name: "csi-parent-attach",
+		Spec: storagev1.VolumeAttachmentSpec{
+			Attacher: "tns.csi.io",
+			NodeName: "node-1",
+			Source:   storagev1.VolumeAttachmentSource{PersistentVolumeName: &pvName},
+		},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(repository, claim, va).Build()
+	gate := Gate{Client: c, Reader: c}
+
+	admission, err := gate.Acquire(t.Context(), repository, holder("wt-clone", Clone), true)
+	require.NoError(t, err)
+	assert.Equal(t, Reserved, admission, "clone must wait while parent PV still has a VolumeAttachment")
+
+	stopped, err := gate.ConsumersStopped(t.Context(), repository)
+	require.NoError(t, err)
+	assert.False(t, stopped)
+
+	require.NoError(t, c.Delete(t.Context(), va))
+
+	stopped, err = gate.ConsumersStopped(t.Context(), repository)
+	require.NoError(t, err)
+	assert.True(t, stopped)
+
+	admission, err = gate.Acquire(t.Context(), repository, holder("wt-clone", Clone), true)
+	require.NoError(t, err)
+	assert.Equal(t, Admitted, admission, "clone admits once VolumeAttachment is deleted")
 }

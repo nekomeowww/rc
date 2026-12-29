@@ -27,6 +27,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -50,6 +51,7 @@ import (
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
+// +kubebuilder:rbac:groups=storage.k8s.io,resources=volumeattachments,verbs=get;list;watch
 // +kubebuilder:rbac:groups=repositories.rc.ayaka.io,resources=worktrees;repositorysyncs;repositoryexecs,verbs=get;list;watch
 // +kubebuilder:rbac:groups=workspaces.rc.ayaka.io,resources=workspaces,verbs=get;list;watch
 
@@ -153,6 +155,9 @@ func SetupWithManager(mgr ctrl.Manager, runnerImage string) error {
 		// Pods of the parent volume keep a deleting Repository waiting and a
 		// stale reservation from being swept.
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(repoindex.ForPod(cache, repoindex.Repositories))).
+		// Releasing a Write reservation waits until CSI removes the parent
+		// PV's VolumeAttachment.
+		Watches(&storagev1.VolumeAttachment{}, handler.EnqueueRequestsFromMapFunc(repoindex.ForVolumeAttachment(cache, repoindex.Repositories)), builder.WithPredicates(repoindex.VolumeAttachmentDeleted)).
 		// StorageReady is derived from the RepositorySync that holds the
 		// Repository, so every change of a sync wakes its Repository.
 		Watches(&repositoriesv1alpha1.RepositorySync{}, ownerDeleted).

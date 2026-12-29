@@ -30,6 +30,7 @@ import (
 	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
+	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
 // Gate returns the Repository access gate of a pass. Its reads bypass the
@@ -114,6 +115,28 @@ func ReleaseRepository[T client.Object](pass *reconcilex.Pass[T], repositoryName
 
 	if !held {
 		return true, nil
+	}
+
+	// NOTICE: releasing a Repository Write holder lets waiting clones snapshot
+	// the parent volume immediately. Confirm outside the cache that no
+	// VolumeAttachment remains on the parent PV after the Job Pod exits.
+	repository, err := pass.Get[repositoriesv1alpha1.Repository](client.ObjectKey{
+		Namespace: pass.Object().GetNamespace(),
+		Name:      repositoryName,
+	})
+	if err != nil {
+		return false, err
+	}
+
+	if repository != nil && repository.Status.VolumeClaimName != "" {
+		attached, err := volumeclaim.ClaimNameHasVolumeAttachment(pass, pass.Kube().LiveReader(), repository.Namespace, repository.Status.VolumeClaimName)
+		if err != nil {
+			return false, err
+		}
+
+		if attached {
+			return false, nil
+		}
 	}
 
 	return true, ReleaseHolder(pass, repositoryName, holderKey)

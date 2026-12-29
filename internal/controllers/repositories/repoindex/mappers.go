@@ -25,13 +25,16 @@ import (
 	"github.com/samber/lo"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
@@ -166,6 +169,88 @@ func WorktreesUsingPod(reader client.Reader) handler.MapFunc {
 
 		return dedupe(requests)
 	}
+}
+
+// VolumeAttachmentDeleted admits only VolumeAttachment delete events, which is
+// when CSI ControllerUnpublishVolume completes and a PV is safely detached.
+var VolumeAttachmentDeleted = predicate.Funcs{
+	CreateFunc:  func(event.CreateEvent) bool { return false },
+	UpdateFunc:  func(event.UpdateEvent) bool { return false },
+	DeleteFunc:  func(event.DeleteEvent) bool { return true },
+	GenericFunc: func(event.GenericEvent) bool { return false },
+}
+
+// ForVolumeAttachment maps a deleted VolumeAttachment to the dependents of any
+// Repository whose parent PersistentVolumeClaim binds that PersistentVolume.
+func ForVolumeAttachment(reader client.Reader, d Dependents) handler.MapFunc {
+	return func(ctx context.Context, obj client.Object) []reconcile.Request {
+		claims := claimsForVolumeAttachment(ctx, reader, obj)
+		if len(claims) == 0 {
+			return nil
+		}
+
+		requests := make([]reconcile.Request, 0, len(claims))
+
+		for _, claim := range claims {
+			names := repositoriesUsing(ctx, reader, claim.Namespace, []string{claim.Name})
+			requests = append(requests, d.Requests(ctx, reader, claim.Namespace, names...)...)
+		}
+
+		return dedupe(requests)
+	}
+}
+
+// WorktreesForVolumeAttachment maps a deleted VolumeAttachment to both:
+//   - Worktrees waiting to clone a parent Repository PVC whose PV just detached,
+//   - Worktrees whose own bootstrap child PVC just detached.
+func WorktreesForVolumeAttachment(reader client.Reader) handler.MapFunc {
+	parentMapper := ForVolumeAttachment(reader, CloningWorktrees)
+
+	return func(ctx context.Context, obj client.Object) []reconcile.Request {
+		requests := parentMapper(ctx, obj)
+
+		for _, claim := range claimsForVolumeAttachment(ctx, reader, obj) {
+			requests = append(requests, listRequests(ctx, reader, new(repositoriesv1alpha1.WorktreeList), claim.Namespace, VolumeClaimField, claim.Name)...)
+		}
+
+		return dedupe(requests)
+	}
+}
+
+// WorktreeExecsForVolumeAttachment maps a deleted VolumeAttachment to any
+// WorktreeExec waiting to release its writer hold on the Worktree whose child
+// PVC binds that PersistentVolume.
+func WorktreeExecsForVolumeAttachment(reader client.Reader) handler.MapFunc {
+	return func(ctx context.Context, obj client.Object) []reconcile.Request {
+		claims := claimsForVolumeAttachment(ctx, reader, obj)
+		requests := make([]reconcile.Request, 0, len(claims))
+
+		for _, claim := range claims {
+			worktrees := listRequests(ctx, reader, new(repositoriesv1alpha1.WorktreeList), claim.Namespace, VolumeClaimField, claim.Name)
+			names := lo.Map(worktrees, func(req reconcile.Request, _ int) string { return req.Name })
+			requests = append(requests, WorktreeExecs.Requests(ctx, reader, claim.Namespace, names...)...)
+		}
+
+		return dedupe(requests)
+	}
+}
+
+func claimsForVolumeAttachment(ctx context.Context, reader client.Reader, obj client.Object) []corev1.PersistentVolumeClaim {
+	va, ok := obj.(*storagev1.VolumeAttachment)
+	if !ok || va.Spec.Source.PersistentVolumeName == nil || *va.Spec.Source.PersistentVolumeName == "" {
+		return nil
+	}
+
+	pvName := *va.Spec.Source.PersistentVolumeName
+	claims := new(corev1.PersistentVolumeClaimList)
+
+	err := reader.List(ctx, claims, client.MatchingFields{ClaimVolumeNameField: pvName})
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "Could not list PersistentVolumeClaims for VolumeAttachment", "persistentVolume", pvName)
+		return nil
+	}
+
+	return claims.Items
 }
 
 func repositoriesUsing(ctx context.Context, reader client.Reader, namespace string, claims []string) []string {

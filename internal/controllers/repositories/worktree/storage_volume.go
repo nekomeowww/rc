@@ -27,6 +27,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	"github.com/nekomeowww/rc/internal/metrics"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
 	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
@@ -49,15 +50,19 @@ const (
 
 // VolumePhase owns VolumeReady: the child volume, cloned once from the
 // Repository.
-type VolumePhase struct{}
+type VolumePhase struct {
+	metrics *metrics.RepositoryMetrics
+}
 
-// NewVolumePhaseParams are the dependencies of VolumePhase: it has none.
-type NewVolumePhaseParams struct{}
+// NewVolumePhaseParams are the dependencies of VolumePhase.
+type NewVolumePhaseParams struct {
+	Metrics *metrics.RepositoryMetrics
+}
 
 // NewVolumePhase returns the constructor of VolumePhase.
 func NewVolumePhase() func(NewVolumePhaseParams) (*VolumePhase, error) {
-	return func(NewVolumePhaseParams) (*VolumePhase, error) {
-		return &VolumePhase{}, nil
+	return func(params NewVolumePhaseParams) (*VolumePhase, error) {
+		return &VolumePhase{metrics: params.Metrics}, nil
 	}
 }
 
@@ -164,6 +169,10 @@ func (p *VolumePhase) Act(req *pass) (reconcilex.Observation, error) {
 	}
 
 	req.claim = claim
+
+	if !meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionVolumeReady) && !claim.CreationTimestamp.IsZero() {
+		p.metrics.RecordWorktreeCloneDuration(req, metrics.WorktreeOutcomeSuccess, req.Now().Sub(claim.CreationTimestamp.Time))
+	}
 
 	return reconcilex.Healthy(reasonVolumeReady, "Child volume is bound and ready to mount"), nil
 }

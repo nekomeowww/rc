@@ -25,11 +25,13 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
@@ -149,8 +151,90 @@ func TestRegister(t *testing.T) {
 		indexer := &countingIndexer{}
 		require.NoError(t, repoindex.Register(t.Context(), indexer))
 		require.NoError(t, repoindex.Register(t.Context(), indexer))
-		assert.Equal(t, 12, indexer.calls)
+		assert.Equal(t, 13, indexer.calls)
 	})
+}
+
+func TestVolumeAttachmentMappers(t *testing.T) {
+	t.Parallel()
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, storagev1.AddToScheme(scheme))
+	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+
+	parentPV := "pv-parent"
+	childPV := "pv-child"
+	wtName := "wt-a"
+	repo := &repositoriesv1alpha1.Repository{
+		Namespace: namespace, Name: repoName,
+		Status: repositoriesv1alpha1.RepositoryStatus{VolumeClaimName: "repo-a-pvc"},
+	}
+	parentClaim := &corev1.PersistentVolumeClaim{
+		Namespace: namespace, Name: "repo-a-pvc",
+		Spec: corev1.PersistentVolumeClaimSpec{VolumeName: parentPV},
+	}
+	wt := &repositoriesv1alpha1.Worktree{
+		Namespace: namespace, Name: wtName,
+		Spec:   repositoriesv1alpha1.WorktreeSpec{RepositoryRef: repositoriesv1alpha1.RepositoryReference{Name: repoName}},
+		Status: repositoriesv1alpha1.WorktreeStatus{VolumeClaimName: "worktree-wt-a"},
+	}
+	childClaim := &corev1.PersistentVolumeClaim{
+		Namespace: namespace, Name: "worktree-wt-a",
+		Spec: corev1.PersistentVolumeClaimSpec{VolumeName: childPV},
+	}
+	wtExec := &repositoriesv1alpha1.WorktreeExec{
+		Namespace: namespace, Name: "wtexec-a",
+		Spec: repositoriesv1alpha1.WorktreeExecSpec{WorktreeRef: repositoriesv1alpha1.WorktreeReference{Name: wtName}},
+	}
+
+	builder := fake.NewClientBuilder().WithScheme(scheme).WithObjects(repo, parentClaim, wt, childClaim, wtExec)
+	builder = builder.WithIndex(&corev1.PersistentVolumeClaim{}, repoindex.ClaimVolumeNameField, func(o client.Object) []string {
+		return repoindex.ClaimVolumeName.Extract(o.(*corev1.PersistentVolumeClaim))
+	})
+	builder = builder.WithIndex(&repositoriesv1alpha1.Repository{}, repoindex.VolumeClaimField, func(o client.Object) []string {
+		return repoindex.RepositoryVolumeClaim.Extract(o.(*repositoriesv1alpha1.Repository))
+	})
+	builder = builder.WithIndex(&repositoriesv1alpha1.Worktree{}, repoindex.RepositoryRefField, func(o client.Object) []string {
+		return repoindex.WorktreeRepository.Extract(o.(*repositoriesv1alpha1.Worktree))
+	})
+	builder = builder.WithIndex(&repositoriesv1alpha1.Worktree{}, repoindex.VolumeClaimField, func(o client.Object) []string {
+		return repoindex.WorktreeVolumeClaim.Extract(o.(*repositoriesv1alpha1.Worktree))
+	})
+	builder = builder.WithIndex(&repositoriesv1alpha1.WorktreeExec{}, repoindex.WorktreeRefField, func(o client.Object) []string {
+		return repoindex.WorktreeExecWorktree.Extract(o.(*repositoriesv1alpha1.WorktreeExec))
+	})
+	c := builder.Build()
+
+	parentVA := &storagev1.VolumeAttachment{
+		Name: "va-parent",
+		Spec: storagev1.VolumeAttachmentSpec{Source: storagev1.VolumeAttachmentSource{PersistentVolumeName: &parentPV}},
+	}
+	childVA := &storagev1.VolumeAttachment{
+		Name: "va-child",
+		Spec: storagev1.VolumeAttachmentSpec{Source: storagev1.VolumeAttachmentSource{PersistentVolumeName: &childPV}},
+	}
+
+	assert.False(t, repoindex.VolumeAttachmentDeleted.Create(event.CreateEvent{Object: parentVA}))
+	assert.False(t, repoindex.VolumeAttachmentDeleted.Update(event.UpdateEvent{ObjectOld: parentVA, ObjectNew: parentVA}))
+	assert.True(t, repoindex.VolumeAttachmentDeleted.Delete(event.DeleteEvent{Object: parentVA}))
+
+	assert.Equal(t,
+		[]reconcile.Request{{Namespace: namespace, Name: repoName}},
+		repoindex.ForVolumeAttachment(c, repoindex.Repositories)(t.Context(), parentVA),
+	)
+	assert.Equal(t,
+		[]reconcile.Request{{Namespace: namespace, Name: wtName}},
+		repoindex.WorktreesForVolumeAttachment(c)(t.Context(), parentVA),
+	)
+	assert.Equal(t,
+		[]reconcile.Request{{Namespace: namespace, Name: wtName}},
+		repoindex.WorktreesForVolumeAttachment(c)(t.Context(), childVA),
+	)
+	assert.Equal(t,
+		[]reconcile.Request{{Namespace: namespace, Name: "wtexec-a"}},
+		repoindex.WorktreeExecsForVolumeAttachment(c)(t.Context(), childVA),
+	)
 }
 
 type countingIndexer struct {

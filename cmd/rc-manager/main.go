@@ -305,6 +305,25 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 		}
 	}
 
+	repositoryMetrics, err := metrics.NewRepositoryMetrics(otel.Meter(metrics.InstrumentationName))
+	if err != nil {
+		setupLog.Error(err, "Failed to initialize Repository metrics")
+		os.Exit(1)
+	}
+
+	worktreeMetricsReg, err := worktreectrl.RegisterWorktreeMetricsObserver(mgr.GetClient(), repositoryMetrics)
+	if err != nil {
+		setupLog.Error(err, "Failed to register Worktree metrics observer")
+		os.Exit(1)
+	}
+
+	unregisterWorktreeMetrics := func() {
+		unregErr := worktreeMetricsReg.Unregister()
+		if unregErr != nil {
+			setupLog.Error(unregErr, "Failed to unregister Worktree metrics observer")
+		}
+	}
+
 	archiveConfig, err := archiveobj.LoadConfigFromEnv()
 	if err != nil {
 		setupLog.Error(err, "Invalid storage archive configuration")
@@ -361,6 +380,7 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 		archiveConfig:  effectiveArchiveConfig,
 		archiveClient:  archiveClient,
 		wsMetrics:      workspaceMetrics,
+		repoMetrics:    repositoryMetrics,
 		processRuntime: processRuntime,
 	})
 
@@ -392,11 +412,13 @@ func runManager(flags *pflag.FlagSet, mgrOpts Options, zapOpts zap.Options) erro
 	err = mgr.Start(ctrl.SetupSignalHandler())
 	if err != nil {
 		setupLog.Error(err, "Failed to run manager")
+		unregisterWorktreeMetrics()
 		unregisterWorkspaceMetrics()
 		flushTelemetry()
 		os.Exit(1)
 	}
 
+	unregisterWorktreeMetrics()
 	unregisterWorkspaceMetrics()
 	flushTelemetry()
 
@@ -413,6 +435,7 @@ type controllerRegistrationDeps struct {
 	archiveConfig  archiveobj.Config
 	archiveClient  archiveobj.Client
 	wsMetrics      *metrics.WorkspaceMetrics
+	repoMetrics    *metrics.RepositoryMetrics
 	processRuntime *podexec.KubeRuntime
 }
 
@@ -444,8 +467,10 @@ func buildControllerRegistrations(deps controllerRegistrationDeps) []reconcilex.
 			},
 		},
 		{
-			Name:  "repositories-worktree",
-			Setup: func(manager ctrl.Manager) error { return worktreectrl.SetupWithManager(manager, deps.runnerImage) },
+			Name: "repositories-worktree",
+			Setup: func(manager ctrl.Manager) error {
+				return worktreectrl.SetupWithManager(manager, deps.runnerImage, deps.repoMetrics)
+			},
 		},
 		{
 			Name: "workspaces-workspaceenvironment",

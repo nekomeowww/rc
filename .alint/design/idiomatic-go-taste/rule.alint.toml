@@ -13,6 +13,8 @@ Report a finding when the reviewed file contains one of these defects:
 - Premature micro-helper fragmentation or dead boolean flags: count the call sites first; a helper called from two or more places, or passed as a value to another function (a key function, a handler, a callback), is never this case. Otherwise: scattering trivial 2-6 line single-use private helpers (such as tiny literal builders or thin single-step shims) that force readers to jump around a file without naming a non-obvious domain invariant or removing duplication; or unexported helpers taking constant/dead positional boolean flags.
 - Context business smuggling: storing business configuration, domain objects, resolved snapshots, mutable state, or service/client handles in `context.Context` via `context.WithValue`, or reading them via `ctx.Value(...)`, instead of passing explicit typed parameters or struct fields.
 - Imperative option closures or deferred errors: an option, setter, or configuration closure performs fallible or outside-world I/O work, or stores a deferred error on the value for later methods to check, instead of doing the work and returning the error directly in the constructor or action.
+- Construct-then-override builder: a helper constructs a base spec, container, or object with a hardcoded identity or policy (such as a container name, restart policy, or toleration set), and a caller in the same file immediately mutates, renames, or overwrites that same field via an override callback or second setter, instead of accepting the varying parameter directly at construction time.
+- Partial shallow-copy in clone or config-layer methods: a value-returning copy, clone, or config-merge method (`With*`, `Merge*`, `Clone*`) deep-copies at least one nested mutable field (`DeepCopy()`, `slices.Clone()`, `maps.Clone()`) while copying sibling pointer, slice, or map fields from the same input struct by reference, leaving silent shared-mutation aliasing.
 
 Anchor the finding on the offending declaration, call, or branch. State which pattern it violates and the idiomatic Go replacement, without writing full code.
 
@@ -31,5 +33,7 @@ Do not report:
 - Methods that satisfy an interface declared in another file or package (phase `Observe`/`Act`, `Reconcile`, module `Name`, function-type adapters such as `ObserveFunc`), and adapter types whose methods forward to generic methods of a pass or client, because a Go interface cannot declare generic methods.
 - Helpers called from two or more places. Count the call sites before you call a helper single-use.
 - Exported `...Live` variants of a cached finder: the name states the uncached read on purpose.
+- Builder `Extend` calls that only add additive fields (such as attaching containers, volumes, or initContainers) without overwriting or renaming a field the base builder already hardcoded.
+- Struct copy helpers whose inputs hold only immutable scalars or intentionally shared handles (such as clients, loggers, clocks, or read-only pointers when no sibling field is deep-copied).
 Every finding you output must be a violation that the author should change. Output nothing for code you checked and found fine or exempt: no notes, no "No change required", no explanations of why a line is allowed.
 """

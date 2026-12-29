@@ -17,7 +17,6 @@ limitations under the License.
 package archive
 
 import (
-	"strings"
 	"testing"
 	"time"
 
@@ -25,8 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/validation"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/managerconfig"
@@ -42,25 +40,30 @@ func TestLoadConfigFromEnv(t *testing.T) {
 		t.Setenv("RC_ARCHIVE_AFTER_SUSPENDED", "30m")
 		t.Setenv("RC_ARCHIVE_KOPIA_CPU_REQUEST", "250m")
 		t.Setenv("RC_ARCHIVE_KOPIA_MEMORY_LIMIT", "4Gi")
+		t.Setenv("RC_ARCHIVE_KOPIA_TMPFS_SIZE", "3Gi")
 		t.Setenv("RC_ARCHIVE_RESTORE_PARALLEL", "16")
 		t.Setenv("RC_ARCHIVE_KOPIA_CONTENT_CACHE_MB", "128")
 		t.Setenv("RC_ARCHIVE_KOPIA_METADATA_CACHE_MB", "256")
 		t.Setenv("RC_ARCHIVE_RESTORE_MODE", managerconfig.ArchiveRestoreModeJob)
 		t.Setenv("RC_ARCHIVE_FORMAT", FormatExt4Block)
-		t.Setenv("RC_ARCHIVE_SESSION_DURATION", "1h")
+		t.Setenv(testSessionDurationEnv, "1h")
 
 		cfg, err := LoadConfigFromEnv()
 		require.NoError(t, err)
+		require.NotNil(t, cfg)
 		assert.Equal(t, "cluster-a", cfg.ClusterName)
 		assert.Equal(t, "my-bucket", cfg.DefaultBucket)
 		assert.Equal(t, testRegion, cfg.DefaultRegion)
 		assert.Equal(t, "http://minio.local:9000", cfg.Endpoint)
 		assert.True(t, cfg.DisableTLS)
 		assert.Equal(t, 30*time.Minute, cfg.DefaultAfterSuspended)
+		assert.True(t, cfg.DefaultAfterSuspendedSet)
 		require.NotNil(t, cfg.KopiaCPURequest)
 		assert.Equal(t, resource.MustParse("250m"), *cfg.KopiaCPURequest)
 		require.NotNil(t, cfg.KopiaMemoryLimit)
 		assert.Equal(t, resource.MustParse("4Gi"), *cfg.KopiaMemoryLimit)
+		require.NotNil(t, cfg.KopiaTmpfsSize)
+		assert.Equal(t, resource.MustParse("3Gi"), *cfg.KopiaTmpfsSize)
 		assert.Equal(t, 16, cfg.RestoreParallel)
 		assert.Equal(t, 128, cfg.KopiaContentCacheMB)
 		assert.Equal(t, 256, cfg.KopiaMetadataCacheMB)
@@ -69,59 +72,97 @@ func TestLoadConfigFromEnv(t *testing.T) {
 		assert.Equal(t, time.Hour, cfg.SessionDuration)
 	})
 
-	t.Run("rejects invalid restore mode", func(t *testing.T) {
-		t.Setenv("RC_ARCHIVE_RESTORE_MODE", "invalid")
+	invalidCases := []struct {
+		name  string
+		env   string
+		value string
+	}{
+		{
+			name:  "negative after-suspended duration",
+			env:   "RC_ARCHIVE_AFTER_SUSPENDED",
+			value: "-5m",
+		},
+		{
+			name:  "zero quantity",
+			env:   "RC_ARCHIVE_KOPIA_CPU_REQUEST",
+			value: "0",
+		},
+		{
+			name:  "non-positive integer",
+			env:   "RC_ARCHIVE_KOPIA_CONTENT_CACHE_MB",
+			value: "0",
+		},
+		{
+			name:  "invalid restore mode",
+			env:   "RC_ARCHIVE_RESTORE_MODE",
+			value: "invalid",
+		},
+		{
+			name:  "invalid format",
+			env:   "RC_ARCHIVE_FORMAT",
+			value: "tarball",
+		},
+		{
+			name:  "session duration below minimum",
+			env:   testSessionDurationEnv,
+			value: "5m",
+		},
+		{
+			name:  "session duration above maximum",
+			env:   testSessionDurationEnv,
+			value: "13h",
+		},
+		{
+			name:  "sub-second session duration",
+			env:   testSessionDurationEnv,
+			value: "15m500ms",
+		},
+	}
 
-		_, err := LoadConfigFromEnv()
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "RC_ARCHIVE_RESTORE_MODE")
-	})
+	for _, tc := range invalidCases {
+		t.Run("rejects "+tc.name, func(t *testing.T) {
+			t.Setenv(tc.env, tc.value)
 
-	t.Run("rejects invalid format", func(t *testing.T) {
-		t.Setenv("RC_ARCHIVE_FORMAT", "tarball")
-
-		_, err := LoadConfigFromEnv()
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "RC_ARCHIVE_FORMAT")
-	})
-
-	t.Run("rejects out-of-range session duration", func(t *testing.T) {
-		t.Setenv("RC_ARCHIVE_SESSION_DURATION", "5m")
-
-		_, err := LoadConfigFromEnv()
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "RC_ARCHIVE_SESSION_DURATION")
-	})
+			cfg, err := LoadConfigFromEnv()
+			require.Error(t, err)
+			assert.Nil(t, cfg)
+			assert.Contains(t, err.Error(), tc.env)
+		})
+	}
 }
 
 func TestConfigWithManagerConfig(t *testing.T) {
 	t.Parallel()
 
 	envSecrets := Config{
-		StaticAccessKeyID:     "AKIA-TEST",
+		StaticAccessKeyID:     testAccessKeyID,
 		StaticSecretAccessKey: "secret-key",
 		RepoPasswordSecret:    "repo-secret",
 	}
 
 	merged := envSecrets.WithManagerConfig(managerconfig.StorageArchiveConfig{
-		ClusterName: "prod",
-		Bucket:      "archive-bucket",
-		Region:      "us-east-1",
-		Format:      FormatExt4Block,
-		RestoreMode: managerconfig.ArchiveRestoreModeJob,
-		DisableTLS:  new(true),
+		ClusterName:   "prod",
+		Bucket:        "archive-bucket",
+		Region:        "us-east-1",
+		Endpoint:      "https://s3.example.test",
+		AccessRoleARN: testRoleARN,
+		Format:        FormatExt4Block,
+		RestoreMode:   managerconfig.ArchiveRestoreModeJob,
+		DisableTLS:    new(true),
 		Kopia: &managerconfig.KopiaConfig{
 			Image:          "kopia/kopia:custom",
 			ContentCacheMB: new(96),
 		},
 	})
 
-	assert.Equal(t, "AKIA-TEST", merged.StaticAccessKeyID)
+	assert.Equal(t, testAccessKeyID, merged.StaticAccessKeyID)
 	assert.Equal(t, "secret-key", merged.StaticSecretAccessKey)
 	assert.Equal(t, "repo-secret", merged.RepoPasswordSecret)
 	assert.Equal(t, "prod", merged.ClusterName)
 	assert.Equal(t, "archive-bucket", merged.DefaultBucket)
 	assert.Equal(t, "us-east-1", merged.DefaultRegion)
+	assert.Equal(t, "https://s3.example.test", merged.Endpoint)
+	assert.Equal(t, testRoleARN, merged.AccessRoleARN)
 	assert.Equal(t, FormatExt4Block, merged.Format)
 	assert.True(t, merged.DisableTLS)
 	assert.True(t, merged.UseRestoreJob())
@@ -134,344 +175,270 @@ func TestConfigWithManagerConfig(t *testing.T) {
 		assert.Equal(t, envSecrets, merged.WithManagerConfig(managerconfig.StorageArchiveConfig{}))
 	})
 
-	t.Run("preserves explicit zeroes and copies nested resources", func(t *testing.T) {
+	t.Run("preserves explicit zeroes and deep-copies nested fields", func(t *testing.T) {
 		t.Parallel()
 
 		resources := &corev1.ResourceRequirements{
-			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")},
+			Requests: corev1.ResourceList{
+				corev1.ResourceCPU: resource.MustParse("1"),
+			},
 		}
+		tmpfs := resource.MustParse("3Gi")
+		cpuReq := resource.MustParse("200m")
+		extraArgs := []string{
+			"--parallel=4",
+		}
+		extraEnvs := []corev1.EnvVar{
+			{
+				Name:  "GOGC",
+				Value: "50",
+			},
+		}
+
 		cfg := merged.WithManagerConfig(managerconfig.StorageArchiveConfig{
 			DisableTLS: new(false),
 			KopiaImage: "example/legacy",
+			//nolint:staticcheck // Intentionally verifies deep-copy compatibility for deprecated KopiaResources.
+			KopiaResources: &managerconfig.KopiaResourceQuantities{
+				CPURequest: &cpuReq,
+			},
 			Kopia: &managerconfig.KopiaConfig{
 				ContentCacheMB: new(0),
 				Resources:      resources,
-				ExtraArgs:      []string{},
-				ExtraEnvs:      []corev1.EnvVar{},
+				TmpfsSize:      &tmpfs,
+				ExtraArgs:      extraArgs,
+				ExtraEnvs:      extraEnvs,
 			},
 		})
 		assert.False(t, cfg.DisableTLS)
 		assert.Zero(t, cfg.KopiaContentCacheMB)
 		assert.Equal(t, "example/legacy", cfg.KopiaImage)
-		assert.Nil(t, cfg.KopiaExtraArgs)
-		assert.Nil(t, cfg.KopiaExtraEnvs)
 		require.Equal(t, resources, cfg.KopiaResources)
+
+		// Mutating returned config fields must not alias source managerconfig.
 		delete(cfg.KopiaResources.Requests, corev1.ResourceCPU)
 		assert.Contains(t, resources.Requests, corev1.ResourceCPU)
+
+		cfg.KopiaTmpfsSize.Set(1024)
+		assert.Equal(t, resource.MustParse("3Gi"), tmpfs)
+
+		cfg.KopiaCPURequest.Set(99)
+		assert.Equal(t, resource.MustParse("200m"), cpuReq)
+
+		cfg.KopiaExtraArgs[0] = "--mutated"
+
+		assert.Equal(t, "--parallel=4", extraArgs[0])
+
+		cfg.KopiaExtraEnvs[0].Value = "mutated"
+
+		assert.Equal(t, "50", extraEnvs[0].Value)
+	})
+
+	t.Run("normalizes empty extra slices to nil", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := merged.WithManagerConfig(managerconfig.StorageArchiveConfig{
+			Kopia: &managerconfig.KopiaConfig{
+				ExtraArgs: []string{},
+				ExtraEnvs: []corev1.EnvVar{},
+			},
+		})
+		assert.Nil(t, cfg.KopiaExtraArgs)
+		assert.Nil(t, cfg.KopiaExtraEnvs)
 	})
 }
 
-func TestResolveTarget(t *testing.T) {
+func TestConfigResolveAuth(t *testing.T) {
 	t.Parallel()
 
-	cfg := Config{
-		DefaultBucket: testBucket,
-		DefaultRegion: testRegion,
-	}
-	ws := &workspacesv1alpha1.Workspace{
-		Name:      "workspace",
-		Namespace: "team",
-	}
-	target := cfg.ResolveTarget(ws)
-	assert.Equal(t, "default/team/workspace", target.Prefix)
-	assert.Empty(t, target.SnapshotID)
+	t.Run("returns nil without credentials", func(t *testing.T) {
+		t.Parallel()
 
-	ws.Spec.Storage = &workspacesv1alpha1.PersistentStorageSpec{
-		Archive: &workspacesv1alpha1.StorageArchiveSpec{
-			Prefix: "///",
-			S3:     &workspacesv1alpha1.S3ArchiveTarget{Bucket: "override"},
-		},
-	}
-	target.Bucket = "override"
-	assert.Equal(t, target, cfg.ResolveTarget(ws))
+		auth, err := (Config{
+			DefaultRegion: testRegion,
+			Endpoint:      "https://s3.example.test",
+		}).ResolveAuth()
+		require.NoError(t, err)
+		assert.Nil(t, auth)
+	})
+
+	t.Run("resolves role auth", func(t *testing.T) {
+		t.Parallel()
+
+		auth, err := (Config{
+			DefaultRegion:   testRegion,
+			AccessRoleARN:   testRoleARN,
+			SessionDuration: 2 * time.Hour,
+		}).ResolveAuth()
+		require.NoError(t, err)
+		require.NotNil(t, auth)
+		assert.Equal(t, AuthModeRole, auth.Mode)
+		assert.Equal(t, testRoleARN, auth.AccessRoleARN)
+		assert.Equal(t, 2*time.Hour, auth.SessionDuration)
+	})
+
+	t.Run("resolves static auth and normalizes endpoint URL", func(t *testing.T) {
+		t.Parallel()
+
+		auth, err := (Config{
+			DefaultRegion:         testRegion,
+			Endpoint:              "s3.internal:9000/",
+			StaticAccessKeyID:     testAccessKeyID,
+			StaticSecretAccessKey: testSecretAccessKey,
+			DisableTLS:            true,
+		}).ResolveAuth()
+		require.NoError(t, err)
+		require.NotNil(t, auth)
+		assert.Equal(t, AuthModeStatic, auth.Mode)
+		assert.Equal(t, testAccessKeyID, auth.AccessKeyID)
+		assert.Equal(t, testSecretAccessKey, auth.SecretAccessKey)
+		assert.True(t, auth.DisableTLS)
+		assert.Equal(t, "http://s3.internal:9000", auth.EndpointURL)
+	})
+
+	t.Run("rejects partial static credentials", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := (Config{StaticAccessKeyID: "AKIA-ONLY"}).ResolveAuth()
+		require.Error(t, err)
+
+		_, err = (Config{StaticSecretAccessKey: "SECRET-ONLY"}).ResolveAuth()
+		require.Error(t, err)
+	})
+
+	t.Run("rejects role and static credentials together", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := (Config{
+			AccessRoleARN:         testRoleARN,
+			StaticAccessKeyID:     testAccessKeyID,
+			StaticSecretAccessKey: testSecretAccessKey,
+		}).ResolveAuth()
+		require.ErrorContains(t, err, "not both")
+	})
 }
 
-func TestTargetAndPassword(t *testing.T) {
+func TestConfigResolveAfterSuspended(t *testing.T) {
 	t.Parallel()
 
-	ws := &workspacesv1alpha1.Workspace{
-		Name:      "dev-ws",
-		Namespace: "team-a",
-		UID:       types.UID("uid-123"),
-		Spec: workspacesv1alpha1.WorkspaceSpec{
-			Storage: &workspacesv1alpha1.PersistentStorageSpec{
-				Archive: &workspacesv1alpha1.StorageArchiveSpec{
-					Enabled: true,
-					Prefix:  "/custom/prefix/",
+	assert.Equal(t, time.Hour, (Config{}).ResolveAfterSuspended(nil))
+	assert.Equal(t, time.Duration(0), (Config{DefaultAfterSuspendedSet: true}).ResolveAfterSuspended(nil))
+	assert.Equal(t, 15*time.Minute, (Config{DefaultAfterSuspended: 15 * time.Minute}).ResolveAfterSuspended(nil))
+
+	override := &workspacesv1alpha1.StorageArchiveSpec{
+		AfterSuspended: &metav1.Duration{
+			Duration: 5 * time.Minute,
+		},
+	}
+	assert.Equal(t, 5*time.Minute, (Config{DefaultAfterSuspended: 15 * time.Minute}).ResolveAfterSuspended(override))
+}
+
+func TestConfigResolveVolumeSnapshot(t *testing.T) {
+	t.Parallel()
+
+	clusterCfg := Config{
+		Format: FormatVolumeSnapshot,
+		VolumeSnapshot: VolumeSnapshotConfig{
+			SnapshotClassName:        "csi-snapclass",
+			KeepLatest:               3,
+			RestoreStorageClassName:  "fast-restore-sc",
+			FallbackStorageClassName: "fallback-sc",
+		},
+	}
+
+	t.Run("uses cluster defaults when format is volume-snapshot", func(t *testing.T) {
+		t.Parallel()
+
+		policy := clusterCfg.ResolveVolumeSnapshot(&workspacesv1alpha1.Workspace{})
+		assert.True(t, policy.Enabled)
+		assert.Equal(t, "csi-snapclass", policy.SnapshotClassName)
+		assert.Equal(t, 3, policy.KeepLatest)
+		assert.Equal(t, "fast-restore-sc", policy.RestoreStorageClassName)
+		assert.Equal(t, "fallback-sc", policy.FallbackStorageClassName)
+		assert.True(t, clusterCfg.UseVolumeSnapshot(&workspacesv1alpha1.Workspace{}))
+	})
+
+	t.Run("explicit S3 target without volumeSnapshot opts out of cluster volume-snapshot", func(t *testing.T) {
+		t.Parallel()
+
+		ws := &workspacesv1alpha1.Workspace{
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{
+					Archive: &workspacesv1alpha1.StorageArchiveSpec{
+						S3: &workspacesv1alpha1.S3ArchiveTarget{
+							Bucket: testBucket,
+						},
+					},
 				},
 			},
-		},
-		Status: workspacesv1alpha1.WorkspaceStatus{
-			StorageArchive: &workspacesv1alpha1.WorkspaceStorageArchiveStatus{
-				SnapshotID: Ext4BlockSnapshotPrefix + "snap-01",
+		}
+		assert.False(t, clusterCfg.UseVolumeSnapshot(ws))
+	})
+
+	t.Run("explicit per-Workspace volumeSnapshot opts in and merges overrides", func(t *testing.T) {
+		t.Parallel()
+
+		keep := int32(5)
+		ws := &workspacesv1alpha1.Workspace{
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{
+					Archive: &workspacesv1alpha1.StorageArchiveSpec{
+						VolumeSnapshot: &workspacesv1alpha1.VolumeSnapshotArchiveTarget{
+							SnapshotClassName:       "custom-snapclass",
+							KeepLatest:              &keep,
+							RestoreStorageClassName: "custom-sc",
+						},
+					},
+				},
 			},
-		},
+		}
+		base := Config{
+			Format: FormatKopia,
+			VolumeSnapshot: VolumeSnapshotConfig{
+				FallbackStorageClassName: "cluster-fallback",
+			},
+		}
+
+		policy := base.ResolveVolumeSnapshot(ws)
+		assert.True(t, policy.Enabled)
+		assert.Equal(t, "custom-snapclass", policy.SnapshotClassName)
+		assert.Equal(t, 5, policy.KeepLatest)
+		assert.Equal(t, "custom-sc", policy.RestoreStorageClassName)
+		assert.Equal(t, "cluster-fallback", policy.FallbackStorageClassName)
+	})
+
+	t.Run("defaults keepLatest when unset", func(t *testing.T) {
+		t.Parallel()
+
+		policy := (Config{Format: FormatVolumeSnapshot}).ResolveVolumeSnapshot(nil)
+		assert.Equal(t, DefaultVolumeSnapshotKeepLatest, policy.KeepLatest)
+	})
+}
+
+func TestConfigDefaults(t *testing.T) {
+	t.Parallel()
+
+	empty := Config{}
+	assert.Equal(t, time.Hour, empty.SessionDurationOrDefault())
+	assert.Equal(t, DefaultKopiaImage, empty.KopiaImageOrDefault())
+	assert.NotEmpty(t, empty.BlockArchiveImageOrDefault())
+	assert.Equal(t, defaultHoldImage, empty.HoldImageOrDefault())
+	assert.False(t, empty.UseRestoreJob())
+	assert.False(t, empty.UseExt4BlockPush(true))
+
+	configured := Config{
+		SessionDuration:   2 * time.Hour,
+		KopiaImage:        "custom/kopia:1",
+		BlockArchiveImage: "custom/block:1",
+		HoldImage:         "custom/pause:1",
+		Format:            FormatExt4Block,
+		RestoreMode:       managerconfig.ArchiveRestoreModeJob,
 	}
-
-	cfg := Config{
-		ClusterName:        "cluster-1",
-		DefaultBucket:      testBucket,
-		DefaultRegion:      testRegion,
-		Endpoint:           "http://s3.internal:9000/",
-		RepoPasswordSecret: "top-secret",
-	}
-
-	target := cfg.ResolveTarget(ws)
-	require.NoError(t, ValidateTarget(target))
-	assert.Equal(t, testBucket, target.Bucket)
-	assert.Equal(t, testRegion, target.Region)
-	assert.Equal(t, "custom/prefix", target.Prefix)
-	assert.Equal(t, Ext4BlockSnapshotPrefix+"snap-01", target.SnapshotID)
-
-	host, tlsDisabled := target.NormalizedEndpoint()
-	assert.Equal(t, "s3.internal:9000", host)
-	assert.True(t, tlsDisabled)
-	assert.Equal(t, "http://s3.internal:9000", target.EndpointURL())
-
-	require.Error(t, ValidateTarget(Target{}))
-
-	pass1, err := cfg.DeriveRepoPassword(ws)
-	require.NoError(t, err)
-	pass2, err := cfg.DeriveRepoPassword(ws)
-	require.NoError(t, err)
-	assert.Equal(t, pass1, pass2)
-	assert.Len(t, pass1, 64)
-
-	_, err = (Config{}).DeriveRepoPassword(ws)
-	require.Error(t, err)
-}
-
-func TestIsValidSnapshotID(t *testing.T) {
-	t.Parallel()
-
-	assert.True(t, IsValidSnapshotID("k1234567890abcdef"))
-	assert.True(t, IsValidSnapshotID(Ext4BlockSnapshotPrefix+"2026-12-18_01"))
-	assert.False(t, IsValidSnapshotID(""))
-	assert.False(t, IsValidSnapshotID(Ext4BlockSnapshotPrefix))
-	assert.False(t, IsValidSnapshotID("bad snapshot id"))
-	assert.False(t, IsValidSnapshotID("secret=value"))
-}
-
-// ROOT CAUSE:
-//
-// Archive helper naming functions concatenated workspace.Name with
-// "-archive-hold" (13 chars), "-archive-creds" (14 chars), "-archive-push"
-// (13 chars), or "-archive-restore" (16 chars) directly without enforcing the
-// 63-character Kubernetes DNS-1123 label limit. A 60-character Workspace name
-// exceeded 63 characters and risked API rejection or label-length violations.
-//
-// All four helpers now delegate to k8sutils.FormatDNS1123LabelWithHash,
-// preserving short names while truncating and hashing oversized names into
-// valid, collision-resistant DNS-1123 labels <= 63 characters.
-func TestArchiveJobNames(t *testing.T) {
-	t.Parallel()
-
-	t.Run("keeps short Workspace names unchanged", func(t *testing.T) {
-		t.Parallel()
-
-		ws := &workspacesv1alpha1.Workspace{}
-		ws.Name = "ws-1"
-
-		assert.Equal(t, "ws-1-archive-hold", HoldPodName(ws))
-		assert.Equal(t, "ws-1-archive-creds", CredsSecretName(ws))
-		assert.Equal(t, "ws-1-archive-push", PushJobName(ws))
-		assert.Equal(t, "ws-1-archive-restore", RestoreJobName(ws))
-	})
-
-	t.Run("bounds 60-character Workspace names to valid 63-character DNS-1123 labels", func(t *testing.T) {
-		t.Parallel()
-
-		base := strings.Repeat("w", 59)
-		wsA := &workspacesv1alpha1.Workspace{}
-		wsA.Name = base + "a"
-
-		wsB := &workspacesv1alpha1.Workspace{}
-		wsB.Name = base + "b"
-
-		holdA := HoldPodName(wsA)
-		holdB := HoldPodName(wsB)
-		credsA := CredsSecretName(wsA)
-		credsB := CredsSecretName(wsB)
-		pushA := PushJobName(wsA)
-		pushB := PushJobName(wsB)
-		restoreA := RestoreJobName(wsA)
-		restoreB := RestoreJobName(wsB)
-
-		for _, name := range []string{
-			holdA,
-			holdB,
-			credsA,
-			credsB,
-			pushA,
-			pushB,
-			restoreA,
-			restoreB,
-		} {
-			assert.LessOrEqual(t, len(name), validation.DNS1123LabelMaxLength)
-			assert.Empty(t, validation.IsDNS1123Label(name))
-		}
-
-		assert.NotEqual(t, holdA, holdB)
-		assert.NotEqual(t, credsA, credsB)
-		assert.NotEqual(t, pushA, pushB)
-		assert.NotEqual(t, restoreA, restoreB)
-		assert.Len(t, map[string]struct{}{
-			holdA:    {},
-			credsA:   {},
-			pushA:    {},
-			restoreA: {},
-		}, 4)
-	})
-}
-
-func TestCredentialsApplyToSecret(t *testing.T) {
-	t.Parallel()
-
-	fallback := time.Date(2026, 12, 21, 11, 0, 0, 0, time.UTC)
-
-	t.Run("encodes STS credentials, repo password, and explicit UTC expiry", func(t *testing.T) {
-		t.Parallel()
-
-		explicitExpiry := time.Date(2026, 12, 21, 12, 30, 0, 0, time.FixedZone("UTC+2", 2*3600))
-		secret := &corev1.Secret{
-			Annotations: map[string]string{
-				"example.com/keep": "yes",
-			},
-			StringData: map[string]string{
-				"stale": "remove-me",
-			},
-		}
-
-		creds := Credentials{
-			AccessKeyID:     "ASIA-TEST",
-			SecretAccessKey: "secret-val",
-			SessionToken:    "token-val",
-			Expiration:      explicitExpiry,
-		}
-
-		gotExpiry := creds.ApplyToSecret(secret, "repo-pass", fallback)
-
-		assert.Equal(t, explicitExpiry.UTC(), gotExpiry)
-		assert.Equal(t, corev1.SecretTypeOpaque, secret.Type)
-		assert.Nil(t, secret.StringData)
-		assert.Equal(t, map[string][]byte{
-			SecretKeyAccessKey:    []byte("ASIA-TEST"),
-			SecretKeySecretKey:    []byte("secret-val"),
-			SecretKeySessionToken: []byte("token-val"),
-			SecretKeyRepoPassword: []byte("repo-pass"),
-		}, secret.Data)
-		assert.Equal(t, "yes", secret.Annotations["example.com/keep"])
-		assert.True(t, SecretHasSessionToken(secret))
-
-		parsedExpiry, ok := CredsExpiresAt(secret)
-		require.True(t, ok)
-		assert.Equal(t, explicitExpiry.UTC(), parsedExpiry)
-	})
-
-	t.Run("falls back to fallbackExpiry when STS expiration is zero", func(t *testing.T) {
-		t.Parallel()
-
-		secret := new(corev1.Secret)
-		creds := Credentials{
-			AccessKeyID:     "ASIA-TEST",
-			SecretAccessKey: "secret-val",
-			SessionToken:    "token-val",
-		}
-
-		gotExpiry := creds.ApplyToSecret(secret, "", fallback)
-
-		assert.Equal(t, fallback, gotExpiry)
-		assert.NotContains(t, secret.Data, SecretKeyRepoPassword)
-		assert.True(t, SecretHasSessionToken(secret))
-
-		parsedExpiry, ok := CredsExpiresAt(secret)
-		require.True(t, ok)
-		assert.Equal(t, fallback, parsedExpiry)
-	})
-
-	t.Run("encodes static credentials and clears stale STS expiry annotation", func(t *testing.T) {
-		t.Parallel()
-
-		secret := &corev1.Secret{
-			Annotations: map[string]string{
-				CredsExpiresAtAnnotation: fallback.Format(time.RFC3339),
-				"example.com/keep":       "yes",
-			},
-			Data: map[string][]byte{
-				SecretKeySessionToken: []byte("old-token"),
-			},
-		}
-		creds := Credentials{
-			AccessKeyID:     "AKIA-STATIC",
-			SecretAccessKey: "static-secret",
-		}
-
-		gotExpiry := creds.ApplyToSecret(secret, "repo-pass", fallback)
-
-		assert.True(t, gotExpiry.IsZero())
-		assert.False(t, SecretHasSessionToken(secret))
-		assert.Equal(t, map[string][]byte{
-			SecretKeyAccessKey:    []byte("AKIA-STATIC"),
-			SecretKeySecretKey:    []byte("static-secret"),
-			SecretKeyRepoPassword: []byte("repo-pass"),
-		}, secret.Data)
-		assert.Equal(t, "yes", secret.Annotations["example.com/keep"])
-		assert.NotContains(t, secret.Annotations, CredsExpiresAtAnnotation)
-
-		_, ok := CredsExpiresAt(secret)
-		assert.False(t, ok)
-	})
-}
-
-func TestStorageArchiveConfigWithManagerConfig(t *testing.T) {
-	t.Parallel()
-
-	envSecrets := Config{
-		StaticAccessKeyID:     "ak-env",
-		StaticSecretAccessKey: "sk-env",
-		RepoPasswordSecret:    "repo-pass",
-	}
-
-	merged := envSecrets.WithManagerConfig(managerconfig.StorageArchiveConfig{
-		ClusterName:   "cluster-a",
-		Bucket:        "archive-bucket",
-		Region:        "us-west-2",
-		Endpoint:      "https://s3.example.test",
-		AccessRoleARN: "arn:aws:iam::123456789012:role/archive",
-	})
-
-	assert.Equal(t, "cluster-a", merged.ClusterName)
-	assert.Equal(t, "archive-bucket", merged.DefaultBucket)
-	assert.Equal(t, "us-west-2", merged.DefaultRegion)
-	assert.Equal(t, "https://s3.example.test", merged.Endpoint)
-	assert.Equal(t, "arn:aws:iam::123456789012:role/archive", merged.AccessRoleARN)
-	assert.Equal(t, "ak-env", merged.StaticAccessKeyID)
-	assert.Equal(t, "sk-env", merged.StaticSecretAccessKey)
-	assert.Equal(t, "repo-pass", merged.RepoPasswordSecret)
-}
-
-func TestStorageArchiveSessionDurationConfig(t *testing.T) {
-	assert.Equal(t, time.Hour, (Config{}).SessionDurationOrDefault(), "default STS session duration is 1 hour")
-
-	t.Setenv("RC_ARCHIVE_SESSION_DURATION", "2h")
-
-	cfg, err := LoadConfigFromEnv()
-	require.NoError(t, err)
-	assert.Equal(t, 2*time.Hour, cfg.SessionDuration)
-	assert.Equal(t, 2*time.Hour, cfg.SessionDurationOrDefault())
-
-	t.Setenv("RC_ARCHIVE_SESSION_DURATION", "10m")
-
-	_, err = LoadConfigFromEnv()
-	require.Error(t, err)
-
-	t.Setenv("RC_ARCHIVE_SESSION_DURATION", "13h")
-
-	_, err = LoadConfigFromEnv()
-	require.Error(t, err)
-
-	t.Setenv("RC_ARCHIVE_SESSION_DURATION", "15m500ms")
-
-	_, err = LoadConfigFromEnv()
-	require.Error(t, err)
+	assert.Equal(t, 2*time.Hour, configured.SessionDurationOrDefault())
+	assert.Equal(t, "custom/kopia:1", configured.KopiaImageOrDefault())
+	assert.Equal(t, "custom/block:1", configured.BlockArchiveImageOrDefault())
+	assert.Equal(t, "custom/pause:1", configured.HoldImageOrDefault())
+	assert.True(t, configured.UseRestoreJob())
+	assert.True(t, configured.UseExt4BlockPush(true))
+	assert.False(t, configured.UseExt4BlockPush(false))
 }

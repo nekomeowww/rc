@@ -18,17 +18,14 @@ package archive
 
 import (
 	"cmp"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -49,14 +46,6 @@ const (
 	// FormatVolumeSnapshot selects CSI VolumeSnapshot archiving and lazy restores.
 	FormatVolumeSnapshot = managerconfig.ArchiveFormatVolumeSnapshot
 
-	// Ext4BlockSnapshotPrefix prefixes Status.StorageArchive.SnapshotID for
-	// ext4-block snapshots so clusters can roll out ext4-block progressively
-	// with zero-loss compatibility for legacy Kopia snapshots.
-	Ext4BlockSnapshotPrefix = "ext4-block:"
-	// VolumeSnapshotPrefix prefixes Status.StorageArchive.SnapshotID for CSI
-	// VolumeSnapshot archives so clusters can roll out VolumeSnapshot archiving
-	// with zero-downtime compatibility for legacy S3 (Kopia / ext4-block) archives.
-	VolumeSnapshotPrefix = "volumesnapshot:"
 	// DefaultVolumeSnapshotKeepLatest is the default number of ready
 	// VolumeSnapshots retained per Workspace.
 	DefaultVolumeSnapshotKeepLatest = 2
@@ -102,8 +91,11 @@ const (
 	WorkspaceManagedByLabel = metadata.LabelWorkspace
 	// HoldNodeAnnotation records the node pinned by a non-mounting hold Pod.
 	HoldNodeAnnotation = metadata.AnnotationStorageArchiveHoldNode
+
+	// Source: https://github.com/kubernetes-sigs/karpenter/blob/v1.0.0/pkg/apis/v1/labels.go#L47
 	// KarpenterDoNotDisruptKey protects archive Pods and Jobs from Karpenter eviction.
 	KarpenterDoNotDisruptKey = "karpenter.sh/do-not-disrupt"
+	// Source: https://github.com/kubernetes-sigs/karpenter/blob/v1.0.0/pkg/apis/v1/taints.go#L28
 	// KarpenterDisruptedKey is the taint Karpenter applies to nodes marked for disruption.
 	KarpenterDisruptedKey = "karpenter.sh/disrupted"
 
@@ -119,6 +111,8 @@ const (
 	// JobActiveDeadlineSeconds is the default activeDeadlineSeconds on archive Jobs.
 	JobActiveDeadlineSeconds = int64(1800)
 
+	kopiaPushContainerName = "kopia-archive"
+
 	defaultAfterSuspended     = time.Hour
 	defaultHoldImage          = "registry.k8s.io/pause:3.10"
 	defaultKopiaCPURequest    = "100m"
@@ -132,6 +126,43 @@ const (
 	archiveShell      = "/bin/sh"
 	archiveTrueString = "true"
 )
+
+var (
+	defaultKopiaCPURequestQty    = resource.MustParse(defaultKopiaCPURequest)
+	defaultKopiaMemoryRequestQty = resource.MustParse(defaultKopiaMemoryRequest)
+	defaultKopiaCPULimitQty      = resource.MustParse(defaultKopiaCPULimit)
+	defaultKopiaMemoryLimitQty   = resource.MustParse(defaultKopiaMemoryLimit)
+	defaultKopiaTmpfsSizeQty     = resource.MustParse(DefaultKopiaTmpfsSize)
+
+	defaultHoldCPURequestQty    = resource.MustParse("1m")
+	defaultHoldMemoryRequestQty = resource.MustParse("4Mi")
+	defaultHoldCPULimitQty      = resource.MustParse("10m")
+	defaultHoldMemoryLimitQty   = resource.MustParse("16Mi")
+)
+
+// AuthMode identifies which credential source a storage archive client uses.
+type AuthMode string
+
+const (
+	// AuthModeRole indicates AWS STS AssumeRole credentials.
+	AuthModeRole AuthMode = "role"
+	// AuthModeStatic indicates static S3 access/secret key credentials.
+	AuthModeStatic AuthMode = "static"
+)
+
+// AuthConfig holds the validated credential source and transport settings
+// resolved from Config for constructing an archive Client.
+type AuthConfig struct {
+	Mode            AuthMode
+	Region          string
+	Endpoint        string
+	EndpointURL     string
+	DisableTLS      bool
+	AccessRoleARN   string
+	SessionDuration time.Duration
+	AccessKeyID     string
+	SecretAccessKey string
+}
 
 // Config holds cluster-level defaults for Workspace home-volume archiving.
 type Config struct {
@@ -185,32 +216,10 @@ type VolumeSnapshotPolicy struct {
 	FallbackStorageClassName string
 }
 
-// Target carries all resolved object-store coordinates for one Workspace
-// archive or restore operation.
-type Target struct {
-	Bucket     string
-	Region     string
-	Prefix     string
-	Endpoint   string
-	DisableTLS bool
-	SnapshotID string
-}
-
-// RestorePlan holds the resolved inputs for injecting an in-Pod Kopia restore
-// initContainer into a Workspace runtime Pod.
-type RestorePlan struct {
-	Target          Target
-	SecretName      string
-	KopiaImage      string
-	HomeBlockVolume bool
-	Config          Config
-	Override        *workspacesv1alpha1.StorageArchiveSpec
-}
-
 // LoadConfigFromEnv parses RC_ARCHIVE_* environment variables and fails fast if
 // any duration, quantity, integer, format, or restore-mode value is malformed.
-func LoadConfigFromEnv() (Config, error) {
-	cfg := Config{
+func LoadConfigFromEnv() (*Config, error) {
+	cfg := &Config{
 		ClusterName:           os.Getenv("RC_ARCHIVE_CLUSTER_NAME"),
 		DefaultBucket:         os.Getenv("RC_ARCHIVE_S3_BUCKET"),
 		DefaultRegion:         os.Getenv("RC_ARCHIVE_AWS_REGION"),
@@ -225,17 +234,59 @@ func LoadConfigFromEnv() (Config, error) {
 		RepoPasswordSecret:    os.Getenv("RC_ARCHIVE_REPO_PASSWORD_SECRET"),
 	}
 
+	err := loadDurationEnvFields(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	err = loadQuantityEnvFields(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	err = loadPositiveIntEnvFields(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	err = loadEnumEnvFields(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	return cfg, nil
+}
+
+func loadDurationEnvFields(cfg *Config) error {
 	if raw := os.Getenv("RC_ARCHIVE_AFTER_SUSPENDED"); raw != "" {
 		d, err := time.ParseDuration(raw)
 		if err != nil || d < 0 {
-			return Config{}, fmt.Errorf("parse RC_ARCHIVE_AFTER_SUSPENDED %q: must be a non-negative duration", raw)
+			return fmt.Errorf("parse RC_ARCHIVE_AFTER_SUSPENDED %q: must be a non-negative duration", raw)
 		}
 
 		cfg.DefaultAfterSuspended = d
 		cfg.DefaultAfterSuspendedSet = true
 	}
 
-	qtyFields := []struct {
+	if raw := strings.TrimSpace(os.Getenv("RC_ARCHIVE_SESSION_DURATION")); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil {
+			return fmt.Errorf("parse RC_ARCHIVE_SESSION_DURATION %q: %w", raw, err)
+		}
+
+		err = managerconfig.ValidateArchiveSessionDuration(d)
+		if err != nil {
+			return fmt.Errorf("parse RC_ARCHIVE_SESSION_DURATION %q: %w", raw, err)
+		}
+
+		cfg.SessionDuration = d
+	}
+
+	return nil
+}
+
+func loadQuantityEnvFields(cfg *Config) error {
+	fields := []struct {
 		env  string
 		dest **resource.Quantity
 	}{
@@ -260,75 +311,90 @@ func LoadConfigFromEnv() (Config, error) {
 			dest: &cfg.KopiaTmpfsSize,
 		},
 	}
-	for _, field := range qtyFields {
-		if raw := strings.TrimSpace(os.Getenv(field.env)); raw != "" {
-			qty, err := resource.ParseQuantity(raw)
-			if err != nil || qty.Sign() <= 0 {
-				return Config{}, fmt.Errorf("parse %s %q: must be a positive Kubernetes quantity", field.env, raw)
-			}
 
-			*field.dest = &qty
+	for _, field := range fields {
+		raw := strings.TrimSpace(os.Getenv(field.env))
+		if raw == "" {
+			continue
 		}
+
+		qty, err := resource.ParseQuantity(raw)
+		if err != nil || qty.Sign() <= 0 {
+			return fmt.Errorf("parse %s %q: must be a positive Kubernetes quantity", field.env, raw)
+		}
+
+		*field.dest = &qty
 	}
 
-	if raw := strings.TrimSpace(os.Getenv("RC_ARCHIVE_RESTORE_PARALLEL")); raw != "" {
+	return nil
+}
+
+func loadPositiveIntEnvFields(cfg *Config) error {
+	fields := []struct {
+		env  string
+		dest *int
+	}{
+		{
+			env:  "RC_ARCHIVE_RESTORE_PARALLEL",
+			dest: &cfg.RestoreParallel,
+		},
+		{
+			env:  "RC_ARCHIVE_KOPIA_CONTENT_CACHE_MB",
+			dest: &cfg.KopiaContentCacheMB,
+		},
+		{
+			env:  "RC_ARCHIVE_KOPIA_METADATA_CACHE_MB",
+			dest: &cfg.KopiaMetadataCacheMB,
+		},
+	}
+
+	for _, field := range fields {
+		raw := strings.TrimSpace(os.Getenv(field.env))
+		if raw == "" {
+			continue
+		}
+
 		n, err := strconv.Atoi(raw)
 		if err != nil || n <= 0 {
-			return Config{}, fmt.Errorf("parse RC_ARCHIVE_RESTORE_PARALLEL %q: must be a positive integer", raw)
+			return fmt.Errorf("parse %s %q: must be a positive integer", field.env, raw)
 		}
 
-		cfg.RestoreParallel = n
+		*field.dest = n
 	}
 
-	if raw := strings.TrimSpace(os.Getenv("RC_ARCHIVE_KOPIA_CONTENT_CACHE_MB")); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n <= 0 {
-			return Config{}, fmt.Errorf("parse RC_ARCHIVE_KOPIA_CONTENT_CACHE_MB %q: must be a positive integer", raw)
-		}
+	return nil
+}
 
-		cfg.KopiaContentCacheMB = n
-	}
-
-	if raw := strings.TrimSpace(os.Getenv("RC_ARCHIVE_KOPIA_METADATA_CACHE_MB")); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n <= 0 {
-			return Config{}, fmt.Errorf("parse RC_ARCHIVE_KOPIA_METADATA_CACHE_MB %q: must be a positive integer", raw)
-		}
-
-		cfg.KopiaMetadataCacheMB = n
-	}
-
+func loadEnumEnvFields(cfg *Config) error {
 	if raw := strings.TrimSpace(os.Getenv("RC_ARCHIVE_RESTORE_MODE")); raw != "" {
-		if raw != managerconfig.ArchiveRestoreModePod && raw != managerconfig.ArchiveRestoreModeJob {
-			return Config{}, fmt.Errorf("parse RC_ARCHIVE_RESTORE_MODE %q: must be %q or %q", raw, managerconfig.ArchiveRestoreModePod, managerconfig.ArchiveRestoreModeJob)
+		err := managerconfig.ValidateArchiveRestoreMode(raw)
+		if err != nil {
+			return fmt.Errorf("parse RC_ARCHIVE_RESTORE_MODE %q: %w", raw, err)
 		}
 
 		cfg.RestoreMode = raw
 	}
 
 	if raw := strings.TrimSpace(os.Getenv("RC_ARCHIVE_FORMAT")); raw != "" {
-		if raw != FormatKopia && raw != FormatExt4Block && raw != FormatVolumeSnapshot {
-			return Config{}, fmt.Errorf("parse RC_ARCHIVE_FORMAT %q: must be %q, %q, or %q", raw, FormatKopia, FormatExt4Block, FormatVolumeSnapshot)
+		err := managerconfig.ValidateArchiveFormat(raw)
+		if err != nil {
+			return fmt.Errorf("parse RC_ARCHIVE_FORMAT %q: %w", raw, err)
 		}
 
 		cfg.Format = raw
 	}
 
-	if raw := strings.TrimSpace(os.Getenv("RC_ARCHIVE_SESSION_DURATION")); raw != "" {
-		d, err := time.ParseDuration(raw)
-		if err != nil || d < managerconfig.MinArchiveSessionDuration || d > managerconfig.MaxArchiveSessionDuration || d%time.Second != 0 {
-			return Config{}, fmt.Errorf(
-				"parse RC_ARCHIVE_SESSION_DURATION %q: must be a whole-second duration between %s and %s",
-				raw,
-				managerconfig.MinArchiveSessionDuration,
-				managerconfig.MaxArchiveSessionDuration,
-			)
-		}
+	return nil
+}
 
-		cfg.SessionDuration = d
+func cloneQuantity(q *resource.Quantity) *resource.Quantity {
+	if q == nil {
+		return nil
 	}
 
-	return cfg, nil
+	cp := q.DeepCopy()
+
+	return &cp
 }
 
 // WithManagerConfig takes all non-secret settings from the resolved manager
@@ -366,106 +432,74 @@ func (c Config) WithManagerConfig(cfg managerconfig.StorageArchiveConfig) Config
 		KopiaResources:       kopia.Resources.DeepCopy(),
 		KopiaContentCacheMB:  ptr.Deref(kopia.ContentCacheMB, 0),
 		KopiaMetadataCacheMB: ptr.Deref(kopia.MetadataCacheMB, 0),
-		KopiaTmpfsSize:       kopia.TmpfsSize,
+		KopiaTmpfsSize:       cloneQuantity(kopia.TmpfsSize),
 	}
 
 	if cfg.KopiaResources != nil {
-		out.KopiaCPURequest = cfg.KopiaResources.CPURequest
-		out.KopiaMemoryRequest = cfg.KopiaResources.MemoryRequest
-		out.KopiaCPULimit = cfg.KopiaResources.CPULimit
-		out.KopiaMemoryLimit = cfg.KopiaResources.MemoryLimit
+		out.KopiaCPURequest = cloneQuantity(cfg.KopiaResources.CPURequest)
+		out.KopiaMemoryRequest = cloneQuantity(cfg.KopiaResources.MemoryRequest)
+		out.KopiaCPULimit = cloneQuantity(cfg.KopiaResources.CPULimit)
+		out.KopiaMemoryLimit = cloneQuantity(cfg.KopiaResources.MemoryLimit)
 	}
 
 	if len(kopia.ExtraArgs) > 0 {
-		out.KopiaExtraArgs = kopia.ExtraArgs
+		out.KopiaExtraArgs = slices.Clone(kopia.ExtraArgs)
 	}
+
 	if len(kopia.ExtraEnvs) > 0 {
-		out.KopiaExtraEnvs = kopia.ExtraEnvs
+		out.KopiaExtraEnvs = k8sutils.DeepCopySlice(kopia.ExtraEnvs)
 	}
 
 	return out
 }
 
-// NormalizedEndpoint strips any scheme and trailing slash from Endpoint and
-// returns whether TLS should be disabled.
-func (t Target) NormalizedEndpoint() (string, bool) {
-	tlsDisabled := t.DisableTLS
-	if t.Endpoint == "" {
-		return "", tlsDisabled
+// ResolveAuth validates the S3/STS credential source configured on c and
+// returns the resolved AuthConfig, or (nil, nil) when no credential source is
+// configured. It rejects partial static credentials and mutually exclusive
+// role + static configurations.
+func (c Config) ResolveAuth() (*AuthConfig, error) {
+	hasRole := c.AccessRoleARN != ""
+	hasAccessKey := c.StaticAccessKeyID != ""
+	hasSecretKey := c.StaticSecretAccessKey != ""
+
+	if hasAccessKey != hasSecretKey {
+		return nil, errors.New("configure both static S3 access key ID and static secret access key together")
 	}
 
-	ep := t.Endpoint
-	if trimmed, ok := strings.CutPrefix(ep, "http://"); ok {
-		ep = trimmed
-		tlsDisabled = true
-	} else {
-		ep = strings.TrimPrefix(ep, "https://")
+	hasStatic := hasAccessKey && hasSecretKey
+	if hasRole && hasStatic {
+		return nil, errors.New("configure either access role ARN or static S3 credentials, not both")
 	}
 
-	return strings.TrimRight(ep, "/"), tlsDisabled
-}
-
-// EndpointURL returns the normalized scheme + host endpoint URL, or "" when
-// targeting standard AWS S3 endpoints.
-func (t Target) EndpointURL() string {
-	host, tlsDisabled := t.NormalizedEndpoint()
-	if host == "" {
-		return ""
+	if !hasRole && !hasStatic {
+		return nil, nil
 	}
 
-	if tlsDisabled {
-		return "http://" + host
-	}
-
-	return "https://" + host
-}
-
-// ValidateTarget checks that target contains the minimum required object-store
-// coordinates for an archive or restore operation.
-func ValidateTarget(target Target) error {
-	if strings.TrimSpace(target.Bucket) == "" {
-		return errors.New("storage archive bucket is not configured")
-	}
-
-	return nil
-}
-
-// ResolveTarget resolves the effective bucket, region, prefix, endpoint, and
-// snapshot ID for workspace.
-func (c Config) ResolveTarget(workspace *workspacesv1alpha1.Workspace) Target {
-	storage := ptr.Deref(workspace.Spec.Storage, workspacesv1alpha1.PersistentStorageSpec{})
-	spec := ptr.Deref(storage.Archive, workspacesv1alpha1.StorageArchiveSpec{})
-	s3 := ptr.Deref(spec.S3, workspacesv1alpha1.S3ArchiveTarget{})
-	prefix := strings.Trim(spec.Prefix, "/")
-	if prefix == "" {
-		prefix = fmt.Sprintf("%s/%s/%s", cmp.Or(c.ClusterName, "default"), workspace.Namespace, workspace.Name)
-	}
-
-	return Target{
-		Bucket:     cmp.Or(s3.Bucket, c.DefaultBucket),
-		Region:     cmp.Or(s3.Region, c.DefaultRegion),
-		Prefix:     prefix,
-		Endpoint:   c.Endpoint,
+	auth := &AuthConfig{
+		Region:   c.DefaultRegion,
+		Endpoint: c.Endpoint,
+		EndpointURL: Target{
+			Endpoint:   c.Endpoint,
+			DisableTLS: c.DisableTLS,
+		}.EndpointURL(),
 		DisableTLS: c.DisableTLS,
-		SnapshotID: ptr.Deref(workspace.Status.StorageArchive, workspacesv1alpha1.WorkspaceStorageArchiveStatus{}).SnapshotID,
-	}
-}
-
-// DeriveRepoPassword derives a per-Workspace Kopia repository password via
-// HMAC-SHA256 using RepoPasswordSecret.
-func (c Config) DeriveRepoPassword(workspace *workspacesv1alpha1.Workspace) (string, error) {
-	if strings.TrimSpace(c.RepoPasswordSecret) == "" {
-		return "", errors.New("storage archive repository password secret (RC_ARCHIVE_REPO_PASSWORD_SECRET) is not configured")
 	}
 
-	mac := hmac.New(sha256.New, []byte(c.RepoPasswordSecret))
-	_, _ = mac.Write([]byte(workspace.Namespace + "/" + workspace.Name + "/" + string(workspace.UID)))
+	if hasRole {
+		auth.Mode = AuthModeRole
+		auth.AccessRoleARN = c.AccessRoleARN
+		auth.SessionDuration = c.SessionDuration
+	} else {
+		auth.Mode = AuthModeStatic
+		auth.AccessKeyID = c.StaticAccessKeyID
+		auth.SecretAccessKey = c.StaticSecretAccessKey
+	}
 
-	return hex.EncodeToString(mac.Sum(nil)), nil
+	return auth, nil
 }
 
-// AfterSuspended returns the effective warm-suspend delay before archiving.
-func (c Config) AfterSuspended(spec *workspacesv1alpha1.StorageArchiveSpec) time.Duration {
+// ResolveAfterSuspended returns the effective warm-suspend delay before archiving.
+func (c Config) ResolveAfterSuspended(spec *workspacesv1alpha1.StorageArchiveSpec) time.Duration {
 	if spec != nil && spec.AfterSuspended != nil {
 		return spec.AfterSuspended.Duration
 	}
@@ -482,42 +516,38 @@ func (c Config) AfterSuspended(spec *workspacesv1alpha1.StorageArchiveSpec) time
 // Explicit spec.storage.archive.volumeSnapshot opts in; explicit spec.storage.archive.s3
 // without volumeSnapshot keeps S3 archiving even when cluster format is volume-snapshot.
 func (c Config) ResolveVolumeSnapshot(workspace *workspacesv1alpha1.Workspace) VolumeSnapshotPolicy {
-	var archiveSpec *workspacesv1alpha1.StorageArchiveSpec
-	if workspace != nil && workspace.Spec.Storage != nil {
-		archiveSpec = workspace.Spec.Storage.Archive
-	}
+	archiveSpec := workspaceArchiveSpec(workspace)
+	override := (*workspacesv1alpha1.VolumeSnapshotArchiveTarget)(nil)
 
-	var override *workspacesv1alpha1.VolumeSnapshotArchiveTarget
 	if archiveSpec != nil {
 		override = archiveSpec.VolumeSnapshot
 	}
 
 	enabled := override != nil || (c.Format == FormatVolumeSnapshot && (archiveSpec == nil || archiveSpec.S3 == nil))
 
-	keepLatest := c.VolumeSnapshot.KeepLatest
-	if override != nil && override.KeepLatest != nil && *override.KeepLatest > 0 {
-		keepLatest = int(*override.KeepLatest)
-	}
-	if keepLatest <= 0 {
-		keepLatest = DefaultVolumeSnapshotKeepLatest
-	}
-
-	snapClass := c.VolumeSnapshot.SnapshotClassName
-	restoreSC := c.VolumeSnapshot.RestoreStorageClassName
-	fallbackSC := c.VolumeSnapshot.FallbackStorageClassName
-	if override != nil {
-		snapClass = cmp.Or(override.SnapshotClassName, snapClass)
-		restoreSC = cmp.Or(override.RestoreStorageClassName, restoreSC)
-		fallbackSC = cmp.Or(override.FallbackStorageClassName, fallbackSC)
-	}
-
-	return VolumeSnapshotPolicy{
+	policy := VolumeSnapshotPolicy{
 		Enabled:                  enabled,
-		SnapshotClassName:        snapClass,
-		KeepLatest:               keepLatest,
-		RestoreStorageClassName:  restoreSC,
-		FallbackStorageClassName: fallbackSC,
+		SnapshotClassName:        c.VolumeSnapshot.SnapshotClassName,
+		KeepLatest:               c.VolumeSnapshot.KeepLatest,
+		RestoreStorageClassName:  c.VolumeSnapshot.RestoreStorageClassName,
+		FallbackStorageClassName: c.VolumeSnapshot.FallbackStorageClassName,
 	}
+
+	if override != nil {
+		if override.KeepLatest != nil && *override.KeepLatest > 0 {
+			policy.KeepLatest = int(*override.KeepLatest)
+		}
+
+		policy.SnapshotClassName = cmp.Or(override.SnapshotClassName, policy.SnapshotClassName)
+		policy.RestoreStorageClassName = cmp.Or(override.RestoreStorageClassName, policy.RestoreStorageClassName)
+		policy.FallbackStorageClassName = cmp.Or(override.FallbackStorageClassName, policy.FallbackStorageClassName)
+	}
+
+	if policy.KeepLatest <= 0 {
+		policy.KeepLatest = DefaultVolumeSnapshotKeepLatest
+	}
+
+	return policy
 }
 
 // UseVolumeSnapshot reports whether workspace should archive via CSI
@@ -602,266 +632,13 @@ func (c Config) kopiaTmpfsSize() resource.Quantity {
 		return c.KopiaTmpfsSize.DeepCopy()
 	}
 
-	return resource.MustParse(DefaultKopiaTmpfsSize)
+	return defaultKopiaTmpfsSizeQty.DeepCopy()
 }
 
-// IsExt4BlockSnapshot reports whether snapshotID identifies an ext4-block snapshot.
-func IsExt4BlockSnapshot(snapshotID string) bool {
-	return strings.HasPrefix(snapshotID, Ext4BlockSnapshotPrefix)
-}
-
-// IsVolumeSnapshot reports whether snapshotID identifies a CSI VolumeSnapshot.
-func IsVolumeSnapshot(snapshotID string) bool {
-	return strings.HasPrefix(snapshotID, VolumeSnapshotPrefix)
-}
-
-// VolumeSnapshotNameFromID extracts the Kubernetes VolumeSnapshot name from
-// snapshotID when it carries VolumeSnapshotPrefix.
-func VolumeSnapshotNameFromID(snapshotID string) (string, bool) {
-	name, ok := strings.CutPrefix(snapshotID, VolumeSnapshotPrefix)
-	if !ok || strings.TrimSpace(name) == "" {
-		return "", false
+func workspaceArchiveSpec(workspace *workspacesv1alpha1.Workspace) *workspacesv1alpha1.StorageArchiveSpec {
+	if workspace == nil || workspace.Spec.Storage == nil {
+		return nil
 	}
 
-	return name, true
-}
-
-// UseExt4BlockRestore reports whether restoring snapshotID onto homeBlockVolume
-// should use the ext4-block restore Job.
-func UseExt4BlockRestore(snapshotID string, homeBlockVolume bool) bool {
-	return homeBlockVolume && IsExt4BlockSnapshot(snapshotID)
-}
-
-// IsValidSnapshotID restricts persisted S3 push-Job SnapshotID values to safe
-// Kopia or ext4-block identifiers so unexpected container termination output
-// (which could include secret-derived text or cross-backend VolumeSnapshot
-// prefixes) is never echoed into Workspace.Status.
-func IsValidSnapshotID(id string) bool {
-	if id == "" || len(id) > 128 {
-		return false
-	}
-
-	body := strings.TrimPrefix(id, Ext4BlockSnapshotPrefix)
-	if body == "" {
-		return false
-	}
-
-	for i := range len(body) {
-		ch := body[i]
-
-		isAlphaNum := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
-		if !isAlphaNum && ch != '-' && ch != '_' {
-			return false
-		}
-	}
-
-	return true
-}
-
-// Enabled reports whether storage archiving is enabled on workspace.
-func Enabled(workspace *workspacesv1alpha1.Workspace) bool {
-	return workspace.Spec.Storage != nil &&
-		workspace.Spec.Storage.Archive != nil &&
-		workspace.Spec.Storage.Archive.Enabled
-}
-
-// IsArchived reports whether workspace's home volume is currently archived.
-func IsArchived(workspace *workspacesv1alpha1.Workspace) bool {
-	return workspace.Status.StorageArchive != nil &&
-		workspace.Status.StorageArchive.State == workspacesv1alpha1.WorkspaceStorageArchiveStateArchived
-}
-
-// IsArchiving reports whether workspace's home volume is currently archiving.
-func IsArchiving(workspace *workspacesv1alpha1.Workspace) bool {
-	return workspace.Status.StorageArchive != nil &&
-		workspace.Status.StorageArchive.State == workspacesv1alpha1.WorkspaceStorageArchiveStateArchiving
-}
-
-// IsRestoring reports whether workspace's home volume is currently restoring.
-func IsRestoring(workspace *workspacesv1alpha1.Workspace) bool {
-	return workspace.Status.StorageArchive != nil &&
-		workspace.Status.StorageArchive.State == workspacesv1alpha1.WorkspaceStorageArchiveStateRestoring
-}
-
-// IsBlockPushJob reports whether job runs the ext4-block push container.
-func IsBlockPushJob(job *batchv1.Job) bool {
-	if job == nil {
-		return false
-	}
-
-	for i := range job.Spec.Template.Spec.Containers {
-		if job.Spec.Template.Spec.Containers[i].Name == BlockPushContainerName {
-			return true
-		}
-	}
-
-	return false
-}
-
-// IsNodePinnedHoldPod reports whether pod is a warm-suspend hold Pod pinned
-// directly to a node via HoldNodeAnnotation without mounting homeClaimName.
-func IsNodePinnedHoldPod(pod *corev1.Pod, homeClaimName string) bool {
-	if pod == nil || strings.TrimSpace(pod.Annotations[HoldNodeAnnotation]) == "" {
-		return false
-	}
-	if homeClaimName != "" {
-		for _, vol := range pod.Spec.Volumes {
-			if vol.PersistentVolumeClaim != nil && vol.PersistentVolumeClaim.ClaimName == homeClaimName {
-				return false
-			}
-		}
-	}
-
-	return true
-}
-
-// HoldPodName returns the warm-suspend hold Pod name for workspace.
-func HoldPodName(workspace *workspacesv1alpha1.Workspace) string {
-	return k8sutils.FormatDNS1123LabelWithHash(workspace.Name, HoldPodSuffix)
-}
-
-// PushJobName returns the archive push Job name for workspace.
-func PushJobName(workspace *workspacesv1alpha1.Workspace) string {
-	return k8sutils.FormatDNS1123LabelWithHash(workspace.Name, PushJobSuffix)
-}
-
-// RestoreJobName returns the archive restore Job name for workspace.
-func RestoreJobName(workspace *workspacesv1alpha1.Workspace) string {
-	return k8sutils.FormatDNS1123LabelWithHash(workspace.Name, RestoreJobSuffix)
-}
-
-// CredsSecretName returns the scoped archive credentials Secret name for workspace.
-func CredsSecretName(workspace *workspacesv1alpha1.Workspace) string {
-	return k8sutils.FormatDNS1123LabelWithHash(workspace.Name, CredsSecretSuffix)
-}
-
-// PodHasRestoreInitContainer reports whether pod includes the Kopia restore initContainer.
-func PodHasRestoreInitContainer(pod *corev1.Pod) bool {
-	if pod == nil {
-		return false
-	}
-
-	for i := range pod.Spec.InitContainers {
-		if pod.Spec.InitContainers[i].Name == RestoreInitName {
-			return true
-		}
-	}
-
-	return false
-}
-
-// RestoreInitSucceeded reports whether pod's Kopia restore initContainer exited 0.
-func RestoreInitSucceeded(pod *corev1.Pod) bool {
-	if pod == nil {
-		return false
-	}
-
-	for i := range pod.Status.InitContainerStatuses {
-		status := &pod.Status.InitContainerStatuses[i]
-		if status.Name == RestoreInitName {
-			return status.State.Terminated != nil && status.State.Terminated.ExitCode == 0
-		}
-	}
-
-	return false
-}
-
-// ApplyToSecret encodes credentials, an optional Kopia repository password,
-// and the STS expiry annotation onto secret, clearing any stale StringData or
-// expiry annotation when static credentials are used. When SessionToken is
-// non-empty and Expiration is zero, fallbackExpiry is recorded as the expiry
-// timestamp. It returns the effective UTC expiry timestamp (or zero when no
-// session token is present).
-func (c Credentials) ApplyToSecret(secret *corev1.Secret, repoPassword string, fallbackExpiry time.Time) time.Time {
-	data := map[string][]byte{
-		SecretKeyAccessKey: []byte(c.AccessKeyID),
-		SecretKeySecretKey: []byte(c.SecretAccessKey),
-	}
-	if repoPassword != "" {
-		data[SecretKeyRepoPassword] = []byte(repoPassword)
-	}
-
-	var expiresAt time.Time
-	if c.SessionToken != "" {
-		data[SecretKeySessionToken] = []byte(c.SessionToken)
-
-		expiresAt = c.Expiration.UTC()
-		if expiresAt.IsZero() && !fallbackExpiry.IsZero() {
-			expiresAt = fallbackExpiry.UTC()
-		}
-	}
-
-	if secret == nil {
-		return expiresAt
-	}
-
-	if secret.Type == "" {
-		secret.Type = corev1.SecretTypeOpaque
-	}
-
-	secret.Data = data
-	secret.StringData = nil
-
-	if expiresAt.IsZero() {
-		delete(secret.Annotations, CredsExpiresAtAnnotation)
-		return expiresAt
-	}
-
-	if secret.Annotations == nil {
-		secret.Annotations = make(map[string]string)
-	}
-
-	secret.Annotations[CredsExpiresAtAnnotation] = expiresAt.Format(time.RFC3339)
-
-	return expiresAt
-}
-
-// CredsExpiresAt parses the STS expiry timestamp annotation from secret.
-func CredsExpiresAt(secret *corev1.Secret) (time.Time, bool) {
-	if secret == nil || secret.Annotations == nil {
-		return time.Time{}, false
-	}
-
-	raw := strings.TrimSpace(secret.Annotations[CredsExpiresAtAnnotation])
-	if raw == "" {
-		return time.Time{}, false
-	}
-
-	parsed, err := time.Parse(time.RFC3339, raw)
-	if err != nil {
-		return time.Time{}, false
-	}
-
-	return parsed.UTC(), true
-}
-
-// SecretHasSessionToken reports whether secret stores an STS session token.
-func SecretHasSessionToken(secret *corev1.Secret) bool {
-	if secret == nil {
-		return false
-	}
-
-	return len(secret.Data[SecretKeySessionToken]) > 0 || secret.StringData[SecretKeySessionToken] != ""
-}
-
-// JobSucceeded reports whether job completed successfully.
-func JobSucceeded(job *batchv1.Job) bool {
-	for _, cond := range job.Status.Conditions {
-		if cond.Type == batchv1.JobComplete && cond.Status == corev1.ConditionTrue {
-			return true
-		}
-	}
-
-	return job.Status.Succeeded > 0
-}
-
-// JobFailed reports whether job has failed.
-func JobFailed(job *batchv1.Job) bool {
-	for _, cond := range job.Status.Conditions {
-		if cond.Type == batchv1.JobFailed && cond.Status == corev1.ConditionTrue {
-			return true
-		}
-	}
-
-	return false
+	return workspace.Spec.Storage.Archive
 }

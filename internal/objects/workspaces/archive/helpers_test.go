@@ -17,6 +17,20 @@ limitations under the License.
 package archive
 
 const (
-	testBucket = "bucket-1"
-	testRegion = "us-west-2"
+	testBucket              = "bucket-1"
+	testRegion              = "us-west-2"
+	testWorkspaceName       = "ws-1"
+	testNamespace           = "default"
+	testHomeClaimName       = "ws-1-home"
+	testArchivePrefix       = "cluster/default/ws-1"
+	testPoolLabelKey        = "pool"
+	testPoolWorkersValue    = "workers"
+	testRCKubeImage         = "rc-kube:test"
+	testAccessKeyID         = "AKIA-TEST"
+	testSTSAccessKeyID      = "ASIA-TEST"
+	testSecretAccessKey     = "secret-val"
+	testSessionToken        = "token-val"
+	testRoleARN             = "arn:aws:iam::123456789012:role/archive"
+	testSessionDurationEnv  = "RC_ARCHIVE_SESSION_DURATION"
+	testExtraArgOverrideOpt = "--override-hostname=ws"
 )

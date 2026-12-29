@@ -21,7 +21,6 @@ import (
 	"net/netip"
 	"path"
 	"strings"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -163,11 +162,9 @@ func validateStorageArchive(cfg StorageArchiveConfig, fldPath *field.Path) field
 	}
 
 	if cfg.SessionDuration != nil {
-		dur := cfg.SessionDuration.Duration
-		if dur < MinArchiveSessionDuration || dur > MaxArchiveSessionDuration {
-			errs = append(errs, field.Invalid(fldPath.Child("sessionDuration"), dur.String(), "must be between 15m and 12h"))
-		} else if dur%time.Second != 0 {
-			errs = append(errs, field.Invalid(fldPath.Child("sessionDuration"), dur.String(), "must be a whole number of seconds"))
+		err := ValidateArchiveSessionDuration(cfg.SessionDuration.Duration)
+		if err != nil {
+			errs = append(errs, field.Invalid(fldPath.Child("sessionDuration"), cfg.SessionDuration.Duration.String(), err.Error()))
 		}
 	}
 

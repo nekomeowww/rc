@@ -531,7 +531,13 @@ func TestArchiveHelperPods(t *testing.T) {
 			Endpoint: "http://s3.example.com:9000/",
 		}
 
-		job := archiveobj.BuildPushJob(ws, "workspace-env-ws-home", false, "rc-kube:latest", cfg, target, podspec.Placement{})
+		job := archiveobj.BuildPushJob(archiveobj.JobSpec{
+			Workspace:     ws,
+			HomeClaimName: "workspace-env-ws-home",
+			RCKubeImage:   testWarmWakeRCKubeImage,
+			Config:        cfg,
+			Target:        target,
+		})
 		require.NotNil(t, job.Spec.ActiveDeadlineSeconds)
 		assert.Equal(t, archiveobj.JobActiveDeadlineSeconds, *job.Spec.ActiveDeadlineSeconds)
 
@@ -582,7 +588,12 @@ func TestArchiveHelperPods(t *testing.T) {
 		t.Run("ArchiveHoldPod", func(t *testing.T) {
 			t.Parallel()
 
-			hold := archiveobj.BuildHoldPod(ws, homeClaim, false, cfg, placement)
+			hold := archiveobj.BuildHoldPod(archiveobj.HoldPodSpec{
+				Workspace:     ws,
+				HomeClaimName: homeClaim,
+				Config:        cfg,
+				Placement:     placement,
+			})
 			require.Len(t, hold.Spec.Volumes, 1)
 			require.NotNil(t, hold.Spec.Volumes[0].PersistentVolumeClaim)
 			assert.Equal(t, homeClaim, hold.Spec.Volumes[0].PersistentVolumeClaim.ClaimName)
@@ -602,7 +613,14 @@ func TestArchiveHelperPods(t *testing.T) {
 				Prefix: "cluster/ns/ro-test-ws",
 			}
 
-			job := archiveobj.BuildPushJob(ws, homeClaim, false, "rc-kube:latest", cfg, target, placement)
+			job := archiveobj.BuildPushJob(archiveobj.JobSpec{
+				Workspace:     ws,
+				HomeClaimName: homeClaim,
+				RCKubeImage:   testWarmWakeRCKubeImage,
+				Config:        cfg,
+				Target:        target,
+				Placement:     placement,
+			})
 			podSpec := job.Spec.Template.Spec
 			require.Len(t, podSpec.Volumes, 2)
 			require.NotNil(t, podSpec.Volumes[0].PersistentVolumeClaim)
@@ -640,7 +658,13 @@ func TestArchiveHelperPods(t *testing.T) {
 		t.Run("ArchiveHoldPodUsesBlockDevice", func(t *testing.T) {
 			t.Parallel()
 
-			hold := archiveobj.BuildHoldPod(ws, homeClaim, true, cfg, placement)
+			hold := archiveobj.BuildHoldPod(archiveobj.HoldPodSpec{
+				Workspace:       ws,
+				HomeClaimName:   homeClaim,
+				HomeBlockVolume: true,
+				Config:          cfg,
+				Placement:       placement,
+			})
 			require.Len(t, hold.Spec.Containers, 1)
 			assert.Empty(t, hold.Spec.Containers[0].VolumeMounts)
 			require.Len(t, hold.Spec.Containers[0].VolumeDevices, 1)
@@ -651,7 +675,15 @@ func TestArchiveHelperPods(t *testing.T) {
 		t.Run("ArchivePushJobUsesMountHomeReadOnly", func(t *testing.T) {
 			t.Parallel()
 
-			job := archiveobj.BuildPushJob(ws, homeClaim, true, "rc-kube:latest", cfg, target, placement)
+			job := archiveobj.BuildPushJob(archiveobj.JobSpec{
+				Workspace:       ws,
+				HomeClaimName:   homeClaim,
+				HomeBlockVolume: true,
+				RCKubeImage:     testWarmWakeRCKubeImage,
+				Config:          cfg,
+				Target:          target,
+				Placement:       placement,
+			})
 			spec := job.Spec.Template.Spec
 			require.Len(t, spec.InitContainers, 1)
 			assert.Equal(t, expectedBlock.ContainerName(), spec.InitContainers[0].Name)
@@ -730,7 +762,14 @@ func TestArchiveHelperPods(t *testing.T) {
 				NodeSelector: map[string]string{"archive-pool": "workers"},
 			}
 
-			restoreJob := archiveobj.BuildRestoreJob(ws, "ws-custom-cache-home", false, "rc-kube:latest", cfg, target, placement)
+			restoreJob := archiveobj.BuildRestoreJob(archiveobj.JobSpec{
+				Workspace:     ws,
+				HomeClaimName: "ws-custom-cache-home",
+				RCKubeImage:   testWarmWakeRCKubeImage,
+				Config:        cfg,
+				Target:        target,
+				Placement:     placement,
+			})
 
 			var foundVol *corev1.Volume
 
@@ -817,10 +856,24 @@ func TestArchiveHelperPods(t *testing.T) {
 				assert.Equal(t, archiveobj.KopiaTmpMountPath, foundMount.MountPath)
 			}
 
-			pushJob := archiveobj.BuildPushJob(ws, "ws-tuning-home", false, "rc-kube:latest", cfg, target, placement)
+			pushJob := archiveobj.BuildPushJob(archiveobj.JobSpec{
+				Workspace:     ws,
+				HomeClaimName: "ws-tuning-home",
+				RCKubeImage:   testWarmWakeRCKubeImage,
+				Config:        cfg,
+				Target:        target,
+				Placement:     placement,
+			})
 			assertKopiaTmpfs(t, pushJob.Spec.Template.Spec.Volumes, pushJob.Spec.Template.Spec.Containers[0].VolumeMounts)
 
-			restoreJob := archiveobj.BuildRestoreJob(ws, "ws-tuning-home", false, "rc-kube:latest", cfg, target, placement)
+			restoreJob := archiveobj.BuildRestoreJob(archiveobj.JobSpec{
+				Workspace:     ws,
+				HomeClaimName: "ws-tuning-home",
+				RCKubeImage:   testWarmWakeRCKubeImage,
+				Config:        cfg,
+				Target:        target,
+				Placement:     placement,
+			})
 			assertKopiaTmpfs(t, restoreJob.Spec.Template.Spec.Volumes, restoreJob.Spec.Template.Spec.Containers[0].VolumeMounts)
 
 			pod := &corev1.Pod{}
@@ -861,25 +914,65 @@ func TestArchiveHelperPods(t *testing.T) {
 		}
 		placement := podspec.Placement{}
 
-		holdPod := archiveobj.BuildHoldPod(ws, "ws-home", false, cfg, placement)
+		const (
+			homeClaim   = "ws-home"
+			rcKubeImage = "rc-kube:test"
+		)
+
+		holdPod := archiveobj.BuildHoldPod(archiveobj.HoldPodSpec{
+			Workspace:     ws,
+			HomeClaimName: homeClaim,
+			Config:        cfg,
+			Placement:     placement,
+		})
 		require.NotNil(t, holdPod.Spec.EnableServiceLinks)
 		assert.False(t, *holdPod.Spec.EnableServiceLinks, "hold Pod disables service links")
 
-		pushJob := archiveobj.BuildPushJob(ws, "ws-home", false, "rc-kube:test", cfg, kopiaTarget, placement)
+		pushJob := archiveobj.BuildPushJob(archiveobj.JobSpec{
+			Workspace:     ws,
+			HomeClaimName: homeClaim,
+			RCKubeImage:   rcKubeImage,
+			Config:        cfg,
+			Target:        kopiaTarget,
+			Placement:     placement,
+		})
 		require.NotNil(t, pushJob.Spec.Template.Spec.EnableServiceLinks)
 		assert.False(t, *pushJob.Spec.Template.Spec.EnableServiceLinks, "kopia push Job disables service links")
 
-		blockPushJob := archiveobj.BuildPushJob(ws, "ws-home", true, "rc-kube:test", cfg, blockTarget, placement)
+		blockPushJob := archiveobj.BuildPushJob(archiveobj.JobSpec{
+			Workspace:       ws,
+			HomeClaimName:   homeClaim,
+			HomeBlockVolume: true,
+			RCKubeImage:     rcKubeImage,
+			Config:          cfg,
+			Target:          blockTarget,
+			Placement:       placement,
+		})
 		require.Len(t, blockPushJob.Spec.Template.Spec.Containers, 1)
 		assert.Equal(t, archiveobj.BlockPushContainerName, blockPushJob.Spec.Template.Spec.Containers[0].Name)
 		require.NotNil(t, blockPushJob.Spec.Template.Spec.EnableServiceLinks)
 		assert.False(t, *blockPushJob.Spec.Template.Spec.EnableServiceLinks, "block push Job disables service links")
 
-		restoreJob := archiveobj.BuildRestoreJob(ws, "ws-home", false, "rc-kube:test", cfg, kopiaTarget, placement)
+		restoreJob := archiveobj.BuildRestoreJob(archiveobj.JobSpec{
+			Workspace:     ws,
+			HomeClaimName: homeClaim,
+			RCKubeImage:   rcKubeImage,
+			Config:        cfg,
+			Target:        kopiaTarget,
+			Placement:     placement,
+		})
 		require.NotNil(t, restoreJob.Spec.Template.Spec.EnableServiceLinks)
 		assert.False(t, *restoreJob.Spec.Template.Spec.EnableServiceLinks, "kopia restore Job disables service links")
 
-		blockRestoreJob := archiveobj.BuildRestoreJob(ws, "ws-home", true, "rc-kube:test", cfg, blockTarget, placement)
+		blockRestoreJob := archiveobj.BuildRestoreJob(archiveobj.JobSpec{
+			Workspace:       ws,
+			HomeClaimName:   homeClaim,
+			HomeBlockVolume: true,
+			RCKubeImage:     rcKubeImage,
+			Config:          cfg,
+			Target:          blockTarget,
+			Placement:       placement,
+		})
 		require.Len(t, blockRestoreJob.Spec.Template.Spec.Containers, 1)
 		assert.Equal(t, archiveobj.BlockRestoreContainerName, blockRestoreJob.Spec.Template.Spec.Containers[0].Name)
 		require.NotNil(t, blockRestoreJob.Spec.Template.Spec.EnableServiceLinks)
@@ -919,7 +1012,7 @@ func TestStorageArchiveKopiaResourcesConfig(t *testing.T) {
 			Target:     target,
 			SecretName: archiveobj.CredsSecretName(ws),
 			KopiaImage: archiveobj.DefaultKopiaImage,
-			Config:     cfg,
+			Config:     *cfg,
 		})
 		require.Len(t, pod.Spec.InitContainers, 1)
 		initRes := pod.Spec.InitContainers[0].Resources
@@ -936,7 +1029,12 @@ func TestStorageArchiveKopiaResourcesConfig(t *testing.T) {
 		assert.Equal(t, "3276MiB", initEnv["GOMEMLIMIT"])
 		assert.Equal(t, "12", initEnv["ARCHIVE_RESTORE_PARALLEL"])
 
-		job := archiveobj.BuildPushJob(ws, "workspace-res-test-ws-home", false, "", cfg, target, podspec.Placement{})
+		job := archiveobj.BuildPushJob(archiveobj.JobSpec{
+			Workspace:     ws,
+			HomeClaimName: "workspace-res-test-ws-home",
+			Config:        *cfg,
+			Target:        target,
+		})
 		require.Len(t, job.Spec.Template.Spec.Containers, 1)
 		pushRes := job.Spec.Template.Spec.Containers[0].Resources
 		assert.Equal(t, "4Gi", pushRes.Limits.Memory().String())
@@ -1064,7 +1162,12 @@ func TestStorageArchiveConfig(t *testing.T) {
 		assert.Equal(t, "50", initEnv["GOGC"])
 		assert.Equal(t, "24", initEnv["ARCHIVE_RESTORE_PARALLEL"])
 
-		job := archiveobj.BuildPushJob(wsObj, "workspace-crd-override-ws-home", false, "", cfg, target, podspec.Placement{})
+		job := archiveobj.BuildPushJob(archiveobj.JobSpec{
+			Workspace:     wsObj,
+			HomeClaimName: "workspace-crd-override-ws-home",
+			Config:        cfg,
+			Target:        target,
+		})
 		require.Len(t, job.Spec.Template.Spec.Containers, 1)
 		pushC := job.Spec.Template.Spec.Containers[0]
 		assert.Equal(t, "registry.example.com/custom-kopia:0.23.0", pushC.Image)
@@ -1080,7 +1183,11 @@ func TestStorageArchiveConfig(t *testing.T) {
 		assert.Equal(t, "6000MiB", pushEnv["GOMEMLIMIT"])
 		assert.Equal(t, "50", pushEnv["GOGC"])
 
-		holdPod := archiveobj.BuildHoldPod(wsObj, "workspace-crd-override-ws-home", false, cfg, podspec.Placement{})
+		holdPod := archiveobj.BuildHoldPod(archiveobj.HoldPodSpec{
+			Workspace:     wsObj,
+			HomeClaimName: "workspace-crd-override-ws-home",
+			Config:        cfg,
+		})
 		assert.Equal(t, expectedPullSecrets, holdPod.Spec.ImagePullSecrets)
 	})
 
@@ -1582,14 +1689,11 @@ func TestStorageArchiveNodePinnedHoldOverlap(t *testing.T) {
 		}
 		require.NoError(t, controllerutil.SetControllerReference(ws, homePVC, scheme))
 
-		holdPod := archiveobj.BuildHoldPod(
-			ws,
-			homePVC.Name,
-			false,
-			archiveobj.Config{},
-			podspec.Placement{},
-			archiveobj.WithHoldNodeName(auditTestNodeName),
-		)
+		holdPod := archiveobj.BuildHoldPod(archiveobj.HoldPodSpec{
+			Workspace:     ws,
+			HomeClaimName: homePVC.Name,
+			NodeName:      auditTestNodeName,
+		})
 		holdPod.UID = types.UID("uid-overlap-wake-hold")
 		require.NoError(t, controllerutil.SetControllerReference(ws, holdPod, scheme))
 
@@ -2547,7 +2651,13 @@ func TestStorageArchive(t *testing.T) {
 				DefaultRegion: testArchiveRegion,
 			}
 			target := cfg.ResolveTarget(wsObj)
-			job := archiveobj.BuildPushJob(wsObj, "workspace-cordon-archive-ws-home", false, "rc-kube:latest", cfg, target, podspec.Placement{})
+			job := archiveobj.BuildPushJob(archiveobj.JobSpec{
+				Workspace:     wsObj,
+				HomeClaimName: "workspace-cordon-archive-ws-home",
+				RCKubeImage:   testWarmWakeRCKubeImage,
+				Config:        cfg,
+				Target:        target,
+			})
 
 			assert.Contains(t, job.Spec.Template.Spec.Tolerations, corev1.Toleration{
 				Key:      corev1.TaintNodeUnschedulable,
@@ -2852,12 +2962,12 @@ rollouts:
 		t.Run("ValidatesSnapshotIDFormat", func(t *testing.T) {
 			t.Parallel()
 
-			assert.True(t, archiveobj.IsValidSnapshotID("ext4-block:20261214T120000Z"))
-			assert.True(t, archiveobj.IsValidSnapshotID("c0cc6df9a8ef3019cfed509a04cf3bf9"))
-			assert.False(t, archiveobj.IsValidSnapshotID(""))
-			assert.False(t, archiveobj.IsValidSnapshotID("ext4-block:"))
-			assert.False(t, archiveobj.IsValidSnapshotID("AWS_SECRET_ACCESS_KEY=leaked"))
-			assert.False(t, archiveobj.IsValidSnapshotID("snap with spaces"))
+			assert.True(t, archiveobj.SnapshotID("ext4-block:20261214T120000Z").IsValidS3())
+			assert.True(t, archiveobj.SnapshotID("c0cc6df9a8ef3019cfed509a04cf3bf9").IsValidS3())
+			assert.False(t, archiveobj.SnapshotID("").IsValidS3())
+			assert.False(t, archiveobj.SnapshotID("ext4-block:").IsValidS3())
+			assert.False(t, archiveobj.SnapshotID("AWS_SECRET_ACCESS_KEY=leaked").IsValidS3())
+			assert.False(t, archiveobj.SnapshotID("snap with spaces").IsValidS3())
 		})
 	})
 

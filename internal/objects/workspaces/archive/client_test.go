@@ -17,109 +17,137 @@ limitations under the License.
 package archive
 
 import (
-	"context"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 )
 
-type stubClient struct {
-	id int
-}
-
-func (s *stubClient) MintScopedCredentials(context.Context, string, string, string, time.Duration) (*Credentials, error) {
-	return &Credentials{AccessKeyID: "stub"}, nil
-}
-
-func (s *stubClient) DeletePrefix(context.Context, string, string, string) error {
-	return nil
-}
-
-func TestReactiveClient(t *testing.T) {
+func TestCredentialsApplyToSecret(t *testing.T) {
 	t.Parallel()
 
-	t.Run("caches client for same fingerprint and rebuilds on transport change", func(t *testing.T) {
+	fallback := time.Date(2026, 12, 21, 11, 0, 0, 0, time.UTC)
+
+	t.Run("encodes STS credentials, repo password, and explicit UTC expiry", func(t *testing.T) {
 		t.Parallel()
 
-		var builds atomic.Int32
-
-		rc := NewReactiveClient(func(_ context.Context, cfg Config) (Client, error) {
-			if cfg.AccessRoleARN == "" {
-				return nil, nil
-			}
-
-			return &stubClient{id: int(builds.Add(1))}, nil
-		})
-
-		cfgA := Config{
-			DefaultRegion: testRegion,
-			AccessRoleARN: "arn:aws:iam::123456789012:role/archive-a",
-		}
-		cfgB := Config{
-			DefaultRegion: "us-east-1",
-			AccessRoleARN: "arn:aws:iam::123456789012:role/archive-a",
+		explicitExpiry := time.Date(2026, 12, 21, 12, 30, 0, 0, time.FixedZone("UTC+2", 2*3600))
+		secret := &corev1.Secret{
+			Annotations: map[string]string{
+				"example.com/keep": "yes",
+			},
+			StringData: map[string]string{
+				"stale": "remove-me",
+			},
 		}
 
-		c1, err := rc.ResolveClient(t.Context(), cfgA)
-		require.NoError(t, err)
-		require.NotNil(t, c1)
+		creds := Credentials{
+			AccessKeyID:     testSTSAccessKeyID,
+			SecretAccessKey: testSecretAccessKey,
+			SessionToken:    testSessionToken,
+			Expiration:      explicitExpiry,
+		}
 
-		c2, err := rc.ResolveClient(t.Context(), cfgA)
-		require.NoError(t, err)
-		assert.Same(t, c1, c2)
-		assert.Equal(t, int32(1), builds.Load())
+		gotExpiry := creds.ApplyToSecret(secret, "repo-pass", fallback)
 
-		c3, err := rc.ResolveClient(t.Context(), cfgB)
-		require.NoError(t, err)
-		require.NotNil(t, c3)
-		assert.NotSame(t, c1, c3)
-		assert.Equal(t, int32(2), builds.Load())
+		assert.Equal(t, explicitExpiry.UTC(), gotExpiry)
+		assert.Equal(t, corev1.SecretTypeOpaque, secret.Type)
+		assert.Nil(t, secret.StringData)
+		assert.Equal(t, map[string][]byte{
+			SecretKeyAccessKey:    []byte(testSTSAccessKeyID),
+			SecretKeySecretKey:    []byte(testSecretAccessKey),
+			SecretKeySessionToken: []byte(testSessionToken),
+			SecretKeyRepoPassword: []byte("repo-pass"),
+		}, secret.Data)
+		assert.Equal(t, "yes", secret.Annotations["example.com/keep"])
+		assert.True(t, SecretHasSessionToken(secret))
 
-		cNil, err := rc.ResolveClient(t.Context(), Config{})
+		parsedExpiry, ok, err := ParseCredsExpiresAt(secret)
 		require.NoError(t, err)
-		assert.Nil(t, cNil)
+		require.True(t, ok)
+		assert.Equal(t, explicitExpiry.UTC(), parsedExpiry)
 	})
 
-	t.Run("reuses initial client and is safe under concurrent access", func(t *testing.T) {
+	t.Run("falls back to fallbackExpiry when STS expiration is zero", func(t *testing.T) {
 		t.Parallel()
 
-		initial := &stubClient{id: 42}
-		cfg := Config{
-			DefaultRegion: testRegion,
-			AccessRoleARN: "arn:aws:iam::123456789012:role/archive",
+		secret := new(corev1.Secret)
+		creds := Credentials{
+			AccessKeyID:     testSTSAccessKeyID,
+			SecretAccessKey: testSecretAccessKey,
+			SessionToken:    testSessionToken,
 		}
 
-		var builds atomic.Int32
+		gotExpiry := creds.ApplyToSecret(secret, "", fallback)
 
-		rc := NewReactiveClient(
-			func(_ context.Context, _ Config) (Client, error) {
-				return &stubClient{id: int(builds.Add(1))}, nil
+		assert.Equal(t, fallback, gotExpiry)
+		assert.NotContains(t, secret.Data, SecretKeyRepoPassword)
+		assert.True(t, SecretHasSessionToken(secret))
+
+		parsedExpiry, ok, err := ParseCredsExpiresAt(secret)
+		require.NoError(t, err)
+		require.True(t, ok)
+		assert.Equal(t, fallback, parsedExpiry)
+	})
+
+	t.Run("encodes static credentials and clears stale STS expiry annotation", func(t *testing.T) {
+		t.Parallel()
+
+		secret := &corev1.Secret{
+			Annotations: map[string]string{
+				CredsExpiresAtAnnotation: fallback.Format(time.RFC3339),
+				"example.com/keep":       "yes",
 			},
-			WithInitialClient(cfg, initial),
-		)
-
-		var wg sync.WaitGroup
-
-		results := make([]Client, 16)
-		errs := make([]error, 16)
-
-		for idx := range 16 {
-			wg.Go(func() {
-				results[idx], errs[idx] = rc.ResolveClient(t.Context(), cfg)
-			})
+			Data: map[string][]byte{
+				SecretKeySessionToken: []byte("old-token"),
+			},
+		}
+		creds := Credentials{
+			AccessKeyID:     "AKIA-STATIC",
+			SecretAccessKey: "static-secret",
 		}
 
-		wg.Wait()
+		gotExpiry := creds.ApplyToSecret(secret, "repo-pass", fallback)
 
-		for idx := range 16 {
-			require.NoError(t, errs[idx])
-			assert.Same(t, initial, results[idx])
+		assert.True(t, gotExpiry.IsZero())
+		assert.False(t, SecretHasSessionToken(secret))
+		assert.Equal(t, map[string][]byte{
+			SecretKeyAccessKey:    []byte("AKIA-STATIC"),
+			SecretKeySecretKey:    []byte("static-secret"),
+			SecretKeyRepoPassword: []byte("repo-pass"),
+		}, secret.Data)
+		assert.Equal(t, "yes", secret.Annotations["example.com/keep"])
+		assert.NotContains(t, secret.Annotations, CredsExpiresAtAnnotation)
+
+		_, ok, err := ParseCredsExpiresAt(secret)
+		require.NoError(t, err)
+		assert.False(t, ok)
+	})
+
+	t.Run("handles nil and reports malformed expiry timestamps", func(t *testing.T) {
+		t.Parallel()
+
+		assert.False(t, SecretHasSessionToken(nil))
+
+		_, ok, err := ParseCredsExpiresAt(nil)
+		require.NoError(t, err)
+		assert.False(t, ok)
+
+		_, ok, err = ParseCredsExpiresAt(&corev1.Secret{
+			Annotations: map[string]string{
+				CredsExpiresAtAnnotation: "not-a-timestamp",
+			},
+		})
+		require.Error(t, err)
+		assert.False(t, ok)
+
+		creds := Credentials{
+			AccessKeyID:     testSTSAccessKeyID,
+			SecretAccessKey: testSecretAccessKey,
+			SessionToken:    testSessionToken,
 		}
-
-		assert.Equal(t, int32(0), builds.Load())
+		assert.Equal(t, fallback, creds.ApplyToSecret(nil, "", fallback))
 	})
 }

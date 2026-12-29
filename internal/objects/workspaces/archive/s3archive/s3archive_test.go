@@ -18,6 +18,7 @@ package s3archive_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -25,25 +26,61 @@ import (
 	"github.com/nekomeowww/rc/internal/objects/workspaces/archive/s3archive"
 )
 
-func TestNewFromConfig(t *testing.T) {
+const testS3Region = "us-west-2"
+
+func TestNewClientFromConfig(t *testing.T) {
 	t.Parallel()
 
 	t.Run("returns no client without a credential source", func(t *testing.T) {
 		t.Parallel()
 
-		client, err := s3archive.NewFromConfig(t.Context(), archiveobj.Config{DefaultRegion: "us-west-2"})
+		client, err := s3archive.NewClientFromConfig(t.Context(), archiveobj.Config{DefaultRegion: testS3Region})
 		require.NoError(t, err)
 		require.Nil(t, client)
+	})
+
+	t.Run("rejects partial static credentials", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := s3archive.NewClientFromConfig(t.Context(), archiveobj.Config{
+			StaticAccessKeyID: "access-only",
+		})
+		require.Error(t, err)
 	})
 
 	t.Run("rejects a role and static credentials together", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := s3archive.NewFromConfig(t.Context(), archiveobj.Config{
+		_, err := s3archive.NewClientFromConfig(t.Context(), archiveobj.Config{
 			AccessRoleARN:         "arn:aws:iam::123456789012:role/archive",
 			StaticAccessKeyID:     "access",
 			StaticSecretAccessKey: "secret",
 		})
 		require.ErrorContains(t, err, "not both")
+	})
+
+	t.Run("builds a static-credentials client", func(t *testing.T) {
+		t.Parallel()
+
+		client, err := s3archive.NewClientFromConfig(t.Context(), archiveobj.Config{
+			DefaultRegion:         testS3Region,
+			Endpoint:              "https://s3.example.test",
+			StaticAccessKeyID:     "AKIA-TEST",
+			StaticSecretAccessKey: "secret-val",
+		})
+		require.NoError(t, err)
+		require.NotNil(t, client)
+	})
+
+	t.Run("builds an assume-role client", func(t *testing.T) {
+		t.Parallel()
+
+		client, err := s3archive.NewClientFromConfig(t.Context(), archiveobj.Config{
+			DefaultRegion:   testS3Region,
+			AccessRoleARN:   "arn:aws:iam::123456789012:role/archive",
+			SessionDuration: time.Hour,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, client)
 	})
 }

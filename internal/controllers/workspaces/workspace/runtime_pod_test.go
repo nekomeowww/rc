@@ -4185,56 +4185,46 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 			volumesByName[v.Name] = v
 		}
 
-		// First codex AgentCredential wins and is mounted read-only with 0600 permissions.
-		codexMount, ok := mountsByPath["/home/agent/.codex/auth.json"]
-		require.True(t, ok, "codex auth.json mount must exist")
-		assert.True(t, codexMount.ReadOnly)
-		assert.Equal(t, codexAuthKey, codexMount.SubPath)
+		// Linux home credentials are consolidated into a single non-SubPath 0440
+		// Projected volume and materialized into memory-backed tmpfs by
+		// stage-credentials before Initializers and rc-kube run.
+		sourcesMount, ok := mountsByPath["/run/rc/secret-sources"]
+		require.True(t, ok, "consolidated credential sources mount must exist")
+		assert.True(t, sourcesMount.ReadOnly)
+		assert.Empty(t, sourcesMount.SubPath)
 
-		codexVol := volumesByName[codexMount.Name]
-		require.NotNil(t, codexVol.Secret)
-		assert.Equal(t, "codex-primary-secret", codexVol.Secret.SecretName)
-		require.NotNil(t, codexVol.Secret.DefaultMode)
-		assert.Equal(t, int32(0o600), *codexVol.Secret.DefaultMode)
+		sourcesVol := volumesByName[sourcesMount.Name]
+		require.NotNil(t, sourcesVol.Projected)
+		require.NotNil(t, sourcesVol.Projected.DefaultMode)
+		assert.Equal(t, int32(0o440), *sourcesVol.Projected.DefaultMode)
+		require.Len(t, sourcesVol.Projected.Sources, 4)
+		assert.Equal(t, "codex-primary-secret", sourcesVol.Projected.Sources[0].Secret.Name)
 
-		// Process Credential file & env are projected.
-		procMount, ok := mountsByPath["/home/agent/.config/tool/config.toml"]
-		require.True(t, ok, "process credential file mount must exist")
-		assert.True(t, procMount.ReadOnly)
-		assert.Equal(t, "data", procMount.SubPath)
+		configMount, ok := mountsByPath["/run/rc/credentials-config"]
+		require.True(t, ok, "credentials staging config mount must exist")
+		assert.True(t, configMount.ReadOnly)
+
+		stagedMount, ok := mountsByPath["/run/rc-credentials"]
+		require.True(t, ok, "credentials tmpfs staged mount must exist")
+		assert.False(t, stagedMount.ReadOnly)
+		stagedVol := volumesByName[stagedMount.Name]
+		require.NotNil(t, stagedVol.EmptyDir)
+		assert.Equal(t, corev1.StorageMediumMemory, stagedVol.EmptyDir.Medium)
+
 		assert.Contains(t, pod.Spec.Containers[0].Env, corev1.EnvVar{Name: toolMode, Value: "ci"})
+		assert.Contains(t, pod.Spec.Containers[0].Args, "--credentials-manifest=/run/rc/credentials-config/staging.json")
 
-		// SSHPrivateKey Credential key & known_hosts are projected under ~/.ssh.
-		sshKeyMount, ok := mountsByPath["/home/agent/.ssh/bot-ssh"]
-		require.True(t, ok, "ssh private key mount must exist")
-		assert.True(t, sshKeyMount.ReadOnly)
-		assert.Equal(t, "id_key", sshKeyMount.SubPath)
+		require.NotNil(t, resolved.CredentialStaging)
+		require.Len(t, resolved.CredentialStaging.Files, 4)
+		assert.Equal(t, "/home/agent/.codex/auth.json", resolved.CredentialStaging.Files[0].Target)
+		assert.Equal(t, "/home/agent/.config/tool/config.toml", resolved.CredentialStaging.Files[1].Target)
+		assert.Equal(t, "/home/agent/.ssh/bot-ssh", resolved.CredentialStaging.Files[2].Target)
+		assert.Equal(t, "/home/agent/.ssh/bot-ssh.known_hosts", resolved.CredentialStaging.Files[3].Target)
 
-		sshKHMount, ok := mountsByPath["/home/agent/.ssh/bot-ssh.known_hosts"]
-		require.True(t, ok, "ssh known_hosts mount must exist")
-		assert.True(t, sshKHMount.ReadOnly)
-		assert.Equal(t, sshKnownHostsKey, sshKHMount.SubPath)
-
-		// Exactly 4 credential mounts (codex primary, process file, ssh key, ssh known_hosts).
-		assert.Len(t, resolved.CredentialMounts, 4)
-
-		// prepare-home-mounts creates nested parent directories as UID 1000 before SubPath mounts.
-		prepare := findInitContainer(pod, podspec.PrepareHomeMountsContainerName)
-		require.NotNil(t, prepare, "prepare-home-mounts init container must exist for nested home credentials")
-		assert.Equal(t, []string{
-			"mkdir",
-			"-p",
-			"--",
-			"/home/agent/.codex",
-			"/home/agent/.config/tool",
-			"/home/agent/.ssh",
-		}, prepare.Command)
-		assert.Equal(t, []corev1.VolumeMount{
-			{
-				Name:      "home",
-				MountPath: "/home/agent",
-			},
-		}, prepare.VolumeMounts)
+		stageInit := findInitContainer(pod, podspec.StageCredentialsContainerName)
+		require.NotNil(t, stageInit, "stage-credentials init container must materialize staged home credentials")
+		assert.Contains(t, stageInit.Command, "stage-credentials")
+		assert.Contains(t, stageInit.Command, "--credentials-manifest=/run/rc/credentials-config/staging.json")
 	})
 
 	t.Run("returns retryable rejection when AgentCredential is missing", func(t *testing.T) {

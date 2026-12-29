@@ -535,3 +535,68 @@ func TestAudit(t *testing.T) {
 	assert.Equal(t, []string{"archive-creds", "tls-secret"}, summary.SecretMounts["mount-home"])
 	assert.NotContains(t, summary.SecretMounts, "app")
 }
+
+func TestAuditPermissions(t *testing.T) {
+	t.Parallel()
+
+	t.Run("accepts non-root Pod with FSGroup, 0440 Secrets, and PVC.ReadOnly=false", func(t *testing.T) {
+		t.Parallel()
+
+		uid := int64(1000)
+		nonRoot := true
+		secVol := podspec.Secret("token", "my-token", 0)
+		projVol := podspec.ProjectedWithMode("spiffe", podspec.SecretFileMode, corev1.VolumeProjection{
+			PodCertificate: &corev1.PodCertificateProjection{SignerName: "example.com/signer", KeyType: "ECDSAP256"},
+		})
+		pvcVol := podspec.PVC("data", "my-pvc")
+
+		spec, err := podspec.NewPod(func(p *podspec.Pod) {
+			p.SecurityContext(&corev1.PodSecurityContext{
+				RunAsNonRoot: &nonRoot,
+				RunAsUser:    &uid,
+				RunAsGroup:   &uid,
+				FSGroup:      &uid,
+			})
+			p.Container("app", "runner:test", func(c *podspec.Container) {
+				c.Attach(
+					secVol.Mount("/run/token", podspec.ReadOnly()),
+					projVol.Mount("/run/spiffe", podspec.ReadOnly()),
+					pvcVol.Mount("/data"),
+				)
+			})
+		}).BuildSpec()
+		require.NoError(t, err)
+
+		summary := podspec.Audit(spec)
+		assert.Empty(t, summary.PermissionIssues)
+	})
+
+	t.Run("flags world-readable Secrets, missing FSGroup, and PVC.ReadOnly=true", func(t *testing.T) {
+		t.Parallel()
+
+		nonRoot := true
+		worldMode := int32(0o644)
+		spec := corev1.PodSpec{
+			SecurityContext: &corev1.PodSecurityContext{RunAsNonRoot: &nonRoot},
+			Containers: []corev1.Container{{
+				Name:  "app",
+				Image: "runner:test",
+				VolumeMounts: []corev1.VolumeMount{
+					{Name: "raw-secret", MountPath: "/run/s", ReadOnly: true},
+					{Name: "tight-secret", MountPath: "/run/t", ReadOnly: true},
+					{Name: "ro-pvc", MountPath: "/ro", ReadOnly: true},
+					{Name: "rw-pvc", MountPath: "/rw"},
+				},
+			}},
+			Volumes: []corev1.Volume{
+				{Name: "raw-secret", Secret: &corev1.SecretVolumeSource{SecretName: "s", DefaultMode: &worldMode}},
+				{Name: "tight-secret", Secret: &corev1.SecretVolumeSource{SecretName: "t", DefaultMode: new(podspec.SecretFileMode)}},
+				{Name: "ro-pvc", PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "ro", ReadOnly: true}},
+				{Name: "rw-pvc", PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "rw"}},
+			},
+		}
+
+		summary := podspec.Audit(spec)
+		assert.Len(t, summary.PermissionIssues, 4)
+	})
+}

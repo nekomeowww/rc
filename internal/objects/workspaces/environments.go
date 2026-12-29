@@ -258,9 +258,10 @@ func (resolved *ResolvedWorkspace) MountEnvironments(workspace *workspacesv1alph
 
 		switch prefix.Pinned.Materialization {
 		case workspacesv1alpha1.EnvironmentMaterializationClone:
+			// NOTICE: keep PVC.ReadOnly=false and enforce read-only on VolumeMount.
 			volume.PersistentVolumeClaim = &corev1.PersistentVolumeClaimVolumeSource{
 				ClaimName: prefix.Pinned.VolumeClaimName,
-				ReadOnly:  !isBlock,
+				ReadOnly:  false,
 			}
 		case workspacesv1alpha1.EnvironmentMaterializationImage:
 			volume.Image = &corev1.ImageVolumeSource{

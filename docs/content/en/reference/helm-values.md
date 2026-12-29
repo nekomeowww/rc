@@ -127,9 +127,9 @@ Hot-reloaded cluster-level ManagerConfig (config.rc.ayaka.io/v1alpha1). Secret c
 | `managerConfig.configMapKey` | string | `"config.yaml"` | — |
 | `managerConfig.config` | object | — | Structured config.rc.ayaka.io/v1alpha1 payload (apiVersion is added automatically). |
 | `managerConfig.config.runtime` | object | — | — |
-| `managerConfig.config.runtime.runnerImage` | string | `"ghcr.io/nekomeowww/rc/runner:0.65.3"` | — |
-| `managerConfig.config.runtime.rcKubeImage` | string | `"ghcr.io/nekomeowww/rc/rc-kube:0.65.3"` | — |
-| `managerConfig.config.runtime.envToolsImage` | string | `"ghcr.io/nekomeowww/rc/env-tools:0.65.3"` | — |
+| `managerConfig.config.runtime.runnerImage` | string | `"ghcr.io/nekomeowww/rc/runner:0.66.1"` | — |
+| `managerConfig.config.runtime.rcKubeImage` | string | `"ghcr.io/nekomeowww/rc/rc-kube:0.66.1"` | — |
+| `managerConfig.config.runtime.envToolsImage` | string | `"ghcr.io/nekomeowww/rc/env-tools:0.66.1"` | — |
 | `managerConfig.config.runtime.podLevelResources` | bool | `false` | Set to true on Kubernetes &gt;= 1.35 with PodLevelResources enabled to let runtime and sidecar containers share a single Pod-level cgroup budget. |
 | `managerConfig.config.lifecycle` | object | — | — |
 | `managerConfig.config.lifecycle.workspaceStartTimeout` | string | `"1h"` | — |
@@ -151,6 +151,7 @@ Hot-reloaded cluster-level ManagerConfig (config.rc.ayaka.io/v1alpha1). Secret c
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `podSecurityContext.runAsNonRoot` | bool | `true` | — |
+| `podSecurityContext.fsGroup` | int | `65532` | — |
 | `podSecurityContext.seccompProfile` | object | — | — |
 | `podSecurityContext.seccompProfile.type` | string | `"RuntimeDefault"` | — |
 
@@ -245,6 +246,7 @@ Optional Workspace Data Plane Gateway (disabled by default). Runs `/manager data
 | `dataPlaneGateway.podLabels` | object | `{}` | — |
 | `dataPlaneGateway.podSecurityContext` | object | — | — |
 | `dataPlaneGateway.podSecurityContext.runAsNonRoot` | bool | `true` | — |
+| `dataPlaneGateway.podSecurityContext.fsGroup` | int | `65532` | — |
 | `dataPlaneGateway.podSecurityContext.seccompProfile` | object | — | — |
 | `dataPlaneGateway.podSecurityContext.seccompProfile.type` | string | `"RuntimeDefault"` | — |
 | `dataPlaneGateway.securityContext` | object | — | — |

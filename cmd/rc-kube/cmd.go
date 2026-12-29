@@ -82,6 +82,7 @@ func NewCommand() *cobra.Command {
 		newRunCommand(),
 		newFormatBlockCommand(),
 		newMountBlockCommand(),
+		newStageCredentialsCommand(),
 		newModulesCommand(),
 	)
 

@@ -365,6 +365,95 @@ globalDefault: false
 			waitWorkspaceReadyIn(quotaNamespace, workspaceName, time.Minute+readyTimeout)
 		})
 	})
+
+	Context("Workspace credential staging", func() {
+		const (
+			wsName     = "e2e-ssh-cred"
+			credName   = "e2e-bot-ssh"
+			secretName = "e2e-bot-ssh-secret"
+		)
+
+		It("materializes SSHPrivateKey credentials as 0600 UID 1000 in tmpfs and renders SSH config", func() {
+
+			DeferCleanup(func() {
+				if skipCleanup() {
+					return
+				}
+				_, _ = utils.Kubectl("delete", "workspace", wsName, "-n", workspaceNamespace, "--ignore-not-found=true", "--wait=false")
+				_, _ = utils.Kubectl("delete", "credential", credName, "-n", workspaceNamespace, "--ignore-not-found=true")
+				_, _ = utils.Kubectl("delete", "secret", secretName, "-n", workspaceNamespace, "--ignore-not-found=true")
+			})
+
+			By("creating the Secret, SSHPrivateKey Credential, and Workspace")
+			Expect(utils.KubectlApply(fmt.Sprintf(`apiVersion: v1
+kind: Secret
+metadata:
+  name: %s
+  namespace: %s
+type: Opaque
+stringData:
+  id_ed25519: "-----BEGIN OPENSSH PRIVATE KEY-----\ntest-key\n-----END OPENSSH PRIVATE KEY-----\n"
+  known_hosts: "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest\n"
+---
+apiVersion: configs.rc.ayaka.io/v1alpha1
+kind: Credential
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  type: SSHPrivateKey
+  sshPrivateKey:
+    privateKeyRef:
+      name: %s
+      key: id_ed25519
+    knownHostsRef:
+      name: %s
+      key: known_hosts
+    config: |
+      Host github.com
+        IdentityFile ${identityFile}
+        UserKnownHostsFile ${knownHostsFile}
+        IdentitiesOnly yes
+---
+apiVersion: workspaces.rc.ayaka.io/v1alpha1
+kind: Workspace
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  image: %s
+  storage:
+    size: 1Gi
+    storageClassName: %s
+  credentialRefs:
+    - name: %s
+`, secretName, workspaceNamespace, credName, workspaceNamespace, secretName, secretName, wsName, workspaceNamespace, runnerImage, workspaceStorageClass, credName))).To(Succeed())
+
+			waitWorkspaceReady(wsName)
+
+			podName := runtimePodName(workspaceNamespace, wsName)
+
+			By("verifying ~/.ssh mode 0700, key symlink to 0600 UID 1000 tmpfs copy, and rendered SSH config")
+			out, err := utils.Kubectl("exec", podName, "-n", workspaceNamespace, "-c", "rc-kube", "--", "sh", "-ceu", fmt.Sprintf(`
+ssh_dir_stat="$(stat -c '%%u:%%g %%a' /home/agent/.ssh)"
+key_link="$(readlink /home/agent/.ssh/%[1]s)"
+key_stat="$(stat -L -c '%%u:%%g %%a' /home/agent/.ssh/%[1]s)"
+cfg_stat="$(stat -c '%%u:%%g %%a' /home/agent/.ssh/config)"
+printf 'ssh_dir=%%s\nkey_link=%%s\nkey_stat=%%s\ncfg_stat=%%s\n' "$ssh_dir_stat" "$key_link" "$key_stat" "$cfg_stat"
+cat /home/agent/.ssh/config
+echo "---FRAGMENT---"
+cat /home/agent/.ssh/config.d/rc_workspace_%[1]s.conf
+`, credName))
+			Expect(err).NotTo(HaveOccurred(), "inspect staged credentials in Pod: %s", out)
+			Expect(out).To(ContainSubstring("ssh_dir=1000:1000 700"))
+			Expect(out).To(ContainSubstring("key_link=/run/rc-credentials/"))
+			Expect(out).To(ContainSubstring("key_stat=1000:1000 600"))
+			Expect(out).To(ContainSubstring("cfg_stat=1000:1000 600"))
+			Expect(out).To(ContainSubstring("Include /home/agent/.ssh/config.d/*.conf"))
+			Expect(out).To(ContainSubstring("IdentityFile /home/agent/.ssh/" + credName))
+			Expect(out).To(ContainSubstring("UserKnownHostsFile /home/agent/.ssh/" + credName + ".known_hosts"))
+		})
+	})
 })
 
 func applyPodQuota(ns, name string, pods int) error {

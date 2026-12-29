@@ -12,6 +12,7 @@ import (
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/k8s/podspec/features/blockmount"
 	"github.com/nekomeowww/rc/pkg/cliargs"
+	k8spodspec "github.com/nekomeowww/rc/pkg/k8s/podspec"
 )
 
 const (
@@ -198,7 +199,7 @@ func (runtime Runtime) EnvironmentBuildPod(intent BuildPodIntent) (*corev1.Pod, 
 		name := fmt.Sprintf("%s%d", buildSecretVolumePrefix, index)
 		volumes = append(volumes, corev1.Volume{Name: name, Secret: &corev1.SecretVolumeSource{
 			SecretName:  secret.SecretName,
-			DefaultMode: ptr.To[int32](0o400),
+			DefaultMode: ptr.To(k8spodspec.SecretFileMode),
 			Items: []corev1.KeyToPath{
 				{
 					Key:  secret.Key,
@@ -325,7 +326,7 @@ func (runtime Runtime) captureContainers(
 	if intent.Capture.PushSecret != "" {
 		*volumes = append(*volumes, corev1.Volume{Name: buildPushVolumeName, Secret: &corev1.SecretVolumeSource{
 			SecretName:  intent.Capture.PushSecret,
-			DefaultMode: ptr.To[int32](0o400),
+			DefaultMode: ptr.To(k8spodspec.SecretFileMode),
 			Items: []corev1.KeyToPath{
 				{
 					Key:  corev1.DockerConfigJsonKey,

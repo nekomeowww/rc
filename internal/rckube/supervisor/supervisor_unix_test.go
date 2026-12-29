@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	processwire "github.com/nekomeowww/rc/internal/common/process"
+	rckubecreds "github.com/nekomeowww/rc/internal/rckube/credentials"
 )
 
 const (
@@ -393,11 +394,11 @@ func TestSupervisorDoesNotReplaceExistingCredentialMountTarget(t *testing.T) {
 func TestCredentialMount(t *testing.T) {
 	t.Parallel()
 
-	t.Run("reuses identical pre-existing read-only regular file", func(t *testing.T) {
+	t.Run("reuses identical pre-existing private read-only regular file", func(t *testing.T) {
 		t.Parallel()
 
 		mountPath := filepath.Join(t.TempDir(), "credentials.json")
-		require.NoError(t, os.WriteFile(mountPath, []byte("pod-secret"), 0o444), "create pre-existing read-only credential file")
+		require.NoError(t, os.WriteFile(mountPath, []byte("pod-secret"), 0o400), "create pre-existing private read-only credential file")
 
 		runtimeRoot := t.TempDir()
 		runtimeDirectory := filepath.Join(runtimeRoot, "processes", "credential-pod-mounted")
@@ -448,6 +449,90 @@ func TestCredentialMount(t *testing.T) {
 
 		_, err = os.Stat(runtimeDirectory)
 		require.ErrorIs(t, err, os.ErrNotExist, "clean temporary process credential data after exit")
+	})
+
+	t.Run("refuses to reuse group-or-world-readable pre-existing regular file", func(t *testing.T) {
+		t.Parallel()
+
+		mountPath := filepath.Join(t.TempDir(), "credentials.json")
+		require.NoError(t, os.WriteFile(mountPath, []byte("pod-secret"), 0o640), "create pre-existing 0640 file")
+
+		supervisor := newTestSupervisor(t, t.TempDir(), 100*time.Millisecond, WithRoots(t.TempDir(), t.TempDir(), t.TempDir()))
+		request := processwire.StartRequest{
+			ID:      "credential-loose-file",
+			UID:     testProcessUID,
+			Command: []string{"sh", "-c", "true"},
+			CredentialFiles: map[string][]byte{
+				testCredentialDataPath: []byte("pod-secret"),
+			},
+			CredentialMounts: []processwire.CredentialMount{
+				{Source: testCredentialDataPath, Target: mountPath},
+			},
+		}
+
+		_, err := supervisor.Start(t.Context(), request)
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			state, inspectErr := supervisor.Inspect(request.ID)
+			return inspectErr == nil && state.Phase == phaseExited
+		}, 3*time.Second, 10*time.Millisecond)
+
+		finished, err := supervisor.Inspect(request.ID)
+		require.NoError(t, err)
+		require.NotNil(t, finished.ExitCode)
+		assert.NotEqual(t, int32(0), *finished.ExitCode)
+		assert.Contains(t, finished.Reason, "already exists and is not a symbolic link")
+	})
+
+	t.Run("preserves Workspace-registered credential symlinks after process exit", func(t *testing.T) {
+		t.Parallel()
+
+		homeDir := t.TempDir()
+		stagedDir := t.TempDir()
+		targetFile := filepath.Join(stagedDir, "id_ed25519")
+		require.NoError(t, os.WriteFile(targetFile, []byte("workspace-secret"), 0o600))
+
+		linkPath := filepath.Join(homeDir, ".ssh", "bot")
+		require.NoError(t, os.MkdirAll(filepath.Dir(linkPath), 0o700))
+		require.NoError(t, os.Symlink(targetFile, linkPath))
+
+		supervisor := newTestSupervisor(
+			t,
+			t.TempDir(),
+			100*time.Millisecond,
+			WithRoots(homeDir, t.TempDir(), t.TempDir()),
+			WithWorkspaceAliases([]rckubecreds.MaterializedLink{{Link: linkPath, Target: targetFile}}),
+		)
+		request := processwire.StartRequest{
+			ID:      "exec-with-same-cred",
+			UID:     testProcessUID,
+			Command: []string{"sh", "-c", "cat \"$KEY\""},
+			Environment: map[string]string{
+				"KEY": linkPath,
+			},
+			CredentialFiles: map[string][]byte{
+				testCredentialDataPath: []byte("workspace-secret"),
+			},
+			CredentialMounts: []processwire.CredentialMount{
+				{Source: testCredentialDataPath, Target: linkPath},
+			},
+		}
+
+		_, err := supervisor.Start(t.Context(), request)
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			state, inspectErr := supervisor.Inspect(request.ID)
+			return inspectErr == nil && state.Phase == phaseExited
+		}, 3*time.Second, 10*time.Millisecond)
+
+		finished, err := supervisor.Inspect(request.ID)
+		require.NoError(t, err)
+		require.NotNil(t, finished.ExitCode)
+		assert.Equal(t, int32(0), *finished.ExitCode)
+
+		gotTarget, err := os.Readlink(linkPath)
+		require.NoError(t, err, "workspace credential symlink must survive per-process exec exit")
+		assert.Equal(t, targetFile, gotTarget)
 	})
 }
 

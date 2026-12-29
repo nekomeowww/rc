@@ -237,7 +237,8 @@ func HotMountHelperPod(workspace *workspacesv1alpha1.Workspace, runtime *corev1.
 				},
 			}},
 			Volumes: []corev1.Volume{
-				{Name: "worktree", PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: mount.ClaimName, ReadOnly: mount.ReadOnly}},
+				// NOTICE: keep PVC.ReadOnly=false; read-only is enforced via VolumeMount.ReadOnly and bind remount.
+				{Name: "worktree", PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: mount.ClaimName, ReadOnly: false}},
 				{Name: hotMountVisibleVolume, HostPath: &corev1.HostPathVolumeSource{Path: path.Join(root, hotMountVisibleVolume), Type: &kind}},
 				{Name: hotMountRootsVolume, HostPath: &corev1.HostPathVolumeSource{Path: path.Join(root, hotMountRootsVolume), Type: &kind}},
 			},

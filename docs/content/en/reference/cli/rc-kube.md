@@ -53,6 +53,7 @@ Some defaults depend on the operating system of the Pod. They are shown with the
 | [`rc-kube process stop`](#rc-kube-process-stop) | stop one supervised process |
 | [`rc-kube process touch`](#rc-kube-process-touch) | Report work in progress, so idle suspension waits |
 | [`rc-kube run`](#rc-kube-run) | Run the Modules of one container from the Pod Manifest |
+| [`rc-kube stage-credentials`](#rc-kube-stage-credentials) | Materialize Workspace credentials into memory-backed tmpfs with strict permissions |
 | [`rc-kube transcript`](#rc-kube-transcript) | Read a retained process transcript |
 
 ## Global flags of `rc-kube` {#rc-kube-global-flags}
@@ -71,7 +72,7 @@ Supervise rc Workspace processes
 rc-kube [command]
 ```
 
-Subcommands: [`completion`](#rc-kube-completion), [`copy-from`](#rc-kube-copy-from), [`copy-to`](#rc-kube-copy-to), [`diagnostics`](#rc-kube-diagnostics), [`enva`](#rc-kube-enva), [`format-block`](#rc-kube-format-block), [`health`](#rc-kube-health), [`help`](#rc-kube-help), [`install`](#rc-kube-install), [`lifecycle`](#rc-kube-lifecycle), [`modules`](#rc-kube-modules), [`mount-block`](#rc-kube-mount-block), [`process`](#rc-kube-process), [`run`](#rc-kube-run), [`transcript`](#rc-kube-transcript)
+Subcommands: [`completion`](#rc-kube-completion), [`copy-from`](#rc-kube-copy-from), [`copy-to`](#rc-kube-copy-to), [`diagnostics`](#rc-kube-diagnostics), [`enva`](#rc-kube-enva), [`format-block`](#rc-kube-format-block), [`health`](#rc-kube-health), [`help`](#rc-kube-help), [`install`](#rc-kube-install), [`lifecycle`](#rc-kube-lifecycle), [`modules`](#rc-kube-modules), [`mount-block`](#rc-kube-mount-block), [`process`](#rc-kube-process), [`run`](#rc-kube-run), [`stage-credentials`](#rc-kube-stage-credentials), [`transcript`](#rc-kube-transcript)
 
 
 ## rc-kube completion {#rc-kube-completion}
@@ -603,6 +604,8 @@ Flags:
 | --- | --- | --- | --- | --- |
 | `--activation-file` | — | string | — | JSON runtime activation file whose scripts enva and new shells use |
 | `--container` | — | string | — | Pod container whose Modules run |
+| `--credentials-manifest` | — | string | — | JSON Workspace credentials staging manifest materialized at runtime startup |
+| `--credentials-staged-dir` | — | string | `/run/rc-credentials` | Memory-backed tmpfs directory for materialized Workspace credential copies |
 | `--edit-session` | — | bool | `false` | Snapshot the files of an environment edit session when it starts, for env propose |
 | `--health-listen` | — | string | — | Optional TCP address for the HTTP /healthz probe listener (for example :18080) |
 | `--initialize-actions` | — | string | — | Lifecycle actions run in the runtime container before readiness |
@@ -614,6 +617,22 @@ Flags:
 | `--stop-grace` | — | duration | `10s` | Process stop grace period before forced tree termination |
 | `--termination-message-path` | — | string | `/dev/termination-log` | File the Module table is written to on every Module state change; nothing is written when the file does not exist |
 | `--transcript-scope` | — | string | — | Persistent target identity used to discard inherited transcript copies |
+
+## rc-kube stage-credentials {#rc-kube-stage-credentials}
+
+Materialize Workspace credentials into memory-backed tmpfs with strict permissions
+
+```text
+rc-kube stage-credentials [flags]
+```
+
+Flags:
+
+| Flag | Shorthand | Type | Default | Description |
+| --- | --- | --- | --- | --- |
+| `--credentials-manifest` | — | string | — | Path to JSON Workspace credentials staging manifest |
+| `--credentials-staged-dir` | — | string | `/run/rc-credentials` | Memory-backed tmpfs directory for materialized credential copies |
+| `--home` | — | string | `<home>` | Workspace home directory |
 
 ## rc-kube transcript {#rc-kube-transcript}
 

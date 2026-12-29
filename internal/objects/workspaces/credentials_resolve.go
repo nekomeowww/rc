@@ -19,6 +19,8 @@ package workspaces
 import (
 	"context"
 	"fmt"
+	"path"
+	"strings"
 
 	"golang.org/x/exp/collection/set"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -30,6 +32,7 @@ import (
 
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	credwire "github.com/nekomeowww/rc/internal/common/credentials"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
 )
 
@@ -91,7 +94,20 @@ func ResolveWorkspaceCredentials(
 		return PodCredentials{}, err
 	}
 
+	projection.FinalizeStaging()
+
 	return projection.PodCredentials, nil
+}
+
+func (p *credentialProjection) shouldStage(mountPath string) bool {
+	if p.runtime.OS() != corev1.Linux {
+		return false
+	}
+
+	cleanHome := path.Clean(p.runtime.HomeDirectory())
+	cleanMount := path.Clean(mountPath)
+
+	return strings.HasPrefix(cleanMount, cleanHome+"/")
 }
 
 type credentialProjection struct {
@@ -158,7 +174,11 @@ func resolveAgentCredentials(
 		}
 
 		seenAgents.Insert(agentCred.Spec.Agent)
-		projection.AppendSecretFile(fmt.Sprintf("agent-cred-%d", index), agentCred.Spec.SecretKeyRef, "auth.json", mountPath)
+		if projection.shouldStage(mountPath) {
+			projection.AppendStagedSecretFile(agentCred.Spec.SecretKeyRef, "auth.json", mountPath)
+		} else {
+			projection.AppendSecretFile(fmt.Sprintf("agent-cred-%d", index), agentCred.Spec.SecretKeyRef, "auth.json", mountPath)
+		}
 	}
 
 	return nil
@@ -230,7 +250,11 @@ func projectProcessCredential(
 			return err
 		}
 
-		projection.AppendSecretFile(fmt.Sprintf("cred-%d-file-%d", credIndex, fileIndex), file.DataRef, "data", file.MountPath)
+		if projection.shouldStage(file.MountPath) {
+			projection.AppendStagedSecretFile(file.DataRef, "data", file.MountPath)
+		} else {
+			projection.AppendSecretFile(fmt.Sprintf("cred-%d-file-%d", credIndex, fileIndex), file.DataRef, "data", file.MountPath)
+		}
 	}
 
 	for _, envVar := range spec.Envs {
@@ -293,8 +317,22 @@ func projectSSHPrivateKeyCredential(
 		return err
 	}
 
-	projection.AppendSecretFile(fmt.Sprintf("cred-%d-ssh-key", credIndex), spec.PrivateKeyRef, "id_key", keyPath)
-	projection.AppendSecretFile(fmt.Sprintf("cred-%d-ssh-kh", credIndex), spec.KnownHostsRef, "known_hosts", knownHostsPath)
+	if projection.shouldStage(keyPath) {
+		projection.AppendStagedSecretFile(spec.PrivateKeyRef, "id_key", keyPath)
+		projection.AppendStagedSecretFile(spec.KnownHostsRef, "known_hosts", knownHostsPath)
+
+		if strings.TrimSpace(spec.Config) != "" {
+			projection.AppendSSHConfigFragment(credwire.SSHConfigFragment{
+				Name:           credName,
+				IdentityFile:   keyPath,
+				KnownHostsFile: knownHostsPath,
+				Config:         spec.Config,
+			})
+		}
+	} else {
+		projection.AppendSecretFile(fmt.Sprintf("cred-%d-ssh-key", credIndex), spec.PrivateKeyRef, "id_key", keyPath)
+		projection.AppendSecretFile(fmt.Sprintf("cred-%d-ssh-kh", credIndex), spec.KnownHostsRef, "known_hosts", knownHostsPath)
+	}
 
 	return nil
 }

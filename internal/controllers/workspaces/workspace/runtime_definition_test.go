@@ -1831,7 +1831,7 @@ func TestWorkspaceEnvironments(t *testing.T) {
 		clonedClaimName := volumeclaim.WorkspaceEnvironmentName(testWorkspaceName, "py")
 		replayClaimName := volumeclaim.WorkspaceEnvironmentName(testWorkspaceName, "tools")
 
-		assert.Equal(t, &corev1.PersistentVolumeClaimVolumeSource{ClaimName: clonedClaimName, ReadOnly: true}, findPodVolume(pod, testEnvironmentVolume).PersistentVolumeClaim)
+		assert.Equal(t, &corev1.PersistentVolumeClaimVolumeSource{ClaimName: clonedClaimName, ReadOnly: false}, findPodVolume(pod, testEnvironmentVolume).PersistentVolumeClaim)
 		assert.Equal(t, &corev1.ImageVolumeSource{Reference: testCapturedImage, PullPolicy: corev1.PullIfNotPresent}, findPodVolume(pod, "rc-env-1").Image)
 		assert.Equal(t, &corev1.PersistentVolumeClaimVolumeSource{ClaimName: replayClaimName}, findPodVolume(pod, "rc-env-2").PersistentVolumeClaim)
 		assert.Equal(t, fixture.key.Name+"-environments", findPodVolume(pod, workspaceobj.EnvironmentConfigVolumeName).ConfigMap.Name)

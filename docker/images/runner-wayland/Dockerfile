@@ -166,7 +166,8 @@ COPY --from=xdpw-builder /out/xdg-desktop-portal-wlr /usr/libexec/xdg-desktop-po
 COPY docker/images/runner-wayland/rootfs/ /
 
 RUN --mount=type=bind,source=docker/images/runner-wayland/scripts/setup-s6.sh,target=/tmp/setup-s6.sh \
-    bash /tmp/setup-s6.sh
+    bash /tmp/setup-s6.sh \
+    && install -d -m 0755 -o 1000 -g 1000 /workspace
 
 ENV DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/1000/bus" \
     HOME="/home/agent" \

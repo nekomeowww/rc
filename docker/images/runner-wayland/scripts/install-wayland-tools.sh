@@ -34,7 +34,8 @@ auv_asset="auv-x86_64-unknown-linux-gnu.tar.gz"
 download_and_verify "${auv_base}/${auv_asset}" "${auv_base}/${auv_asset}.sha256" "${work_dir}/auv.tar.gz"
 
 mkdir -p /opt/auv
-tar -xzf "${work_dir}/auv.tar.gz" -C /opt/auv
+tar --no-same-owner -xzf "${work_dir}/auv.tar.gz" -C /opt/auv
+chmod -R a+rX /opt/auv
 test "$(/opt/auv/auv --version)" = "auv ${AUV_VERSION}"
 ln -sfn /opt/auv/auv /usr/local/bin/auv
 

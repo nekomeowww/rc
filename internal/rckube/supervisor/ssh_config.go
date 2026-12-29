@@ -26,6 +26,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/nekomeowww/rc/internal/rckube/credentials"
 )
 
 const (
@@ -50,7 +52,7 @@ func (supervisor *Supervisor) prepareSSHConfig(processID string, processDirector
 
 	includePattern := filepath.ToSlash(filepath.Join(fragmentDirectory, "*.conf"))
 
-	err := ensureSSHConfigInclude(configPath, includePattern)
+	err := credentials.EnsureSSHConfigInclude(configPath, includePattern)
 	if err != nil {
 		return nil, fmt.Errorf("ensure managed SSH config include: %w", err)
 	}
@@ -59,6 +61,8 @@ func (supervisor *Supervisor) prepareSSHConfig(processID string, processDirector
 	if err != nil {
 		return nil, fmt.Errorf("create managed SSH config fragment directory: %w", err)
 	}
+
+	_ = os.Chmod(fragmentDirectory, 0o700)
 
 	names := slices.Sorted(maps.Keys(fragments))
 	links := make([]string, 0, len(names))
@@ -113,42 +117,5 @@ func (supervisor *Supervisor) prepareSSHConfig(processID string, processDirector
 }
 
 func ensureSSHConfigInclude(configPath string, includePattern string) error {
-	err := os.MkdirAll(filepath.Dir(configPath), 0o700)
-	if err != nil {
-		return fmt.Errorf("mkdir all: %w", err)
-	}
-
-	data, err := os.ReadFile(configPath)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("read file: %w", err)
-	}
-
-	managedBlock := "# rc: managed SSH Credential fragments\nHost *\n  Include " + includePattern + "\n"
-	if strings.Contains(string(data), managedBlock) {
-		return nil
-	}
-
-	file, err := os.OpenFile(configPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return fmt.Errorf("open file: %w", err)
-	}
-
-	defer func() { _ = file.Close() }()
-
-	prefix := ""
-	if len(data) > 0 && data[len(data)-1] != '\n' {
-		prefix = "\n"
-	}
-
-	_, err = file.WriteString(prefix + managedBlock)
-	if err != nil {
-		return fmt.Errorf("write string: %w", err)
-	}
-
-	wrapErr := file.Sync()
-	if wrapErr != nil {
-		return fmt.Errorf("sync: %w", wrapErr)
-	}
-
-	return nil
+	return credentials.EnsureSSHConfigInclude(configPath, includePattern)
 }

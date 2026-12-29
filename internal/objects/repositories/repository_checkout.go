@@ -29,6 +29,7 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
+	k8spodspec "github.com/nekomeowww/rc/pkg/k8s/podspec"
 )
 
 type submoduleMode string
@@ -228,7 +229,7 @@ func repositoryCheckoutAuth(credential *configsv1alpha1.Credential) repositoryCh
 	}
 
 	auth := repositoryCheckoutAuthentication{}
-	secretMode := int32(0400)
+	secretMode := k8spodspec.SecretFileMode
 	addSecret := func(purpose string, reference configsv1alpha1.SecretKeyReference) string {
 		volumeName := "credential-" + purpose
 		path := repositoryCredentialRoot + "/" + purpose
@@ -253,7 +254,11 @@ func repositoryCheckoutAuth(credential *configsv1alpha1.Credential) repositoryCh
 		auth.mode = checkoutAuthModeSSH
 		privateKeyPath := addSecret("ssh-private-key", credential.Spec.SSHPrivateKey.PrivateKeyRef)
 		knownHostsPath := addSecret("ssh-known-hosts", credential.Spec.SSHPrivateKey.KnownHostsRef)
-		auth.env = []corev1.EnvVar{{Name: RepositoryGitSSHCommand, Value: "ssh -i " + privateKeyPath + " -o UserKnownHostsFile=" + knownHostsPath + " -o IdentitiesOnly=yes"}}
+		auth.env = []corev1.EnvVar{
+			{Name: RepositoryGitSSHCommand, Value: "ssh -i " + privateKeyPath + " -o UserKnownHostsFile=" + knownHostsPath + " -o IdentitiesOnly=yes"},
+			{Name: "RC_GIT_SSH_PRIVATE_KEY_FILE", Value: privateKeyPath},
+			{Name: "RC_GIT_SSH_KNOWN_HOSTS_FILE", Value: knownHostsPath},
+		}
 	case configsv1alpha1.CredentialTypeHTTPBasicAuth:
 		auth.mode = checkoutAuthModeBasic
 		passwordPath := addSecret("http-password", credential.Spec.HTTPBasicAuth.PasswordRef)
@@ -306,7 +311,13 @@ header_count="$6"
 shift 6
 
 case "$auth_mode" in
-none|ssh)
+none)
+  ;;
+ssh)
+  if [ -n "${RC_GIT_SSH_PRIVATE_KEY_FILE:-}" ]; then
+    (umask 077 && mkdir -p "$HOME/.ssh" && chmod 0700 "$HOME/.ssh" && cp "$RC_GIT_SSH_PRIVATE_KEY_FILE" "$HOME/.ssh/id_key" && chmod 0600 "$HOME/.ssh/id_key")
+    export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/id_key -o UserKnownHostsFile=$RC_GIT_SSH_KNOWN_HOSTS_FILE -o IdentitiesOnly=yes"
+  fi
   ;;
 basic)
   export GIT_CONFIG_COUNT=1

@@ -165,7 +165,7 @@ func TestEnvironmentBuildPodIsolatesTheCaptureStages(t *testing.T) {
 		secretVolumes++
 
 		require.NotNil(t, volume.Secret.DefaultMode, "secret volume %s must restrict file permissions", volume.Name)
-		assert.Equal(t, int32(0o400), *volume.Secret.DefaultMode, "secret volume %s must be owner-read-only", volume.Name)
+		assert.Equal(t, int32(0o440), *volume.Secret.DefaultMode, "secret volume %s must be owner-and-group read-only", volume.Name)
 	}
 
 	assert.Equal(t, 2, secretVolumes, "expected both build secret and push secret volumes")

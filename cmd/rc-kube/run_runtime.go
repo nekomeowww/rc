@@ -26,11 +26,13 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	credwire "github.com/nekomeowww/rc/internal/common/credentials"
 	"github.com/nekomeowww/rc/internal/common/podlayout"
 	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	"github.com/nekomeowww/rc/internal/datad/dataplane"
 	lifecycleactions "github.com/nekomeowww/rc/internal/rckube/actions"
+	rckubecreds "github.com/nekomeowww/rc/internal/rckube/credentials"
 	"github.com/nekomeowww/rc/internal/rckube/editsession"
 	"github.com/nekomeowww/rc/internal/rckube/module"
 	"github.com/nekomeowww/rc/internal/rckube/opsserver"
@@ -49,10 +51,12 @@ type runtimeOptions struct {
 	stopGrace          time.Duration
 	maxTranscriptBytes int64
 
-	initializeActions string
-	encodedServices   string
-	activationFile    string
-	editSession       bool
+	initializeActions   string
+	encodedServices     string
+	activationFile      string
+	credentialsManifest string
+	credentialsStaged   string
+	editSession         bool
 }
 
 // defaultStopGrace is the default --stop-grace: how long the Supervisor
@@ -70,6 +74,8 @@ var runtimeFlagNames = []string{
 	podmanifest.InitializeActionsFlag,
 	podmanifest.ServicesFlag,
 	processwire.ActivationFileFlag,
+	credwire.ManifestFlag,
+	credwire.StagedDirFlag,
 	processwire.EditSessionFlag,
 }
 
@@ -90,6 +96,10 @@ func (o *runtimeOptions) addFlags(fs *pflag.FlagSet) {
 		"Base64url-encoded resident services to keep running")
 	fs.StringVar(&o.activationFile, processwire.ActivationFileFlag, "",
 		"JSON runtime activation file whose scripts enva and new shells use")
+	fs.StringVar(&o.credentialsManifest, credwire.ManifestFlag, "",
+		"JSON Workspace credentials staging manifest materialized at runtime startup")
+	fs.StringVar(&o.credentialsStaged, credwire.StagedDirFlag, credwire.StagedMountPath,
+		"Memory-backed tmpfs directory for materialized Workspace credential copies")
 	fs.BoolVar(&o.editSession, processwire.EditSessionFlag, false,
 		"Snapshot the files of an environment edit session when it starts, for env propose")
 }
@@ -120,10 +130,29 @@ func runRuntimeContainer(cmd *cobra.Command, opts runOptions, manifest *podmanif
 		return fmt.Errorf("mkdir all: %w", err)
 	}
 
+	native := podlayout.Current()
+
+	var workspaceAliases []rckubecreds.MaterializedLink
+
+	if opts.runtime.credentialsManifest != "" {
+		stagedManifest, stageErr := rckubecreds.LoadManifest(opts.runtime.credentialsManifest)
+		if stageErr != nil {
+			return stageErr
+		}
+
+		workspaceAliases, stageErr = rckubecreds.Stage(native.Home, opts.runtime.credentialsStaged, stagedManifest)
+		if stageErr != nil {
+			return stageErr
+		}
+	} else {
+		_ = rckubecreds.PruneStale(native.Home)
+	}
+
 	runner, err := newRuntimeRunner(opts, manifest, runtimeDependencies{
-		services: services,
-		stdout:   cmd.OutOrStdout(),
-		stderr:   cmd.ErrOrStderr(),
+		services:         services,
+		workspaceAliases: workspaceAliases,
+		stdout:           cmd.OutOrStdout(),
+		stderr:           cmd.ErrOrStderr(),
 	})
 	if err != nil {
 		return err
@@ -135,9 +164,10 @@ func runRuntimeContainer(cmd *cobra.Command, opts runOptions, manifest *podmanif
 // runtimeDependencies are the process-level inputs of the runtime container
 // Modules.
 type runtimeDependencies struct {
-	services []processwire.Service
-	stdout   io.Writer
-	stderr   io.Writer
+	services         []processwire.Service
+	workspaceAliases []rckubecreds.MaterializedLink
+	stdout           io.Writer
+	stderr           io.Writer
 }
 
 // newRuntimeRunner builds the Module table of the runtime container and its
@@ -151,6 +181,7 @@ func newRuntimeRunner(opts runOptions, manifest *podmanifest.Manifest, deps runt
 		rcsupervisor.WithRoots(native.Home, native.Workspace, native.Run),
 		rcsupervisor.WithMaxTranscriptBytes(runtime.maxTranscriptBytes),
 		rcsupervisor.WithServices(deps.services, deps.stderr),
+		rcsupervisor.WithWorkspaceAliases(deps.workspaceAliases),
 	}
 	if runtime.activationFile != "" {
 		supervisorOptions = append(supervisorOptions, rcsupervisor.WithShellActivation(activationDirectory))

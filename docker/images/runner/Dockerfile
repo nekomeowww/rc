@@ -107,6 +107,7 @@ groupadd --gid 65532 rc
 useradd --uid 65532 --gid 65532 --create-home --shell /bin/bash rc
 git config --system --add safe.directory '*'
 install -d -m 0700 -o 1000 -g 1000 /home/agent/.cache
+install -d -m 0755 -o 1000 -g 1000 /workspace
 EOF
 
 # Source the rc-env profile stub that rc-kube writes at Pod start (see

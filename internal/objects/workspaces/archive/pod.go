@@ -593,7 +593,21 @@ func BuildHoldPod(spec HoldPodSpec) *corev1.Pod {
 		effectivePlacement,
 	).Extend(func(p *k8spodspec.Pod) {
 		p.TerminationGracePeriodSeconds(0)
+		p.SecurityContext(&corev1.PodSecurityContext{
+			RunAsNonRoot: new(true),
+			SeccompProfile: &corev1.SeccompProfile{
+				Type: corev1.SeccompProfileTypeRuntimeDefault,
+			},
+		})
 		p.Container("hold", spec.Config.HoldImageOrDefault(), func(c *k8spodspec.Container) {
+			c.SecurityContext(&corev1.SecurityContext{
+				RunAsNonRoot:             new(true),
+				AllowPrivilegeEscalation: new(false),
+				ReadOnlyRootFilesystem:   new(true),
+				Capabilities: &corev1.Capabilities{
+					Drop: []corev1.Capability{"ALL"},
+				},
+			})
 			c.Resources(corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{
 					corev1.ResourceCPU:    defaultHoldCPURequestQty.DeepCopy(),

@@ -209,7 +209,7 @@ func (supervisor *Supervisor) prepareCredentialMounts(processID string, processD
 
 		if supervisor.aliases[mount.Target] == nil {
 			info, statErr := os.Lstat(mount.Target)
-			if statErr == nil && info.Mode().IsRegular() {
+			if statErr == nil && isPrivateOwnedRegularFile(info) {
 				existingData, readErr := os.ReadFile(mount.Target)
 				if readErr == nil && bytes.Equal(existingData, sourceData) {
 					continue

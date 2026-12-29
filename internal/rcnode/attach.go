@@ -367,7 +367,7 @@ func (p *pass) mountAttachment(key string, added *attachment, src source, bus bu
 	}
 	defer func() { _ = mountPoint.Close() }()
 
-	// The record is written before the mount exists, so added restart finds
+	// The record is written before the mount exists, so a restart finds
 	// every mount rc-node may have attached.
 	p.record.Attachments[key] = added
 
@@ -386,7 +386,40 @@ func (p *pass) mountAttachment(key string, added *attachment, src source, bus bu
 		return fmt.Errorf("attach mount at %s: %w", added.containerPath(), err)
 	}
 
-	return nil
+	return p.verifyAttached(key, added, tree)
+}
+
+// verifyAttached checks that the mount landed at the recorded mount point.
+// The tenant owns the mount point and may rename it between
+// MkdirAllBeneath and AttachTo; the mount then follows the renamed
+// directory, and a detach of the recorded path would miss it while the
+// carrier is released. Such a mount is detached through its handle.
+func (p *pass) verifyAttached(key string, added *attachment, tree treeHandle) error {
+	mounted, err := isMountPoint(p.mounts, filepath.Join(added.BusTarget, added.Rel))
+	if err != nil {
+		// The record stays Attaching; the next pass resumes from it.
+		return err
+	}
+
+	if mounted {
+		return nil
+	}
+
+	detachErr := tree.Detach()
+
+	delete(p.record.Attachments, key)
+	p.save()
+
+	if detachErr != nil {
+		// REVIEW: a failed handle detach leaves the moved mount in place
+		// with no record, so its carriers can be released under it. Keeping
+		// it needs a record state that names the mount by mount ID instead
+		// of by path; umount2 on a handle rc-node holds is not expected to
+		// fail.
+		return fmt.Errorf("detach mount moved away from %s: %w", added.containerPath(), detachErr)
+	}
+
+	return errors.New("the mount point " + added.containerPath() + " was moved while the mount was attached")
 }
 
 // openUserNamespace opens the user namespace of the Workspace runtime

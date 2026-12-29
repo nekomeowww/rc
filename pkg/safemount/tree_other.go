@@ -40,3 +40,6 @@ func (*Tree) SetIDMap(*os.File) error { return errors.ErrUnsupported }
 
 // AttachTo is supported only on Linux.
 func (*Tree) AttachTo(*Dir) error { return errors.ErrUnsupported }
+
+// Detach is supported only on Linux.
+func (*Tree) Detach() error { return errors.ErrUnsupported }

@@ -92,17 +92,21 @@ type fakeMounter struct {
 	failBeneath map[string]error
 	// failDetach fails DetachBeneath of the path.
 	failDetach map[string]error
+	// moveBeforeAttach renames a mount point to another path between its
+	// creation and AttachTo, like a tenant that owns the bus.
+	moveBeforeAttach map[string]string
 }
 
 func newFakeMounter(mountPoints ...string) *fakeMounter {
 	m := &fakeMounter{
-		mountPoints: make(map[string]bool),
-		attached:    make(map[string]fakeMount),
-		mkdirs:      make(map[string]fakeMkdir),
-		files:       make(map[string][]byte),
-		holders:     make(map[uint64][]holder),
-		failBeneath: make(map[string]error),
-		failDetach:  make(map[string]error),
+		mountPoints:      make(map[string]bool),
+		attached:         make(map[string]fakeMount),
+		mkdirs:           make(map[string]fakeMkdir),
+		files:            make(map[string][]byte),
+		holders:          make(map[uint64][]holder),
+		failBeneath:      make(map[string]error),
+		failDetach:       make(map[string]error),
+		moveBeforeAttach: make(map[string]string),
 	}
 	for _, p := range mountPoints {
 		m.mountPoints[p] = true
@@ -242,6 +246,8 @@ type fakeTree struct {
 	source   string
 	readOnly bool
 	idmap    string
+	// attachedAt is where AttachTo put the mount.
+	attachedAt string
 }
 
 func (t *fakeTree) Close() error {
@@ -266,9 +272,25 @@ func (t *fakeTree) AttachTo(target dirHandle) error {
 	t.m.mu.Lock()
 	defer t.m.mu.Unlock()
 
+	if moved, ok := t.m.moveBeforeAttach[path]; ok {
+		path = moved
+	}
+
+	t.attachedAt = path
 	t.m.mountPoints[path] = true
 	t.m.attached[path] = fakeMount{source: t.source, readOnly: t.readOnly, idmap: t.idmap}
 	t.m.attaches++
+
+	return nil
+}
+
+func (t *fakeTree) Detach() error {
+	t.m.mu.Lock()
+	defer t.m.mu.Unlock()
+
+	delete(t.m.mountPoints, t.attachedAt)
+	delete(t.m.attached, t.attachedAt)
+	t.m.detached = append(t.m.detached, t.attachedAt)
 
 	return nil
 }

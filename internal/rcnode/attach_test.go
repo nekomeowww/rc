@@ -64,6 +64,37 @@ func TestPassSync(t *testing.T) {
 		assert.Equal(t, 1, env.mounts.attaches, "an attached mount is kept")
 	})
 
+	// ROOT CAUSE:
+	//
+	// The tenant owns the mount point that MkdirAllBeneath creates, and can
+	// rename it before AttachTo. move_mount attaches to the pinned directory,
+	// so the mount appeared at the new name while the record named the old
+	// one. A later detach found nothing at the recorded path, dropped the
+	// attachment, and released the carrier under a mount that still existed.
+	//
+	// mountAttachment now checks the mount table at the recorded path after
+	// AttachTo and detaches a moved mount through its handle.
+	t.Run("detaches a mount whose mount point the tenant moved before the attach", func(t *testing.T) {
+		t.Parallel()
+
+		m := testMount()
+		mounts := defaultMounts()
+		mounts.moveBeforeAttach[testWorkspaceBus+"/src"] = testWorkspaceBus + "/moved"
+		env := newTestEnv(t, mounts, workspacePod(m), carrierPod("carrier-a", "carrier-uid-a", testClaim))
+
+		_, err := env.reconcile()
+		require.Error(t, err)
+
+		assert.False(t, env.mounts.isMounted(testWorkspaceBus+"/moved"), "the moved mount is detached")
+		assert.Contains(t, env.mounts.detached, testWorkspaceBus+"/moved")
+		assert.NotContains(t, env.ctrl.records, testPodUID, "no attachment is recorded")
+
+		condition, ok := env.condition(m)
+		require.True(t, ok)
+		assert.Equal(t, hotmount.ReasonFailed, condition.Reason)
+		assert.Contains(t, condition.Message, "was moved")
+	})
+
 	t.Run("attaches a read-only sub path and its read-only Worktree root", func(t *testing.T) {
 		t.Parallel()
 

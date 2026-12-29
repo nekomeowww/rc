@@ -166,6 +166,53 @@ func TestTreeClose(t *testing.T) {
 	require.ErrorIs(t, tree.AttachTo(openRoot(t, t.TempDir())), unix.EBADF)
 }
 
+func TestTreeDetach(t *testing.T) {
+	t.Parallel()
+
+	t.Run("detaches an attached clone", func(t *testing.T) {
+		t.Parallel()
+		requireMounts(t)
+
+		src := t.TempDir()
+		mountTmpfs(t, src)
+		target := t.TempDir()
+
+		tree, err := CloneTree(openRoot(t, src))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = tree.Close() })
+		require.NoError(t, tree.AttachTo(openRoot(t, target)))
+		require.True(t, isMounted(t, target))
+
+		require.NoError(t, tree.Detach())
+		assert.False(t, isMounted(t, target))
+	})
+
+	t.Run("detaches a clone whose target was renamed before the attach", func(t *testing.T) {
+		t.Parallel()
+		requireMounts(t)
+
+		src := t.TempDir()
+		mountTmpfs(t, src)
+		bus := t.TempDir()
+		require.NoError(t, os.Mkdir(filepath.Join(bus, "planned"), 0o755))
+
+		target := openRoot(t, filepath.Join(bus, "planned"))
+		// The tenant renames the mount point after rc-node opened it.
+		require.NoError(t, os.Rename(filepath.Join(bus, "planned"), filepath.Join(bus, "moved")))
+
+		tree, err := CloneTree(openRoot(t, src))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = tree.Close() })
+		require.NoError(t, tree.AttachTo(target))
+		t.Cleanup(func() { _ = unix.Unmount(filepath.Join(bus, "moved"), unix.MNT_DETACH) })
+
+		require.True(t, isMounted(t, filepath.Join(bus, "moved")), "the mount follows the renamed directory")
+
+		require.NoError(t, tree.Detach())
+		assert.False(t, isMounted(t, filepath.Join(bus, "moved")))
+	})
+}
+
 // openUserNamespace starts a process in a new user namespace that maps IDs 0
 // to 65535 to hostID and up, and opens its namespace file.
 func openUserNamespace(t *testing.T, hostID int) *os.File {

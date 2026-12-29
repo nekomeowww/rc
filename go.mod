@@ -20,6 +20,7 @@ require (
 	github.com/briandowns/spinner v1.23.2
 	github.com/charmbracelet/x/conpty v0.2.0
 	github.com/coder/websocket v1.8.17
+	github.com/container-storage-interface/spec v1.14.0
 	github.com/creack/pty v1.1.24
 	github.com/dave/jennifer v1.7.1
 	github.com/failsafe-go/failsafe-go v0.9.8
@@ -81,6 +82,8 @@ require (
 	k8s.io/apimachinery v0.37.4
 	k8s.io/client-go v0.37.4
 	k8s.io/component-helpers v0.37.4
+	k8s.io/cri-api v0.37.4
+	k8s.io/klog/v2 v2.140.0
 	k8s.io/streaming v0.37.4
 	k8s.io/utils v0.0.0-20261209134722-0fdc4ec4e9cd
 	sigs.k8s.io/controller-runtime v0.25.3
@@ -245,7 +248,6 @@ require (
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1 // indirect
 	k8s.io/apiserver v0.37.4 // indirect
 	k8s.io/component-base v0.37.4 // indirect
-	k8s.io/klog/v2 v2.140.0 // indirect
 	k8s.io/kube-openapi v0.0.0-20260721132016-d427ff9ee9ad // indirect
 	mvdan.cc/sh/v3 v3.15.0 // indirect
 	sigs.k8s.io/apiserver-network-proxy/konnectivity-client v0.37.2 // indirect

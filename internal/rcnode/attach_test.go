@@ -1,0 +1,290 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package rcnode
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/utils/ptr"
+
+	"github.com/nekomeowww/rc/internal/common/hotmount"
+	"github.com/nekomeowww/rc/pkg/safemount"
+)
+
+func defaultMounts() *fakeMounter {
+	return newFakeMounter(testWorkspaceBus, testRootsBus, carrierSource("carrier-uid-a"), carrierSource("carrier-uid-b"))
+}
+
+func TestPassSync(t *testing.T) {
+	t.Parallel()
+
+	t.Run("attaches a mount and reports Attached", func(t *testing.T) {
+		t.Parallel()
+
+		m := testMount()
+		env := newTestEnv(t, defaultMounts(), workspacePod(m), carrierPod("carrier-a", "carrier-uid-a", testClaim))
+
+		recheck, err := env.reconcile()
+		require.NoError(t, err)
+		assert.False(t, recheck)
+
+		target := testWorkspaceBus + "/src"
+		assert.Equal(t, fakeMount{source: carrierSource("carrier-uid-a")}, env.mounts.attached[target])
+		assert.Equal(t, fakeMkdir{uid: 1000, gid: 1000}, env.mounts.mkdirs[target], "the mount point belongs to the Workspace user")
+
+		condition, ok := env.condition(m)
+		require.True(t, ok)
+		assert.Equal(t, corev1.ConditionTrue, condition.Status)
+		assert.Equal(t, hotmount.ReasonAttached, condition.Reason)
+
+		assert.FileExists(t, filepath.Join(env.stateDir, recordsDir, string(testPodUID)+".json"), "the mount is recorded")
+
+		_, err = env.reconcile()
+		require.NoError(t, err)
+		assert.Equal(t, 1, env.mounts.attaches, "an attached mount is kept")
+	})
+
+	t.Run("attaches a read-only sub path and its read-only Worktree root", func(t *testing.T) {
+		t.Parallel()
+
+		m := testMount()
+		m.SubPath = "packages/app"
+		m.ReadOnly = true
+		env := newTestEnv(t, defaultMounts(), workspacePod(m), carrierPod("carrier-a", "carrier-uid-a", testClaim))
+
+		_, err := env.reconcile()
+		require.NoError(t, err)
+
+		source := carrierSource("carrier-uid-a")
+		assert.Equal(t, fakeMount{source: source + "/packages/app", readOnly: true}, env.mounts.attached[testWorkspaceBus+"/src"])
+		assert.Equal(t, fakeMount{source: source, readOnly: true}, env.mounts.attached[testRootsBus+"/wt-1"])
+
+		condition, _ := env.condition(m)
+		assert.Equal(t, hotmount.ReasonAttached, condition.Reason)
+	})
+
+	t.Run("idmaps the mount only when the Pod has hostUsers false", func(t *testing.T) {
+		t.Parallel()
+
+		m := testMount()
+		pod := workspacePod(m)
+		pod.Spec.HostUsers = ptr.To(false)
+		env := newTestEnv(t, defaultMounts(), pod, carrierPod("carrier-a", "carrier-uid-a", testClaim))
+
+		_, err := env.reconcile()
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(env.ctrl.procRoot, "1234", "ns", "user"), env.mounts.attached[testWorkspaceBus+"/src"].idmap)
+
+		hostPod := workspacePod(m)
+		hostPod.Spec.HostUsers = ptr.To(true)
+		hostEnv := newTestEnv(t, defaultMounts(), hostPod, carrierPod("carrier-a", "carrier-uid-a", testClaim))
+
+		_, err = hostEnv.reconcile()
+		require.NoError(t, err)
+		assert.Empty(t, hostEnv.mounts.attached[testWorkspaceBus+"/src"].idmap)
+	})
+
+	t.Run("moves to a new carrier without remounting", func(t *testing.T) {
+		t.Parallel()
+
+		m := testMount()
+		env := newTestEnv(t, defaultMounts(), workspacePod(m), carrierPod("carrier-a", "carrier-uid-a", testClaim), carrierPod("carrier-b", "carrier-uid-b", testClaim))
+
+		_, err := env.reconcile()
+		require.NoError(t, err)
+
+		m.Carrier = "carrier-b"
+		env.setDesired(m)
+
+		_, err = env.reconcile()
+		require.NoError(t, err)
+
+		assert.Equal(t, 1, env.mounts.attaches)
+		a := env.ctrl.records[testPodUID].Attachments[attachmentKey(hotmount.RoleWorkspace, testMountPath)]
+		assert.Equal(t, "carrier-b", a.Carrier)
+
+		condition, _ := env.condition(m)
+		assert.Equal(t, hotmount.ReasonAttached, condition.Reason, "the condition type does not change with the carrier")
+	})
+
+	t.Run("detaches, revalidates, reports Busy while held, then Released", func(t *testing.T) {
+		t.Parallel()
+
+		m := testMount()
+		env := newTestEnv(t, defaultMounts(), workspacePod(m), carrierPod("carrier-a", "carrier-uid-a", testClaim))
+
+		_, err := env.reconcile()
+		require.NoError(t, err)
+
+		env.mounts.holders[testDevice] = []holder{{PID: 77, Comm: "virtiofsd", Kind: "fd"}}
+		m.Detach = true
+		env.setDesired(m)
+
+		recheck, err := env.reconcile()
+		require.NoError(t, err)
+		assert.True(t, recheck, "a busy mount is checked again on the local timer")
+		assert.False(t, env.mounts.isMounted(testWorkspaceBus+"/src"))
+		assert.Equal(t, [][]string{{"rc-kube", hotmount.RevalidateSubcommand, "--path=/workspace/src"}}, env.cri.execs)
+
+		condition, _ := env.condition(m)
+		assert.Equal(t, hotmount.ReasonBusy, condition.Reason)
+		assert.Contains(t, condition.Message, "pid 77 (virtiofsd, fd)")
+		assert.True(t, env.ctrl.claimInUse(testNamespace, testClaim), "a busy mount keeps its claim in use")
+
+		env.mounts.holders[testDevice] = nil
+
+		recheck, err = env.reconcile()
+		require.NoError(t, err)
+		assert.False(t, recheck)
+		assert.Len(t, env.cri.execs, 2, "revalidation is retried with the holder check")
+
+		condition, _ = env.condition(m)
+		assert.Equal(t, hotmount.ReasonReleased, condition.Reason)
+		assert.False(t, env.ctrl.claimInUse(testNamespace, testClaim))
+		assert.NoFileExists(t, filepath.Join(env.stateDir, recordsDir, string(testPodUID)+".json"))
+
+		env.setDesired()
+
+		_, err = env.reconcile()
+		require.NoError(t, err)
+
+		_, ok := env.condition(m)
+		assert.False(t, ok, "the condition of a mount no longer desired is removed")
+	})
+
+	t.Run("waits for a carrier that is not running", func(t *testing.T) {
+		t.Parallel()
+
+		m := testMount()
+		carrier := carrierPod("carrier-a", "carrier-uid-a", testClaim)
+		carrier.Status.Phase = corev1.PodPending
+		env := newTestEnv(t, defaultMounts(), workspacePod(m), carrier)
+
+		recheck, err := env.reconcile()
+		require.NoError(t, err)
+		assert.True(t, recheck)
+
+		condition, _ := env.condition(m)
+		assert.Equal(t, corev1.ConditionFalse, condition.Status)
+		assert.Equal(t, hotmount.ReasonAttaching, condition.Reason)
+		assert.Contains(t, condition.Message, "not running")
+		assert.Empty(t, env.mounts.attached)
+	})
+
+	t.Run("fails on a symlink in the sub path and records nothing", func(t *testing.T) {
+		t.Parallel()
+
+		m := testMount()
+		m.SubPath = "link"
+		mounts := defaultMounts()
+		mounts.failBeneath[carrierSource("carrier-uid-a")+"/link"] = safemount.ErrSymlink
+		env := newTestEnv(t, mounts, workspacePod(m), carrierPod("carrier-a", "carrier-uid-a", testClaim))
+
+		_, err := env.reconcile()
+		require.Error(t, err, "a failed mount is retried with backoff")
+
+		condition, _ := env.condition(m)
+		assert.Equal(t, hotmount.ReasonFailed, condition.Reason)
+		assert.Contains(t, condition.Message, safemount.ErrSymlink.Error())
+		assert.NotEmpty(t, env.recorder.Events)
+		assert.False(t, env.ctrl.claimInUse(testNamespace, testClaim))
+	})
+
+	t.Run("keeps mounts when the annotation cannot be decoded", func(t *testing.T) {
+		t.Parallel()
+
+		m := testMount()
+		env := newTestEnv(t, defaultMounts(), workspacePod(m), carrierPod("carrier-a", "carrier-uid-a", testClaim))
+
+		_, err := env.reconcile()
+		require.NoError(t, err)
+
+		env.updatePod(testPodName, func(pod *corev1.Pod) {
+			pod.Annotations[hotmount.DesiredAnnotation] = "{"
+		})
+
+		_, err = env.reconcile()
+		require.NoError(t, err)
+		assert.True(t, env.mounts.isMounted(testWorkspaceBus+"/src"))
+	})
+
+	t.Run("detaches the mounts of a Pod that is gone", func(t *testing.T) {
+		t.Parallel()
+
+		m := testMount()
+		env := newTestEnv(t, defaultMounts(), workspacePod(m), carrierPod("carrier-a", "carrier-uid-a", testClaim))
+
+		_, err := env.reconcile()
+		require.NoError(t, err)
+
+		env.deletePod(testPodName)
+
+		_, err = env.reconcile()
+		require.NoError(t, err)
+		assert.False(t, env.mounts.isMounted(testWorkspaceBus+"/src"))
+		assert.Empty(t, env.cri.execs, "a container that is gone is not revalidated")
+		assert.Empty(t, env.ctrl.records)
+	})
+
+	t.Run("reports a detach failure as Busy", func(t *testing.T) {
+		t.Parallel()
+
+		m := testMount()
+		env := newTestEnv(t, defaultMounts(), workspacePod(m), carrierPod("carrier-a", "carrier-uid-a", testClaim))
+
+		_, err := env.reconcile()
+		require.NoError(t, err)
+
+		env.mounts.failDetach[testWorkspaceBus+"/src"] = errors.New("device or resource busy")
+		m.Detach = true
+		env.setDesired(m)
+
+		_, err = env.reconcile()
+		require.Error(t, err)
+
+		condition, _ := env.condition(m)
+		assert.Equal(t, hotmount.ReasonBusy, condition.Reason)
+		assert.Contains(t, condition.Message, "device or resource busy")
+	})
+}
+
+func TestOpenUserNamespace(t *testing.T) {
+	t.Parallel()
+
+	env := newTestEnv(t, defaultMounts())
+
+	pod := workspacePod()
+	pod.Spec.HostUsers = ptr.To(false)
+	pod.Status.ContainerStatuses[0].State = corev1.ContainerState{}
+
+	_, err := env.ctrl.newPass(t.Context(), pod, newPodRecord(pod.UID, pod.Namespace, pod.Name)).openUserNamespace()
+	assert.True(t, isWait(err), "a container that has not started is waited for")
+
+	pod.Status.ContainerStatuses[0].State.Running = &corev1.ContainerStateRunning{}
+	userNamespace, err := env.ctrl.newPass(t.Context(), pod, newPodRecord(pod.UID, pod.Namespace, pod.Name)).openUserNamespace()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = userNamespace.Close() })
+
+	_, err = os.Stat(userNamespace.Name())
+	require.NoError(t, err)
+}

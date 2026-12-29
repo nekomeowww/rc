@@ -17,7 +17,10 @@ limitations under the License.
 package module
 
 import (
+	"context"
+	"errors"
 	"io/fs"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -74,6 +77,29 @@ func TestSystemKernel(t *testing.T) {
 		require.ErrorIs(t, denied(&fs.PathError{Op: "open", Path: "/dev/kvm", Err: unix.EACCES}), ErrDenied)
 		assert.NotErrorIs(t, denied(&fs.PathError{Op: "open", Path: "/dev/kvm", Err: unix.ENOENT}), ErrDenied)
 	})
+}
+
+// ROOT CAUSE:
+//
+// CreateUserNamespace ran os.Executable() with "help" in a new user namespace
+// and waited for it to exit. In a test binary that child ignores "help" and
+// runs the whole suite again, and a suite that runs the probe (rc-kube modules
+// --probe in cmd/rc-kube) re-executes itself from every probe, so processes
+// grow without bound wherever unprivileged user namespaces are allowed.
+//
+// The probe now kills the child as soon as it has started: a started child
+// already proves that clone(CLONE_NEWUSER) and the ID maps succeeded.
+func TestSystemKernelCreateUserNamespace(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "child-ran")
+	t.Setenv(childMarkerVariable, marker)
+
+	err := systemKernel{}.CreateUserNamespace(context.Background())
+	if errors.Is(err, ErrDenied) {
+		t.Skip("this kernel or sandbox refuses unprivileged user namespaces: " + err.Error())
+	}
+	require.NoError(t, err)
+
+	assert.NoFileExists(t, marker, "the probe child is stopped before it runs this executable")
 }
 
 func TestKVMGetAPIVersion(t *testing.T) {

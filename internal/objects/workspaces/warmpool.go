@@ -269,7 +269,7 @@ func WorkspaceEligibleForWarmPool(workspace *workspacesv1alpha1.Workspace, resol
 		return false
 	}
 
-	if workspace.Spec.Docker != nil && workspace.Spec.Docker.Volume != nil {
+	if workspace.Spec.Docker != nil && (workspace.Spec.Docker.Volume != nil || workspace.Spec.Docker.Tmpfs != nil) {
 		return false
 	}
 

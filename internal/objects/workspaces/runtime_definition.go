@@ -210,7 +210,7 @@ func ResolveRuntimePlan(in runtimeDefinitionInput) (*PlannedRuntimeDefinition, e
 		HostUsers:        pod.HostUsers,
 		UseLXCFS:         def.LXCFSSupported(),
 		HomeVolume:       home,
-		UseBlockDocker:   in.Docker != nil && in.Docker.UseBlockVolume() && def.SupportsVolumeMode(corev1.PersistentVolumeBlock),
+		UseBlockDocker:   in.Docker != nil && in.Docker.UseBlockVolume() && def.SupportsVolumeMode(corev1.PersistentVolumeBlock) && runtimedef.DockerMode(dockerMode) != runtimedef.DockerModeUnprivileged,
 		DockerMode:       runtimedef.DockerMode(dockerMode),
 	}, nil
 }

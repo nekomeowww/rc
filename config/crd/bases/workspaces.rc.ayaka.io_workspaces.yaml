@@ -1147,13 +1147,35 @@ spec:
                     description: enabled turns on the in-Pod Docker daemon and exports
                       DOCKER_HOST.
                     type: boolean
+                  tmpfs:
+                    description: |-
+                      tmpfs stores /var/lib/docker in guest memory (emptyDir with medium Memory)
+                      instead of provisioning a PersistentVolumeClaim, even when the cluster
+                      configures docker.storageClass. Data is discarded when the runtime Pod
+                      stops, and usage counts against the Pod memory limit. Mutually exclusive
+                      with volume.
+                    properties:
+                      sizeLimit:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: |-
+                          sizeLimit caps the /var/lib/docker tmpfs mount. When omitted, the
+                          manager's docker.defaultStorage size is used.
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                        x-kubernetes-validations:
+                        - message: sizeLimit must be greater than zero
+                          rule: quantity(self).isGreaterThan(quantity('0'))
+                    type: object
                   volume:
                     description: |-
                       volume configures persistent /var/lib/docker storage. When set, the
                       controller provisions a Workspace-owned PersistentVolumeClaim retained
-                      across runtime suspension and restarts. When omitted, ephemeral storage
-                      is used (a Generic Ephemeral Volume when a Docker StorageClass is
-                      configured, or guest tmpfs otherwise).
+                      across runtime suspension and restarts. Mutually exclusive with tmpfs.
+                      When both volume and tmpfs are omitted, ephemeral storage is used (an
+                      ephemeral PVC when a Docker StorageClass is configured, or guest tmpfs
+                      otherwise).
                     properties:
                       accessModes:
                         description: |-
@@ -1543,6 +1565,9 @@ spec:
                     - size
                     type: object
                 type: object
+                x-kubernetes-validations:
+                - message: volume and tmpfs are mutually exclusive
+                  rule: '!(has(self.volume) && has(self.tmpfs))'
               env:
                 description: env supplies Workspace-level process defaults.
                 items:

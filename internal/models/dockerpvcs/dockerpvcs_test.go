@@ -73,6 +73,24 @@ func TestNamesAndBuilders(t *testing.T) {
 	assert.Empty(t, persistent.Labels[workspacesv1alpha1.WorkspaceVolumeRoleLabel])
 	assert.Equal(t, "gp3", ptr.Deref(persistent.Spec.StorageClassName, ""))
 	assert.Equal(t, []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}, persistent.Spec.AccessModes)
+	assert.Nil(t, persistent.Spec.VolumeMode)
+	assert.False(t, dockerpvcs.IsBlockVolume(persistent))
+
+	persistentBlock := dockerpvcs.NewPersistent(ws, "ws-docker-docker", workspacesv1alpha1.PersistentStorageSpec{
+		StorageClassName: "iscsi-block",
+		Size:             resource.MustParse("50Gi"),
+		VolumeMode:       ptr.To(corev1.PersistentVolumeBlock),
+	})
+	assert.True(t, dockerpvcs.IsBlockVolume(persistentBlock))
+	assert.Equal(t, corev1.PersistentVolumeBlock, ptr.Deref(persistentBlock.Spec.VolumeMode, ""))
+
+	persistentFS := dockerpvcs.NewPersistent(ws, "ws-docker-docker", workspacesv1alpha1.PersistentStorageSpec{
+		StorageClassName: "gp3",
+		Size:             resource.MustParse("30Gi"),
+		VolumeMode:       ptr.To(corev1.PersistentVolumeFilesystem),
+	})
+	assert.False(t, dockerpvcs.IsBlockVolume(persistentFS))
+	assert.Equal(t, corev1.PersistentVolumeFilesystem, ptr.Deref(persistentFS.Spec.VolumeMode, ""))
 
 	ephemeral := dockerpvcs.NewEphemeral(ws, "topolvm", resource.MustParse("20Gi"), true)
 	assert.Equal(t, dockerpvcs.EphemeralName(ws.Name), ephemeral.Name)

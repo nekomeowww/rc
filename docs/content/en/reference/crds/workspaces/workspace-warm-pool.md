@@ -50,14 +50,27 @@ spec defines the desired warm pool configuration.
 
 docker enables an isolated per-Pod DinD sidecar in each warm Pod.
 
+Validation rules:
+
+- `!(has(self.volume) && has(self.tmpfs))`: volume and tmpfs are mutually exclusive
+
 | Field | Type | Required | Default | Validation | Description |
 | --- | --- | --- | --- | --- | --- |
 | `enabled` | boolean | No | `true` | — | enabled turns on the in-Pod Docker daemon and exports DOCKER_HOST. |
-| `volume` | [object](#workspacewarmpool-spec-docker-volume) | No | — | — | volume configures persistent /var/lib/docker storage. When set, the controller provisions a Workspace-owned PersistentVolumeClaim retained across runtime suspension and restarts. When omitted, ephemeral storage is used (a Generic Ephemeral Volume when a Docker StorageClass is configured, or guest tmpfs otherwise). |
+| `tmpfs` | [object](#workspacewarmpool-spec-docker-tmpfs) | No | — | — | tmpfs stores /var/lib/docker in guest memory (emptyDir with medium Memory) instead of provisioning a PersistentVolumeClaim, even when the cluster configures docker.storageClass. Data is discarded when the runtime Pod stops, and usage counts against the Pod memory limit. Mutually exclusive with volume. |
+| `volume` | [object](#workspacewarmpool-spec-docker-volume) | No | — | — | volume configures persistent /var/lib/docker storage. When set, the controller provisions a Workspace-owned PersistentVolumeClaim retained across runtime suspension and restarts. Mutually exclusive with tmpfs. When both volume and tmpfs are omitted, ephemeral storage is used (an ephemeral PVC when a Docker StorageClass is configured, or guest tmpfs otherwise). |
+
+### `spec.docker.tmpfs` {#workspacewarmpool-spec-docker-tmpfs}
+
+tmpfs stores /var/lib/docker in guest memory (emptyDir with medium Memory) instead of provisioning a PersistentVolumeClaim, even when the cluster configures docker.storageClass. Data is discarded when the runtime Pod stops, and usage counts against the Pod memory limit. Mutually exclusive with volume.
+
+| Field | Type | Required | Default | Validation | Description |
+| --- | --- | --- | --- | --- | --- |
+| `sizeLimit` | int-or-string | No | — | Pattern: `^(\+\|-)?(([0-9]+(\.[0-9]*)?)\|(\.[0-9]+))(([KMGTPE]i)\|[numkMGTPE]\|([eE](\+\|-)?(([0-9]+(\.[0-9]*)?)\|(\.[0-9]+))))?$`<br>Rule: `quantity(self).isGreaterThan(quantity('0'))`: sizeLimit must be greater than zero | sizeLimit caps the /var/lib/docker tmpfs mount. When omitted, the manager's docker.defaultStorage size is used. |
 
 ### `spec.docker.volume` {#workspacewarmpool-spec-docker-volume}
 
-volume configures persistent /var/lib/docker storage. When set, the controller provisions a Workspace-owned PersistentVolumeClaim retained across runtime suspension and restarts. When omitted, ephemeral storage is used (a Generic Ephemeral Volume when a Docker StorageClass is configured, or guest tmpfs otherwise).
+volume configures persistent /var/lib/docker storage. When set, the controller provisions a Workspace-owned PersistentVolumeClaim retained across runtime suspension and restarts. Mutually exclusive with tmpfs. When both volume and tmpfs are omitted, ephemeral storage is used (an ephemeral PVC when a Docker StorageClass is configured, or guest tmpfs otherwise).
 
 | Field | Type | Required | Default | Validation | Description |
 | --- | --- | --- | --- | --- | --- |

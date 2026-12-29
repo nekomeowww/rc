@@ -26,6 +26,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -38,6 +39,7 @@ import (
 	"github.com/nekomeowww/rc/internal/models/runtimepods"
 	configobj "github.com/nekomeowww/rc/internal/objects/configs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
+	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
@@ -157,14 +159,26 @@ func (ws *Workspace) SyncDocker(ctx context.Context, kube client.Client) error {
 	podCfg := workspaceobj.NewDockerPodConfig(dockerCfg)
 
 	switch {
+	case raw.Spec.Docker != nil && raw.Spec.Docker.Volume != nil && raw.Spec.Docker.Tmpfs != nil:
+		return conditions.Block(workspaceobj.ReasonIncompatibleRuntimeCapabilities, "spec.docker.volume and spec.docker.tmpfs are mutually exclusive")
+
 	case raw.Spec.Docker != nil && raw.Spec.Docker.Volume != nil:
-		claimName, err := syncPersistentDockerPVC(ctx, kube, raw, *raw.Spec.Docker.Volume, dockerCfg)
+		claim, err := syncPersistentDockerPVC(ctx, kube, raw, *raw.Spec.Docker.Volume, rtPlan, dockerCfg)
 		if err != nil {
 			return err
 		}
 
-		podCfg.DataClaimName = claimName
-		resolved.DockerClaimName = claimName
+		podCfg.DataClaimName = claim.Name
+		podCfg.BlockVolume = dockerpvcs.IsBlockVolume(claim)
+		resolved.DockerClaimName = claim.Name
+
+	case raw.Spec.Docker != nil && raw.Spec.Docker.Tmpfs != nil:
+		size := dockerCfg.DefaultStorage.DeepCopy()
+		if raw.Spec.Docker.Tmpfs.SizeLimit != nil && !raw.Spec.Docker.Tmpfs.SizeLimit.IsZero() {
+			size = raw.Spec.Docker.Tmpfs.SizeLimit.DeepCopy()
+		}
+
+		podCfg.EphemeralStorage = &size
 
 	case dockerCfg.StorageClass != "":
 		adopted, err := dockerpvcs.FindAdoptedWarmOf(ctx, kube, raw)
@@ -258,8 +272,9 @@ func syncPersistentDockerPVC(
 	ctx context.Context, kube client.Client,
 	ws *workspacesv1alpha1.Workspace,
 	spec workspacesv1alpha1.PersistentStorageSpec,
+	rtPlan *workspaceobj.PlannedRuntimeDefinition,
 	dockerCfg workspaceobj.DockerConfig,
-) (string, error) {
+) (*corev1.PersistentVolumeClaim, error) {
 	claimName := dockerpvcs.PersistentName(ws)
 	if spec.StorageClassName == "" && dockerCfg.StorageClass != "" {
 		spec.StorageClassName = dockerCfg.StorageClass
@@ -268,40 +283,94 @@ func syncPersistentDockerPVC(
 		spec.Size = dockerCfg.DefaultStorage.DeepCopy()
 	}
 
+	explicitVolumeMode := spec.VolumeMode != nil
+	if explicitVolumeMode {
+		err := validateDockerVolumeMode(rtPlan, *spec.VolumeMode)
+		if err != nil {
+			return nil, err
+		}
+	} else if rtPlan.UseBlockDocker {
+		spec.VolumeMode = ptr.To(corev1.PersistentVolumeBlock)
+	}
+
 	claim, err := getCachedClaim(ctx, kube, ws.Namespace, claimName)
 	if err != nil {
-		return "", fmt.Errorf("get Workspace Docker PVC %s: %w", claimName, err)
+		return nil, fmt.Errorf("get Workspace Docker PVC %s: %w", claimName, err)
 	}
 
 	if claim == nil {
+		claim = dockerpvcs.NewPersistent(ws, claimName, spec)
+
 		// NOTICE: raw create, with no expectation. The name is deterministic and
 		// AlreadyExists counts as success, so a stale cache cannot create it twice.
 		// Candidate to move to Pass.Create.
-		err = dockerpvcs.Create(ctx, kube, ws, dockerpvcs.NewPersistent(ws, claimName, spec))
+		err = dockerpvcs.Create(ctx, kube, ws, claim)
 		if err != nil && !apierrors.IsAlreadyExists(err) {
-			return "", err
+			return nil, err
 		}
 
 		logf.FromContext(ctx).Info("Created Workspace Docker PVC", "name", claimName)
 
-		// Owns(&corev1.PersistentVolumeClaim{}) wakes the Workspace when the PVC binds.
-		return "", conditions.Block(workspacesv1alpha1.WorkspaceReasonDockerVolumeProvisioning, "Workspace Docker PVC "+claimName+" is provisioning")
+		waitForConsumer, err := volumeclaim.BindsOnFirstConsumer(ctx, kube, claim)
+		if err != nil {
+			return nil, err
+		}
+		if !waitForConsumer {
+			// Owns(&corev1.PersistentVolumeClaim{}) wakes the Workspace when the PVC binds.
+			return nil, conditions.Block(workspacesv1alpha1.WorkspaceReasonDockerVolumeProvisioning, "Workspace Docker PVC "+claimName+" is provisioning")
+		}
+
+		return claim, nil
 	}
 
 	err = ensureDockerPVCReady(ctx, kube, ws, claim, false, "Workspace Docker PVC "+claimName+" is provisioning")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
+
+	actualMode := corev1.PersistentVolumeFilesystem
+	if dockerpvcs.IsBlockVolume(claim) {
+		actualMode = corev1.PersistentVolumeBlock
+	}
+	if explicitVolumeMode && *spec.VolumeMode != actualMode {
+		return nil, conditions.Block(
+			workspaceobj.ReasonIncompatibleRuntimeCapabilities,
+			fmt.Sprintf("Requested volumeMode=%s conflicts with Docker PVC %s volumeMode=%s", *spec.VolumeMode, claimName, actualMode),
+		)
+	}
+
+	err = validateDockerVolumeMode(rtPlan, actualMode)
+	if err != nil {
+		return nil, err
+	}
+
 	if dockerpvcs.IsBound(claim) {
 		// NOTICE: raw resize patch of a spec field, which no Pass method writes. It
 		// patches to the target value, so a patch from a stale copy is idempotent.
 		_, _, err = workspaceobj.SyncPVCSize(ctx, kube, claim, spec.Size)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 	}
 
-	return claimName, nil
+	return claim, nil
+}
+
+func validateDockerVolumeMode(rtPlan *workspaceobj.PlannedRuntimeDefinition, mode corev1.PersistentVolumeMode) error {
+	if mode == corev1.PersistentVolumeBlock && rtPlan.DockerMode == runtimedef.DockerModeUnprivileged {
+		return conditions.Block(
+			workspaceobj.ReasonIncompatibleRuntimeCapabilities,
+			fmt.Sprintf("RuntimeClass %q does not support volumeMode=%s Docker PVCs", rtPlan.RuntimeClassName, mode),
+		)
+	}
+	if rtPlan.Definition.Capabilities != nil && !rtPlan.Definition.SupportsVolumeMode(mode) {
+		return conditions.Block(
+			workspaceobj.ReasonIncompatibleRuntimeCapabilities,
+			fmt.Sprintf("RuntimeClass %q does not support volumeMode=%s Docker PVCs", rtPlan.RuntimeClassName, mode),
+		)
+	}
+
+	return nil
 }
 
 func syncEphemeralDockerPVC(

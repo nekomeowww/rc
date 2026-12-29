@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -76,11 +77,18 @@ func keepCluster() bool {
 }
 
 func cleanupTestWorkspaces() {
+	var wg sync.WaitGroup
 	for _, ns := range []string{workspaceNamespace, quotaNamespace} {
-		By("deleting any existing Workspaces in " + ns)
-		_, _ = utils.Kubectl("delete", "workspaces", "--all", "-n", ns, "--ignore-not-found", "--timeout=3m")
-		_, _ = utils.Kubectl("delete", "ns", ns, "--ignore-not-found", "--timeout=3m")
+		wg.Go(func() {
+			defer GinkgoRecover()
+
+			By("deleting any existing Workspaces in " + ns)
+			_, _ = utils.Kubectl("delete", "workspaces", "--all", "-n", ns, "--ignore-not-found", "--timeout=3m")
+			_, _ = utils.Kubectl("delete", "ns", ns, "--ignore-not-found", "--timeout=3m")
+		})
 	}
+
+	wg.Wait()
 
 	_, _ = utils.Kubectl("delete", "priorityclass", priorityClass, "--ignore-not-found")
 }

@@ -78,6 +78,17 @@ func (c *criClient) Close() error {
 	return nil
 }
 
+// NOTICE: CRI calls carry their own deadline, like the API calls of a pass
+// (apiTimeout). rc-node holds the bus lock for a whole pass, so a runtime
+// that never answers (a stuck Kata agent) would otherwise block every later
+// pass and every CSI publish and unpublish on the node. ExecSync gets its
+// command timeout plus execDeadlineGrace, so the runtime reports its own
+// timeout first.
+const (
+	statusTimeout     = 10 * time.Second
+	execDeadlineGrace = 5 * time.Second
+)
+
 // containerInfo is the verbose container info containerd returns under the
 // "info" key of ContainerStatus.
 //
@@ -91,6 +102,9 @@ type containerInfo struct {
 
 // ContainerPID returns the host PID of the container's init process.
 func (c *criClient) ContainerPID(ctx context.Context, containerID string) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, statusTimeout)
+	defer cancel()
+
 	resp, err := c.service.ContainerStatus(ctx, &runtimeapi.ContainerStatusRequest{
 		ContainerId: containerID,
 		Verbose:     true,
@@ -115,6 +129,9 @@ func (c *criClient) ContainerPID(ctx context.Context, containerID string) (int, 
 
 // ExecSync runs cmd in the container and waits up to timeout.
 func (c *criClient) ExecSync(ctx context.Context, containerID string, cmd []string, timeout time.Duration) (execResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout+execDeadlineGrace)
+	defer cancel()
+
 	resp, err := c.service.ExecSync(ctx, &runtimeapi.ExecSyncRequest{
 		ContainerId: containerID,
 		Cmd:         cmd,

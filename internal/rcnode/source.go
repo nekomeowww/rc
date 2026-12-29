@@ -141,6 +141,9 @@ func (c *controller) resolveSource(ctx context.Context, namespace string, mount 
 
 // boundVolume returns the Filesystem PersistentVolume a claim binds.
 func (c *controller) boundVolume(ctx context.Context, namespace, claimName string) (*corev1.PersistentVolume, error) {
+	ctx, cancel := context.WithTimeout(ctx, apiTimeout)
+	defer cancel()
+
 	claim, err := c.client.CoreV1().PersistentVolumeClaims(namespace).Get(ctx, claimName, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil, waitFor("claim " + claimName + " does not exist")

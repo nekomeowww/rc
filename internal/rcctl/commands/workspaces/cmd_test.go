@@ -1723,3 +1723,39 @@ func TestWorkspaceDeletionRefreshesResourceVersionAfterStopping(t *testing.T) {
 	err := kube.Get(t.Context(), client.ObjectKeyFromObject(workspace), current)
 	assert.Error(t, err)
 }
+
+func TestFinishTopologyChangeSuspendedWorkspace(t *testing.T) {
+	t.Parallel()
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+	workspace := &workspacesv1alpha1.Workspace{
+		Name:       testWorkspaceName,
+		Namespace:  ownershipTestNamespace,
+		Generation: 3,
+		Spec: workspacesv1alpha1.WorkspaceSpec{
+			DesiredState: workspacesv1alpha1.WorkspaceDesiredStateSuspended,
+		},
+		Status: workspacesv1alpha1.WorkspaceStatus{
+			ObservedGeneration: 3,
+			Conditions: []metav1.Condition{{
+				Type:               workspacesv1alpha1.WorkspaceConditionReady,
+				Status:             metav1.ConditionFalse,
+				Reason:             "Suspended",
+				Message:            "Workspace runtime is suspended",
+				ObservedGeneration: 3,
+			}},
+		},
+	}
+
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(workspace).WithObjects(workspace).Build()
+	errBuf := new(bytes.Buffer)
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	cmd.SetErr(errBuf)
+
+	err := finishTopologyChange(cmd, kube, workspaceMountResult{workspace: workspace}, false)
+	require.NoError(t, err)
+	assert.Contains(t, errBuf.String(), "topology updated (suspended)")
+}

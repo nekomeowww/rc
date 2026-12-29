@@ -19,6 +19,7 @@ package worktreectrl
 import (
 	"fmt"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -104,6 +105,10 @@ func (p *VolumePhase) Act(req *pass) (reconcilex.Observation, error) {
 		claim = expected
 	}
 
+	if recloneRetry, ok := pendingReclone(req); ok && !claimMatchesBootstrapRetry(claim, worktree, recloneRetry.Raw) {
+		return reconcileReclone(req, claimName, claim)
+	}
+
 	// The storage is deleting or gone once the fence is closed, once a
 	// recorded child is missing, or once the owned child is terminating.
 	// Its loss must not silently authorize a new clone from today's
@@ -123,7 +128,7 @@ func (p *VolumePhase) Act(req *pass) (reconcilex.Observation, error) {
 	}
 
 	if claim == nil {
-		return createClone(req, claimName)
+		return createClone(req, claimName, false)
 	}
 
 	// Existing child storage records its creation-time defaults; parent
@@ -235,7 +240,7 @@ func planFailure(planErr *worktreeobj.PlanError) reconcilex.Observation {
 // volume from the actual source volume, and creates it. Repository state is
 // an input to creation only: an existing child recovers even when its
 // Repository was replaced or removed.
-func createClone(req *pass, claimName string) (reconcilex.Observation, error) {
+func createClone(req *pass, claimName string, allowReplace bool) (reconcilex.Observation, error) {
 	worktree := req.Object()
 	worktree.Status.WorktreePath = repoobj.WorktreePath(worktree)
 
@@ -327,9 +332,17 @@ func createClone(req *pass, claimName string) (reconcilex.Observation, error) {
 	// not create a second clone after the first one was lost, so the record
 	// and the child's absence are confirmed outside the cache.
 	live, err := req.GetLive[repositoriesv1alpha1.Worktree](client.ObjectKeyFromObject(worktree))
-	if err != nil || live == nil || live.UID != worktree.UID || live.Status.VolumeClaimName != "" {
+	if err != nil || live == nil || live.UID != worktree.UID {
 		// A newer Worktree wakes the next pass.
 		return reconcilex.Observation{}, err
+	}
+
+	if !allowReplace && live.Status.VolumeClaimName != "" {
+		return reconcilex.Observation{}, nil
+	}
+
+	if allowReplace && (checkedOut(live) || worktreeobj.MountsClosed(live)) {
+		return reconcilex.Observation{}, nil
 	}
 
 	existing, err := req.GetLive[corev1.PersistentVolumeClaim](client.ObjectKey{Namespace: worktree.Namespace, Name: claimName})
@@ -352,4 +365,138 @@ func createClone(req *pass, claimName string) (reconcilex.Observation, error) {
 	recordVolume(worktree, claim.Name, source.Name)
 
 	return reconcilex.Unhealthy(reasonProvisioning, "Child volume is provisioning"), nil
+}
+
+func pendingReclone(req *pass) (worktreeobj.BootstrapRetry, bool) {
+	worktree := req.Object()
+	if checkedOut(worktree) || worktreeobj.MountsClosed(worktree) {
+		return worktreeobj.BootstrapRetry{}, false
+	}
+
+	retry, ok := worktreeobj.PendingBootstrapRetry(worktree)
+	if !ok || !retry.Reclone {
+		return worktreeobj.BootstrapRetry{}, false
+	}
+
+	return retry, true
+}
+
+func claimMatchesBootstrapRetry(claim *corev1.PersistentVolumeClaim, worktree *repositoriesv1alpha1.Worktree, raw string) bool {
+	return claim != nil && metav1.IsControlledBy(claim, worktree) && claim.Annotations[worktreeobj.BootstrapRetryAnnotation] == raw
+}
+
+// reconcileReclone safely replaces an unused child PVC that never completed
+// checkout after an explicit reclone bootstrap retry request, without closing
+// the Worktree admission fence.
+func reconcileReclone(req *pass, claimName string, claim *corev1.PersistentVolumeClaim) (reconcilex.Observation, error) {
+	worktree := req.Object()
+
+	job, err := req.Get[batchv1.Job](client.ObjectKey{Namespace: worktree.Namespace, Name: repoobj.WorktreeBootstrapJobName(worktree)})
+	if err != nil {
+		return reconcilex.Observation{}, err
+	}
+
+	if job != nil && metav1.IsControlledBy(job, worktree) {
+		if !jobFailed(job) && job.DeletionTimestamp.IsZero() {
+			return reconcilex.Unhealthy(reasonProvisioning, "Waiting for active bootstrap Job to finish before recloning child volume"), nil
+		}
+
+		if job.DeletionTimestamp.IsZero() {
+			err := req.Kube().Client().Delete(req, job, client.PropagationPolicy(metav1.DeletePropagationBackground))
+			if err != nil && !apierrors.IsNotFound(err) {
+				return reconcilex.Observation{}, fmt.Errorf("delete failed bootstrap Job before reclone: %w", err)
+			}
+		}
+
+		return reconcilex.Unhealthy(reasonProvisioning, "Deleting failed bootstrap Job before recloning child volume"), nil
+	}
+
+	// NOTICE: replacing a child PVC is irreversible, so confirm outside the
+	// cache that the Worktree has never checked out, is not fenced, and has
+	// no active holders.
+	live, err := req.GetLive[repositoriesv1alpha1.Worktree](client.ObjectKeyFromObject(worktree))
+	if err != nil {
+		return reconcilex.Observation{}, err
+	}
+
+	if live == nil || live.UID != worktree.UID || checkedOut(live) || worktreeobj.MountsClosed(live) {
+		return reconcilex.Observation{}, nil
+	}
+
+	state, err := worktreeobj.Decode(live)
+	if err != nil {
+		return reconcilex.Observation{}, fmt.Errorf("decode Worktree holders before reclone: %w", err)
+	}
+
+	if len(state.Holders) > 0 {
+		return reconcilex.Unhealthy(reasonProvisioning, "Waiting for Worktree holders to release before recloning"), nil
+	}
+
+	if claim != nil {
+		return deleteClaimForReclone(req, claim)
+	}
+
+	// NOTICE: confirm the old PVC is gone outside the cache before creating
+	// the replacement clone under the same deterministic claim name.
+	liveClaim, err := req.GetLive[corev1.PersistentVolumeClaim](client.ObjectKey{Namespace: worktree.Namespace, Name: claimName})
+	if err != nil {
+		return reconcilex.Observation{}, err
+	}
+
+	if liveClaim != nil {
+		return reconcilex.Unhealthy(reasonProvisioning, "Waiting for old child volume removal to propagate"), nil
+	}
+
+	return createClone(req, claimName, true)
+}
+
+func deleteClaimForReclone(req *pass, claim *corev1.PersistentVolumeClaim) (reconcilex.Observation, error) {
+	worktree := req.Object()
+	if !metav1.IsControlledBy(claim, worktree) {
+		return reconcilex.Unhealthy(repositoriesv1alpha1.WorktreeReasonVolumeClaimConflict, "A PersistentVolumeClaim with the expected name is not owned by this Worktree"), nil
+	}
+
+	// NOTICE: releasing the volume guard lets Kubernetes delete the old child
+	// PVC, so confirm outside the cache that no Pod or VolumeAttachment still
+	// uses it.
+	wait, err := podsWait(req.Pass, req.Kube().LiveReader(), claim.Name)
+	if err != nil {
+		return reconcilex.Observation{}, err
+	}
+
+	attached, err := volumeclaim.ClaimHasVolumeAttachment(req, req.Kube().LiveReader(), claim)
+	if err != nil {
+		return reconcilex.Observation{}, err
+	}
+
+	if wait != nil || attached {
+		return reconcilex.Unhealthy(reasonProvisioning, "Waiting for Pods and volume attachment to detach before recloning child volume"), nil
+	}
+
+	if claim.DeletionTimestamp.IsZero() {
+		err := req.Kube().Client().Delete(req, claim, client.Preconditions{UID: &claim.UID})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return reconcilex.Observation{}, fmt.Errorf("delete Worktree child PersistentVolumeClaim for reclone: %w", err)
+		}
+
+		fresh := new(corev1.PersistentVolumeClaim)
+
+		getErr := req.Kube().Client().Get(req, client.ObjectKeyFromObject(claim), fresh)
+		if apierrors.IsNotFound(getErr) {
+			return reconcilex.Unhealthy(reasonProvisioning, "Replacing child volume for bootstrap retry"), nil
+		}
+
+		if getErr != nil {
+			return reconcilex.Observation{}, fmt.Errorf("get deleting Worktree PersistentVolumeClaim for reclone: %w", getErr)
+		}
+
+		claim = fresh
+	}
+
+	err = worktreeobj.ReleaseVolumeProtection(req, req.Kube().Client(), claim)
+	if err != nil && !apierrors.IsConflict(err) && !apierrors.IsNotFound(err) {
+		return reconcilex.Observation{}, err
+	}
+
+	return reconcilex.Unhealthy(reasonProvisioning, "Replacing child volume for bootstrap retry"), nil
 }

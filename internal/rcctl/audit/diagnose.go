@@ -180,6 +180,12 @@ func dependencyFindings(res Resource, graph graph, inventory Inventory) []Findin
 		}
 	}
 
+	if res.Kind == worktreeKind {
+		if checkout := worktreeBootstrapFailure(res); checkout != nil {
+			add("WorktreeBootstrapFailed", "", fmt.Sprintf("Worktree bootstrap failed: %s (retry with: rcctl worktree retry %s [--reclone])", checkout.Message, res.Name))
+		}
+	}
+
 	if res.StorageUnpublished && res.DeletingAt == nil && !missing[pvcRelation] {
 		result = append(result, Finding{Code: "StorageUnpublished", Severity: severityUnknown, Resource: res.ObjectRef, Message: "Status names no PVC; storage is unknown until the controller publishes it"})
 	}
@@ -205,6 +211,18 @@ func storageCondition(r Resource) *metav1.Condition {
 	}
 
 	return meta.FindStatusCondition(r.Conditions, workspacesv1alpha1.ConditionStorageReady)
+}
+
+func worktreeBootstrapFailure(r Resource) *metav1.Condition {
+	if checkout := meta.FindStatusCondition(r.Conditions, repositoriesv1alpha1.WorktreeConditionCheckoutReady); checkout != nil && checkout.Status != metav1.ConditionTrue && checkout.Reason == string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed) {
+		return checkout
+	}
+
+	if ready := meta.FindStatusCondition(r.Conditions, repositoriesv1alpha1.WorktreeConditionReady); ready != nil && ready.Status != metav1.ConditionTrue && ready.Reason == string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed) {
+		return ready
+	}
+
+	return nil
 }
 
 func unresolvedDependency(r Resource, ref Reference, inventory Inventory) Finding {

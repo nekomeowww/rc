@@ -104,6 +104,9 @@ func TestLongUnhealthyAndLargeStorageAreEvidenceNotDeletePermission(t *testing.T
 
 	assert.Contains(t, codes, "LongUnhealthy")
 	assert.Contains(t, codes, "LargeStorageRequest")
+
+	bootstrapFinding := requireFinding(t, report, "WorktreeBootstrapFailed")
+	assert.Contains(t, bootstrapFinding.Message, "rcctl worktree retry "+testWorktree)
 }
 
 func TestDataResourcesStayInDoctorOnly(t *testing.T) {

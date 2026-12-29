@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -120,6 +121,50 @@ func WorkspaceWorktreeIndexValues(object client.Object) []string {
 	}
 
 	return names
+}
+
+// MountReference names one Workspace mount that references a Worktree.
+type MountReference struct {
+	Workspace string
+	Mount     string
+}
+
+// ListMountReferences returns every non-deleted Workspace mount in namespace
+// whose spec references Worktree name, sorted by Workspace then mount name.
+func ListMountReferences(ctx context.Context, reader client.Reader, namespace, name string) ([]MountReference, error) {
+	workspaces := new(workspacesv1alpha1.WorkspaceList)
+
+	err := reader.List(ctx, workspaces, client.InNamespace(namespace))
+	if err != nil {
+		return nil, fmt.Errorf("list Workspace references for Worktree %q: %w", name, err)
+	}
+
+	refs := make([]MountReference, 0)
+
+	for _, workspace := range workspaces.Items {
+		if !workspace.DeletionTimestamp.IsZero() && !slices.Contains(workspace.Finalizers, WorkspaceCleanupFinalizer) {
+			continue
+		}
+
+		for _, mount := range workspace.Spec.Mounts {
+			if mount.WorktreeRef != nil && mount.WorktreeRef.Name == name {
+				refs = append(refs, MountReference{
+					Workspace: workspace.Name,
+					Mount:     mount.Name,
+				})
+			}
+		}
+	}
+
+	slices.SortFunc(refs, func(left, right MountReference) int {
+		if cmp := strings.Compare(left.Workspace, right.Workspace); cmp != 0 {
+			return cmp
+		}
+
+		return strings.Compare(left.Mount, right.Mount)
+	})
+
+	return refs, nil
 }
 
 // ListReferenceBlockers is ReferenceBlockers for clients without a cache

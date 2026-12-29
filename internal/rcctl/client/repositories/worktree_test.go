@@ -3,6 +3,7 @@ package repositories
 import (
 	"context"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 )
 
 func TestWorktreeClientWaitWritesBootstrapLogsBeforeReturningFailure(t *testing.T) {
@@ -234,4 +236,70 @@ func TestWorktreeClientStartSetsLabels(t *testing.T) {
 	persisted := new(repositoriesv1alpha1.Worktree)
 	require.NoError(t, kubeClient.Get(context.Background(), types.NamespacedName{Namespace: worktree.Namespace, Name: worktree.Name}, persisted))
 	assert.Equal(t, labels, persisted.Labels, "copy --label values into metadata.labels")
+}
+
+func TestWorktreeClientRetryAndWaitForRetry(t *testing.T) {
+	t.Parallel()
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+
+	failed := &repositoriesv1alpha1.Worktree{
+		Name:      "wt-failed",
+		Namespace: execTestNamespace,
+		Status: repositoriesv1alpha1.WorktreeStatus{
+			Conditions: []metav1.Condition{
+				{
+					Type:    repositoriesv1alpha1.WorktreeConditionCheckoutReady,
+					Status:  metav1.ConditionFalse,
+					Reason:  string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed),
+					Message: "old failure",
+				},
+				{
+					Type:    repositoriesv1alpha1.WorktreeConditionReady,
+					Status:  metav1.ConditionFalse,
+					Reason:  string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed),
+					Message: "old failure",
+				},
+			},
+		},
+	}
+
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(failed).WithObjects(failed).Build()
+	c := &WorktreeClient{Client: kube}
+
+	updated, retryValue, err := c.Retry(t.Context(), execTestNamespace, failed.Name, true)
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(retryValue, worktreeobj.BootstrapRetryReclonePrefix))
+	assert.Equal(t, retryValue, updated.Annotations[worktreeobj.BootstrapRetryAnnotation])
+
+	// Simulate controller observing the retry token and completing bootstrap.
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+
+		cur := new(repositoriesv1alpha1.Worktree)
+
+		getErr := kube.Get(context.Background(), types.NamespacedName{Namespace: updated.Namespace, Name: updated.Name}, cur)
+		if getErr != nil {
+			return
+		}
+
+		cur.Status.ObservedBootstrapRetry = retryValue
+		cur.Status.Conditions = []metav1.Condition{
+			{
+				Type:   repositoriesv1alpha1.WorktreeConditionCheckoutReady,
+				Status: metav1.ConditionTrue,
+			},
+			{
+				Type:   repositoriesv1alpha1.WorktreeConditionReady,
+				Status: metav1.ConditionTrue,
+			},
+		}
+		_ = kube.Status().Update(context.Background(), cur)
+	}()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+
+	require.NoError(t, c.WaitForRetry(ctx, updated, retryValue, io.Discard))
 }

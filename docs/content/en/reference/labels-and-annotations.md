@@ -6,7 +6,7 @@
 This reference lists all Kubernetes labels and annotations owned by `rc`.
 Keys under `rc.ayaka.io/` and `*.rc.ayaka.io/` are reserved for `rc` controllers and tooling.
 
-Total registered keys: **58** (**27** labels, **31** annotations) across **6** domains.
+Total registered keys: **59** (**27** labels, **32** annotations) across **6** domains.
 
 ## Configs Labels {#configs-labels}
 
@@ -184,6 +184,12 @@ Records the Workspace name for which a Worktree was generated as checkout proven
 - **Applies to:** `Lease` · **Stage:** Alpha · **Internal-only:** Yes
 
 Stores the JSON hold set coordinating exclusive write, shared mount, and shared clone access on a Repository access Lease.
+
+### `repositories.rc.ayaka.io/bootstrap-retry` {#repositories-rc-ayaka-io-bootstrap-retry}
+
+- **Applies to:** `Worktree`, `PersistentVolumeClaim`, `Job` · **Stage:** Alpha · **Internal-only:** No
+
+Opaque token requesting a new Worktree bootstrap attempt after BootstrapFailed. Prefix with "reclone:" to also replace an unused child PVC that has never completed checkout.
 
 ### `repositories.rc.ayaka.io/expand-to` {#repositories-rc-ayaka-io-expand-to}
 

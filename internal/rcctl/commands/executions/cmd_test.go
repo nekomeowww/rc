@@ -42,6 +42,9 @@ const testRetainFlag = "--retain"
 const testRemoveFlag = "--rm"
 const testDevelopmentName = "dev"
 const testEnvironmentValue = "value"
+const testCwdFlag = "--cwd"
+const testLsLongFlag = "-la"
+const testWorkspaceRepoDir = "/workspace/repo"
 
 func TestRunCommandStopsParsingRcctlFlagsAtCommand(t *testing.T) {
 	t.Parallel()
@@ -457,4 +460,87 @@ func TestRunCommandRuntimeClassAndResourceClaimFlags(t *testing.T) {
 		assert.Nil(t, cmd.Flags().Lookup("runtime-class"))
 		assert.Nil(t, cmd.Flags().Lookup("resource-claim"))
 	})
+}
+
+func TestExecResolveArgsFlagOrders(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name          string
+		argv          []string
+		wantWorkspace string
+		wantCwd       string
+		wantCommand   []string
+		wantErr       string
+	}{
+		{
+			name:          "flags before workspace with dash",
+			argv:          []string{testCwdFlag, testWorkspaceRepoDir, testDevelopmentName, "--", "ls", testLsLongFlag},
+			wantWorkspace: testDevelopmentName,
+			wantCwd:       testWorkspaceRepoDir,
+			wantCommand:   []string{"ls", testLsLongFlag},
+		},
+		{
+			name:          "flags after workspace with dash",
+			argv:          []string{testDevelopmentName, testCwdFlag, testWorkspaceRepoDir, "--", "ls", testLsLongFlag},
+			wantWorkspace: testDevelopmentName,
+			wantCwd:       testWorkspaceRepoDir,
+			wantCommand:   []string{"ls", testLsLongFlag},
+		},
+		{
+			name:          "flags after workspace without dash keep remote flags",
+			argv:          []string{testDevelopmentName, testCwdFlag, testWorkspaceRepoDir, "ls", testLsLongFlag},
+			wantWorkspace: testDevelopmentName,
+			wantCwd:       testWorkspaceRepoDir,
+			wantCommand:   []string{"ls", testLsLongFlag},
+		},
+		{
+			name:          "no flags without dash keeps remote flags",
+			argv:          []string{testDevelopmentName, "ls", testLsLongFlag},
+			wantWorkspace: testDevelopmentName,
+			wantCommand:   []string{"ls", testLsLongFlag},
+		},
+		{
+			name:          "dash before workspace skips second-stage flag parse",
+			argv:          []string{"--", testDevelopmentName, "ls", testLsLongFlag},
+			wantWorkspace: testDevelopmentName,
+			wantCommand:   []string{"ls", testLsLongFlag},
+		},
+		{
+			name:          "dash allows remote command starting with hyphen",
+			argv:          []string{testDevelopmentName, "--", "-bash", "-l"},
+			wantWorkspace: testDevelopmentName,
+			wantCommand:   []string{"-bash", "-l"},
+		},
+		{
+			name:    "unknown flag after workspace fails fast locally",
+			argv:    []string{testDevelopmentName, "--does-not-exist", "--", "ls"},
+			wantErr: "unknown flag: --does-not-exist",
+		},
+		{
+			name:    "missing command after flags fails",
+			argv:    []string{testDevelopmentName, testCwdFlag, testWorkspaceRepoDir},
+			wantErr: "exec requires WORKSPACE and COMMAND",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cmd := newRunCommand(kubeconfig.NewFlags(), false)
+			require.NoError(t, cmd.ParseFlags(tc.argv))
+
+			ws, commandArgs, err := resolveExecArgs(cmd, cmd.Flags().Args())
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantWorkspace, ws)
+			assert.Equal(t, tc.wantCwd, cmd.Flag("cwd").Value.String())
+			assert.Equal(t, tc.wantCommand, commandArgs)
+		})
+	}
 }

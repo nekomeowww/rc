@@ -163,6 +163,11 @@ type WorktreeStatus struct {
 	// +optional
 	JobName string `json:"jobName,omitempty"`
 
+	// observedBootstrapRetry records the latest bootstrap-retry annotation
+	// token that the controller has acted on.
+	// +optional
+	ObservedBootstrapRetry string `json:"observedBootstrapRetry,omitempty"`
+
 	// usedBy mirrors the Worktree hold set: admitted Workspace mounts and
 	// writers. It is written by the Worktree controller and is not a lock.
 	// +listType=atomic

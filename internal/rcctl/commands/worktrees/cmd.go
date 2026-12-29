@@ -58,6 +58,7 @@ func Register(root *cobra.Command, kubeconfigFlags *kubeconfig.Flags) {
 	worktreeCommand.AddCommand(newAddCommand(kubeconfigFlags))
 	worktreeCommand.AddCommand(newListCommand(kubeconfigFlags))
 	worktreeCommand.AddCommand(newGetCommand(kubeconfigFlags))
+	worktreeCommand.AddCommand(newRetryCommand(kubeconfigFlags))
 	worktreeCommand.AddCommand(newDeleteCommand(kubeconfigFlags))
 	worktreeCommand.AddCommand(newOwnershipCommand(kubeconfigFlags, false), newOwnershipCommand(kubeconfigFlags, true))
 	worktreeCommand.AddCommand(newExecCommand(kubeconfigFlags))
@@ -126,13 +127,13 @@ func runWorktreeDelete(ctx context.Context, kubeClient client.Client, namespace 
 		}
 	}
 
-	blockers, err := worktreeobj.ListReferenceBlockers(ctx, kubeClient, namespace, name)
+	refs, err := worktreeobj.ListMountReferences(ctx, kubeClient, namespace, name)
 	if err != nil {
 		return nil, err
 	}
 
-	if len(blockers) > 0 {
-		return nil, mountedWorktreeError(name, blockers)
+	if len(refs) > 0 {
+		return nil, mountedWorktreeError(name, refs)
 	}
 
 	state, err := worktreeobj.Decode(worktree)
@@ -148,12 +149,78 @@ func runWorktreeDelete(ctx context.Context, kubeClient client.Client, namespace 
 	return state.Holders, nil
 }
 
-func mountedWorktreeError(name string, blockers []string) error {
-	if len(blockers) == 1 {
-		return fmt.Errorf("worktree %q is mounted by Workspace %q; unmount it first", name, blockers[0])
+func mountedWorktreeError(name string, refs []worktreeobj.MountReference) error {
+	workspaces := make([]string, 0, len(refs))
+	unmountCommands := make([]string, 0, len(refs))
+
+	for _, ref := range refs {
+		if !slices.Contains(workspaces, ref.Workspace) {
+			workspaces = append(workspaces, ref.Workspace)
+		}
+
+		unmountCommands = append(unmountCommands, fmt.Sprintf("rcctl workspace unmount %s %s", ref.Workspace, ref.Mount))
 	}
 
-	return fmt.Errorf("worktree %q is mounted by Workspaces %q; unmount them first", name, strings.Join(blockers, `", "`))
+	if len(workspaces) == 1 {
+		return fmt.Errorf("worktree %q is mounted by Workspace %q; unmount it first with: %s", name, workspaces[0], strings.Join(unmountCommands, "; "))
+	}
+
+	return fmt.Errorf("worktree %q is mounted by Workspaces %q; unmount them first with: %s", name, strings.Join(workspaces, `", "`), strings.Join(unmountCommands, "; "))
+}
+
+func newRetryCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {
+	var (
+		reclone bool
+		wait    bool
+	)
+
+	cmd := &cobra.Command{
+		Use:   "retry NAME",
+		Short: "Retry bootstrap checkout for a failed Worktree",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			clusterClient, namespace, err := cluster.Connect(kubeconfigFlags)
+			if err != nil {
+				return err
+			}
+
+			worktreeClient := &repositoryclient.WorktreeClient{
+				Client:     clusterClient.Kube,
+				Kubernetes: clusterClient.Kubernetes,
+			}
+
+			worktree, retryValue, err := worktreeClient.Retry(cmd.Context(), namespace, args[0], reclone)
+			if err != nil {
+				return err
+			}
+
+			if wait {
+				err := worktreeClient.WaitForRetry(cmd.Context(), worktree, retryValue, cmd.ErrOrStderr())
+				if err != nil {
+					return err
+				}
+
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "worktree.repositories.rc.ayaka.io/%s ready\n", worktree.Name)
+				if err != nil {
+					return fmt.Errorf("fprintf: %w", err)
+				}
+
+				return nil
+			}
+
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "worktree.repositories.rc.ayaka.io/%s retry requested\n", worktree.Name)
+			if err != nil {
+				return fmt.Errorf("fprintf: %w", err)
+			}
+
+			return nil
+		},
+	}
+
+	cmd.Flags().BoolVar(&reclone, "reclone", false, "Replace the unused child PVC from the parent Repository before retrying checkout")
+	cmd.Flags().BoolVar(&wait, "wait", false, "Wait for the retried bootstrap checkout to complete")
+
+	return cmd
 }
 
 func newListCommand(kubeconfigFlags *kubeconfig.Flags) *cobra.Command {

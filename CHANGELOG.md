@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.66.1](https://github.com/nekomeowww/rc/compare/v0.66.0...v0.66.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **home:** fit the landing story on small phones ([#717](https://github.com/nekomeowww/rc/issues/717)) ([abf2205](https://github.com/nekomeowww/rc/commit/abf220516ba097180b0967132ab0ce02b8cb1e06))
+* **og:** skip Vue blocks when describing a page ([#720](https://github.com/nekomeowww/rc/issues/720)) ([2621051](https://github.com/nekomeowww/rc/commit/262105194cb35203e43f6a3cd42dadd15136165c))
+* **workspaces:** support Block persistent Docker PVCs and per-Workspace tmpfs storage ([#712](https://github.com/nekomeowww/rc/issues/712)) ([ce8e520](https://github.com/nekomeowww/rc/commit/ce8e520723ecd255c16ebeaf9699c16bcee75298))
+
 ## [0.66.0](https://github.com/nekomeowww/rc/compare/v0.65.3...v0.66.0) (2026-12-29)
 
 

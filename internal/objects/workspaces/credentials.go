@@ -106,7 +106,7 @@ func (credentials *PodCredentials) AppendStagedSecretFile(ref configsv1alpha1.Se
 	})
 	credentials.Staging.Files = append(credentials.Staging.Files, credwire.StagedFile{
 		Source: sourcePath,
-		Target: mountPath,
+		Target: path.Clean(mountPath),
 		Mode:   workspaceStagedFileMode,
 	})
 }

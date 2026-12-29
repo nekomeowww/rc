@@ -419,3 +419,258 @@ func TestResolveWorkspaceCredentials(t *testing.T) {
 		assert.Equal(t, ReasonCredentialConflict, envCond.Reason)
 	})
 }
+
+func TestResolveWorkspaceCredentialsCanonicalizesLinuxPathsAndDetectsSSHConfigConflicts(t *testing.T) {
+	t.Parallel()
+
+	const ns = "cred-ns"
+
+	linuxRuntime, err := podspec.Resolve(podspec.Target{OS: corev1.Linux})
+	require.NoError(t, err)
+
+	t.Run("canonicalizes non-canonical Linux ProcessCredential paths for staged and direct mounts", func(t *testing.T) {
+		t.Parallel()
+
+		const appSecretName = "app-secret"
+
+		secret := &corev1.Secret{
+			Name:      appSecretName,
+			Namespace: ns,
+			Data: map[string][]byte{
+				"token":  []byte("tok-value"),
+				"sysTok": []byte("sys-value"),
+			},
+		}
+		cred := &configsv1alpha1.Credential{
+			Name:      "app-cred",
+			Namespace: ns,
+			Spec: configsv1alpha1.CredentialSpec{
+				Type: configsv1alpha1.CredentialTypeProcess,
+				Process: &configsv1alpha1.ProcessCredential{
+					Files: []configsv1alpha1.CredentialFile{
+						{
+							DataRef:   configsv1alpha1.SecretKeyReference{Name: appSecretName, Key: "token"},
+							MountPath: "/home/agent/.config//./app.json",
+						},
+						{
+							DataRef:   configsv1alpha1.SecretKeyReference{Name: appSecretName, Key: "sysTok"},
+							MountPath: "/etc/tool//./token",
+						},
+					},
+				},
+			},
+		}
+
+		resolved, err := ResolveWorkspaceCredentials(
+			t.Context(), newCredentialTestClient(t, secret, cred),
+			ns,
+			nil,
+			[]workspacesv1alpha1.LocalReference{{Name: "app-cred"}},
+			linuxRuntime,
+		)
+		require.NoError(t, err)
+		require.NotNil(t, resolved.Staging)
+		require.Len(t, resolved.Staging.Files, 1)
+		assert.Equal(t, "/home/agent/.config/app.json", resolved.Staging.Files[0].Target)
+		require.Len(t, resolved.Mounts, 1)
+		assert.Equal(t, "/etc/tool/token", resolved.Mounts[0].MountPath)
+	})
+
+	t.Run("detects conflict when two ProcessCredentials clean to the same Linux path", func(t *testing.T) {
+		t.Parallel()
+
+		const dupSecretName = "dup-secret"
+
+		secret := &corev1.Secret{
+			Name:      dupSecretName,
+			Namespace: ns,
+			Data:      map[string][]byte{"a": []byte("1"), "b": []byte("2")},
+		}
+		credA := &configsv1alpha1.Credential{
+			Name:      "dup-a",
+			Namespace: ns,
+			Spec: configsv1alpha1.CredentialSpec{
+				Type: configsv1alpha1.CredentialTypeProcess,
+				Process: &configsv1alpha1.ProcessCredential{
+					Files: []configsv1alpha1.CredentialFile{
+						{DataRef: configsv1alpha1.SecretKeyReference{Name: dupSecretName, Key: "a"}, MountPath: "/home/agent/.netrc"},
+					},
+				},
+			},
+		}
+		credB := &configsv1alpha1.Credential{
+			Name:      "dup-b",
+			Namespace: ns,
+			Spec: configsv1alpha1.CredentialSpec{
+				Type: configsv1alpha1.CredentialTypeProcess,
+				Process: &configsv1alpha1.ProcessCredential{
+					Files: []configsv1alpha1.CredentialFile{
+						{DataRef: configsv1alpha1.SecretKeyReference{Name: dupSecretName, Key: "b"}, MountPath: "/home/agent/./.netrc"},
+					},
+				},
+			},
+		}
+
+		_, err := ResolveWorkspaceCredentials(
+			t.Context(), newCredentialTestClient(t, secret, credA, credB),
+			ns,
+			nil,
+			[]workspacesv1alpha1.LocalReference{{Name: "dup-a"}, {Name: "dup-b"}},
+			linuxRuntime,
+		)
+		condErr, ok := stderrors.AsType[*conditions.BlockedError](err)
+		require.True(t, ok)
+		assert.Equal(t, ReasonCredentialConflict, condErr.Reason)
+	})
+
+	t.Run("rejects root mount path on Linux", func(t *testing.T) {
+		t.Parallel()
+
+		secret := &corev1.Secret{
+			Name:      "root-secret",
+			Namespace: ns,
+			Data:      map[string][]byte{"a": []byte("1")},
+		}
+		cred := &configsv1alpha1.Credential{
+			Name:      "root-cred",
+			Namespace: ns,
+			Spec: configsv1alpha1.CredentialSpec{
+				Type: configsv1alpha1.CredentialTypeProcess,
+				Process: &configsv1alpha1.ProcessCredential{
+					Files: []configsv1alpha1.CredentialFile{
+						{DataRef: configsv1alpha1.SecretKeyReference{Name: "root-secret", Key: "a"}, MountPath: "/.."},
+					},
+				},
+			},
+		}
+
+		_, err := ResolveWorkspaceCredentials(
+			t.Context(), newCredentialTestClient(t, secret, cred),
+			ns,
+			nil,
+			[]workspacesv1alpha1.LocalReference{{Name: "root-cred"}},
+			linuxRuntime,
+		)
+		condErr, ok := stderrors.AsType[*conditions.BlockedError](err)
+		require.True(t, ok)
+		assert.Equal(t, ReasonInvalidCredential, condErr.Reason)
+	})
+
+	t.Run("detects conflict between staged SSH config fragments and ProcessCredential targeting ssh config or fragment path", func(t *testing.T) {
+		t.Parallel()
+
+		const (
+			sshSecretName   = "ssh-secret"
+			privateKeyEntry = "privateKey"
+			knownHostsEntry = "knownHosts"
+			sshConfigEntry  = "sshConfig"
+			botSSHName      = "bot-ssh"
+			procConfigName  = "proc-ssh-config"
+			procFragName    = "proc-ssh-frag"
+		)
+
+		secret := &corev1.Secret{
+			Name:      sshSecretName,
+			Namespace: ns,
+			Data: map[string][]byte{
+				privateKeyEntry: []byte("PRIVATE"),
+				knownHostsEntry: []byte("KNOWN_HOSTS"),
+				sshConfigEntry:  []byte("Host *"),
+			},
+		}
+		sshCred := &configsv1alpha1.Credential{
+			Name:      botSSHName,
+			Namespace: ns,
+			Spec: configsv1alpha1.CredentialSpec{
+				Type: configsv1alpha1.CredentialTypeSSHPrivateKey,
+				SSHPrivateKey: &configsv1alpha1.SSHPrivateKeyCredential{
+					PrivateKeyRef: configsv1alpha1.SecretKeyReference{Name: sshSecretName, Key: privateKeyEntry},
+					KnownHostsRef: configsv1alpha1.SecretKeyReference{Name: sshSecretName, Key: knownHostsEntry},
+					Config:        "Host github.com\n  IdentityFile ${identityFile}",
+				},
+			},
+		}
+		sshCred2 := &configsv1alpha1.Credential{
+			Name:      "deploy-ssh",
+			Namespace: ns,
+			Spec: configsv1alpha1.CredentialSpec{
+				Type: configsv1alpha1.CredentialTypeSSHPrivateKey,
+				SSHPrivateKey: &configsv1alpha1.SSHPrivateKeyCredential{
+					PrivateKeyRef: configsv1alpha1.SecretKeyReference{Name: sshSecretName, Key: privateKeyEntry},
+					KnownHostsRef: configsv1alpha1.SecretKeyReference{Name: sshSecretName, Key: knownHostsEntry},
+					Config:        "Host gitlab.com\n  IdentityFile ${identityFile}",
+				},
+			},
+		}
+		procSSHConfig := &configsv1alpha1.Credential{
+			Name:      procConfigName,
+			Namespace: ns,
+			Spec: configsv1alpha1.CredentialSpec{
+				Type: configsv1alpha1.CredentialTypeProcess,
+				Process: &configsv1alpha1.ProcessCredential{
+					Files: []configsv1alpha1.CredentialFile{
+						{DataRef: configsv1alpha1.SecretKeyReference{Name: sshSecretName, Key: sshConfigEntry}, MountPath: "/home/agent/.ssh/./config"},
+					},
+				},
+			},
+		}
+		procFragment := &configsv1alpha1.Credential{
+			Name:      procFragName,
+			Namespace: ns,
+			Spec: configsv1alpha1.CredentialSpec{
+				Type: configsv1alpha1.CredentialTypeProcess,
+				Process: &configsv1alpha1.ProcessCredential{
+					Files: []configsv1alpha1.CredentialFile{
+						{DataRef: configsv1alpha1.SecretKeyReference{Name: sshSecretName, Key: sshConfigEntry}, MountPath: "/home/agent/.ssh/config.d//rc_workspace_bot-ssh.conf"},
+					},
+				},
+			},
+		}
+
+		// Two SSHPrivateKey credentials with Config must still coexist cleanly.
+		both, err := ResolveWorkspaceCredentials(
+			t.Context(), newCredentialTestClient(t, secret, sshCred, sshCred2),
+			ns,
+			nil,
+			[]workspacesv1alpha1.LocalReference{{Name: botSSHName}, {Name: "deploy-ssh"}},
+			linuxRuntime,
+		)
+		require.NoError(t, err)
+		require.NotNil(t, both.Staging)
+		require.Len(t, both.Staging.SSHFragments, 2)
+
+		// ProcessCredential -> ~/.ssh/config conflicts regardless of reference order.
+		for _, order := range [][]workspacesv1alpha1.LocalReference{
+			{{Name: botSSHName}, {Name: procConfigName}},
+			{{Name: procConfigName}, {Name: botSSHName}},
+		} {
+			_, err := ResolveWorkspaceCredentials(
+				t.Context(), newCredentialTestClient(t, secret, sshCred, procSSHConfig),
+				ns,
+				nil,
+				order,
+				linuxRuntime,
+			)
+			condErr, ok := stderrors.AsType[*conditions.BlockedError](err)
+			require.True(t, ok, "expected conflict for order %+v, got %v", order, err)
+			assert.Equal(t, ReasonCredentialConflict, condErr.Reason)
+		}
+
+		// ProcessCredential -> ~/.ssh/config.d/rc_workspace_<name>.conf conflicts regardless of reference order.
+		for _, order := range [][]workspacesv1alpha1.LocalReference{
+			{{Name: botSSHName}, {Name: procFragName}},
+			{{Name: procFragName}, {Name: botSSHName}},
+		} {
+			_, err := ResolveWorkspaceCredentials(
+				t.Context(), newCredentialTestClient(t, secret, sshCred, procFragment),
+				ns,
+				nil,
+				order,
+				linuxRuntime,
+			)
+			condErr, ok := stderrors.AsType[*conditions.BlockedError](err)
+			require.True(t, ok, "expected conflict for order %+v, got %v", order, err)
+			assert.Equal(t, ReasonCredentialConflict, condErr.Reason)
+		}
+	})
+}

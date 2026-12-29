@@ -2,7 +2,7 @@
   "name": "@rc-js/root",
   "type": "module",
   "private": true,
-  "packageManager": "pnpm@12.30.1",
+  "packageManager": "pnpm@12.31.0",
   "scripts": {
     "test:run": "pnpm --filter \"./test/e2e/dataplane/sdk\" --if-present test:run",
     "typecheck": "pnpm --filter \"./test/e2e/dataplane/sdk\" --if-present typecheck"

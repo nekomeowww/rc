@@ -66,7 +66,7 @@ catalogs:
     vaul-vue: ^0.4.1
     vite: ^8.2.2
     # NOTICE: `typescript` is pinned below 7 for this site because `vue-tsc` (Volar 2.4) peers on `typescript@<7`.
-    typescript: ~5.9.3
+    typescript: ~7.1.0
     # NOTICE: VitePress 2 is still in alpha and alphas may break between releases, so the
     # version is exact. `@proj-airi/vitepress-theme` peers on `vitepress@^2.0.0-alpha.17`.
     vitepress: 2.0.0-alpha.21

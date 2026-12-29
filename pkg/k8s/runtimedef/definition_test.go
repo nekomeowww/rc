@@ -112,6 +112,24 @@ func TestApplyOverride(t *testing.T) {
 		assert.False(t, def.SupportsSPIFFEMode(runtimedef.SPIFFEModeCSI))
 		assert.True(t, def.SupportsSPIFFEMode(runtimedef.SPIFFEModePodCertificate))
 	})
+
+	t.Run("turns hot mounts off and keeps the other storage toggles", func(t *testing.T) {
+		t.Parallel()
+
+		base := runtimedef.ResolveDefault("")
+		assert.True(t, base.HotMountSupported())
+
+		def := base.ApplyOverride(runtimedef.Definition{
+			Capabilities: &runtimedef.Capabilities{
+				Storage: &runtimedef.StorageCapability{
+					HotMount: runtimedef.NewToggleCapability(false),
+				},
+			},
+		})
+		assert.False(t, def.HotMountSupported())
+		assert.True(t, def.LXCFSSupported())
+		assert.True(t, base.HotMountSupported(), "the override must not change the base")
+	})
 }
 
 func TestDefinitionValidate(t *testing.T) {
@@ -198,6 +216,7 @@ func TestDefinitionValidate(t *testing.T) {
 		assert.False(t, nilDef.SupportsSPIFFEMode(runtimedef.SPIFFEModeCSI))
 		assert.False(t, nilDef.SupportsInPlaceResize())
 		assert.False(t, nilDef.LXCFSSupported())
+		assert.False(t, nilDef.HotMountSupported())
 
 		base := runtimedef.ResolveDefault("  Sysbox-Runc  ")
 		same := base.ApplyOverride(runtimedef.Definition{

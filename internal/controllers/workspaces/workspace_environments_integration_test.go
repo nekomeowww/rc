@@ -176,6 +176,17 @@ var _ = Describe("Workspaces with several environments", func() {
 
 		return corev1.Volume{}
 	}
+	volumeMount := func(pod *corev1.Pod, name string) corev1.VolumeMount {
+		for _, mount := range pod.Spec.Containers[0].VolumeMounts {
+			if mount.Name == name {
+				return mount
+			}
+		}
+
+		Fail("Pod container has no volumeMount " + name)
+
+		return corev1.VolumeMount{}
+	}
 	claim := func(name string) *corev1.PersistentVolumeClaim {
 		claim := new(corev1.PersistentVolumeClaim)
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, claim)).To(Succeed())
@@ -217,7 +228,8 @@ var _ = Describe("Workspaces with several environments", func() {
 		Expect(clone.Spec.AccessModes).To(Equal([]corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}), "a clone belongs to one Workspace, which mounts it read-only")
 		Expect(clone.Spec.DataSource.Name).To(Equal(testPrefixEarlier))
 		Expect(metav1.IsControlledBy(clone, workspace)).To(BeTrue())
-		Expect(volume(pod, testEnvironmentVolume).PersistentVolumeClaim.ReadOnly).To(BeTrue())
+		Expect(volume(pod, testEnvironmentVolume).PersistentVolumeClaim.ReadOnly).To(BeFalse())
+		Expect(volumeMount(pod, testEnvironmentVolume).ReadOnly).To(BeTrue())
 		Expect(pod.Spec.Containers[0].Args).To(ContainElement("--activation-file=/run/rc/environments/activation.json"))
 
 		runtimeActivation, configMap := activation(key)

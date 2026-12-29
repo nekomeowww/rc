@@ -1,5 +1,6 @@
-# rc-node reads the Workspace and carrier Pods of its node with the volumes
-# they reference, and writes the per-mount Pod conditions of ADR 0018.
+# rc-node watches the Workspace and carrier Pods of its node, gets the
+# claims and volumes they reference, and writes the per-mount Pod conditions
+# of ADR 0018 and their events.k8s.io Events.
 #
 # NOTICE: RBAC cannot limit pods/status patch to the Pods of one node.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -15,12 +16,16 @@ rules:
   - ""
   resources:
   - pods
+  verbs:
+  - list
+  - watch
+- apiGroups:
+  - ""
+  resources:
   - persistentvolumeclaims
   - persistentvolumes
   verbs:
   - get
-  - list
-  - watch
 - apiGroups:
   - ""
   resources:
@@ -28,7 +33,6 @@ rules:
   verbs:
   - patch
 - apiGroups:
-  - ""
   - events.k8s.io
   resources:
   - events

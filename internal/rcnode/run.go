@@ -174,7 +174,9 @@ func Run(ctx context.Context, cfg Config) error {
 		factory.Start(groupCtx.Done())
 
 		if !cache.WaitForCacheSync(groupCtx.Done(), podInformer.Informer().HasSynced) {
-			return groupCtx.Err()
+			// The group is stopping: either ctx ended, which is a clean
+			// shutdown, or another member failed and reports its own error.
+			return nil
 		}
 
 		ctrl.enqueueRecords()

@@ -57,6 +57,9 @@ type treeHandle interface {
 	SetReadOnly() error
 	SetIDMap(userNamespace *os.File) error
 	AttachTo(target dirHandle) error
+	// Detach lazily unmounts the attached tree through its handle, wherever
+	// its mount point is now.
+	Detach() error
 }
 
 // holder is a process that still uses a file system (safemount.Holder).

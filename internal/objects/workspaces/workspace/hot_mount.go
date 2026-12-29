@@ -317,6 +317,9 @@ func (m *HotMounter) createCarrier(
 ) error {
 	retryKey := reconcilex.FormatAdmissionRetryKey(ws.UID, ws.Generation, admissionSubjectHotMount)
 	if retryAfter, pending := m.admissionRetries.Pending(retryKey); pending {
+		// NOTICE: an admission webhook that rejected the carrier reports
+		// nothing a watch sees when it would accept it; the retry backoff is
+		// the deadline.
 		return conditions.BlockFor(workspacesv1alpha1.WorkspaceReasonAdmissionRejected, "Waiting to retry a rejected hot-mount carrier Pod", retryAfter)
 	}
 
@@ -336,6 +339,8 @@ func (m *HotMounter) createCarrier(
 			delay := m.admissionRetries.Record(retryKey)
 			message := reconcilex.FormatAdmissionRejection("Hot-mount carrier Pod "+want.Name, apiStatusError(err))
 
+			// NOTICE: no watch reports when the rejecting webhook or policy
+			// would accept the carrier; retry after the recorded backoff.
 			return conditions.BlockFor(workspacesv1alpha1.WorkspaceReasonAdmissionRejected, message, delay)
 		}
 

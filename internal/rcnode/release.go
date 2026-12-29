@@ -18,7 +18,6 @@ package rcnode
 
 import (
 	"fmt"
-	"path/filepath"
 	"slices"
 
 	"golang.org/x/exp/collection/set"
@@ -107,12 +106,10 @@ func (c *controller) writeReleaseFile(carrier *corev1.Pod) error {
 		return fmt.Errorf("carrier Pod %s/%s has an invalid UID", carrier.Namespace, carrier.Name)
 	}
 
-	// NOTICE: kubelet keeps an emptyDir of a Pod at
-	// <kubelet-dir>/pods/<pod-uid>/volumes/kubernetes.io~empty-dir/<volume>
-	// (observed in the runtime evidence note, "Setup"). The control volume
-	// is a Memory emptyDir, its own tmpfs mount, so it is opened as the
-	// root: resolving into it from its parent would cross a mount point.
-	controlDir := filepath.Join(c.kubeletDir, "pods", string(carrier.UID), "volumes", "kubernetes.io~empty-dir", hotmount.ControlVolume)
+	// The control volume is a Memory emptyDir, its own tmpfs mount, so it is
+	// opened as the root: resolving into it from its parent would cross a
+	// mount point.
+	controlDir := podVolumePath(c.kubeletDir, carrier.UID, emptyDirPluginDir, hotmount.ControlVolume)
 
 	root, err := c.mounts.OpenRoot(controlDir)
 	if err != nil {

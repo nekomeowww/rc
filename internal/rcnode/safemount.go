@@ -140,6 +140,10 @@ func (t safeTree) AttachTo(target dirHandle) error {
 	return t.tree.AttachTo(target.(safeDir).dir)
 }
 
+func (t safeTree) Detach() error {
+	return t.tree.Detach()
+}
+
 // mountPointsBelow reads the mount table of rc-node's mount namespace.
 func mountPointsBelow(path string) ([]string, error) {
 	mounts, err := mountinfo.GetMounts(mountinfo.PrefixFilter(path))

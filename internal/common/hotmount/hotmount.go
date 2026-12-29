@@ -33,6 +33,8 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/exp/collection/set"
+
 	rcmetadata "github.com/nekomeowww/rc/apis/kubernetes/metadata"
 )
 
@@ -84,21 +86,23 @@ const (
 // volume that only this carrier publishes, so kubelet never unstages a
 // volume while a hot mount still references it.
 const (
-	CarrierSubcommand  = "carrier"
-	ReleaseFileFlag    = "release-file"
-	ControlVolume      = "hot-mount-control"
-	ControlMountPath   = "/run/rc/hot-mount"
-	ReleaseFileName    = "release"
-	ReleaseFilePath    = ControlMountPath + "/" + ReleaseFileName
-	CarrierContainer   = "carrier"
-	RevalidateFlagPath = "path"
+	CarrierSubcommand = "carrier"
+	ReleaseFileFlag   = "release-file"
+	ControlVolume     = "hot-mount-control"
+	ControlMountPath  = "/run/rc/hot-mount"
+	ReleaseFileName   = "release"
+	ReleaseFilePath   = ControlMountPath + "/" + ReleaseFileName
+	CarrierContainer  = "carrier"
 )
 
 // RevalidateSubcommand is the rc-kube subcommand rc-node runs in the
 // Workspace runtime container through CRI ExecSync after it detaches a
 // mount. It reads RevalidateFlagPath so Kata and gVisor drop their cached
 // view of the detached mount.
-const RevalidateSubcommand = "revalidate-mount"
+const (
+	RevalidateSubcommand = "revalidate-mount"
+	RevalidateFlagPath   = "path"
+)
 
 // Desired is the full set of hot mounts the manager wants on one Workspace
 // Pod. Mounts are sorted by Name.
@@ -225,18 +229,18 @@ func Decode(value string) (Desired, error) {
 // every path without following symlinks; Validate only rejects malformed
 // input.
 func (d Desired) Validate() error {
-	names := make(map[string]struct{}, len(d.Mounts))
+	names := set.Of[string]()
 
 	for index, mount := range d.Mounts {
 		if mount.Name == "" || mount.Worktree == "" || mount.ClaimName == "" || mount.Carrier == "" || mount.Volume == "" {
 			return errors.New("hot mount " + strconv.Itoa(index) + " misses a name, worktree, claim, carrier, or volume")
 		}
 
-		if _, dup := names[mount.Name]; dup {
+		if names.Contains(mount.Name) {
 			return errors.New("hot mount " + mount.Name + " is listed twice")
 		}
 
-		names[mount.Name] = struct{}{}
+		names.Insert(mount.Name)
 
 		if !isRelativeClean(mount.Path) {
 			return errors.New("hot mount " + mount.Name + " has an invalid path " + strconv.Quote(mount.Path))

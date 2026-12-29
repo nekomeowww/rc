@@ -47,6 +47,9 @@ const (
 	recheckMaxDelay  = 30 * time.Second
 	// execTimeout bounds one revalidation in the Workspace container.
 	execTimeout = 10 * time.Second
+	// apiTimeout bounds one Kubernetes API call of a pass, which holds the
+	// bus lock (see the NOTICE on statusTimeout).
+	apiTimeout = 30 * time.Second
 )
 
 // State directory layout.

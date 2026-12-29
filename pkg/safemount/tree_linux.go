@@ -132,3 +132,20 @@ func (t *Tree) AttachTo(target *Dir) error {
 
 	return nil
 }
+
+// Detach lazily unmounts (MNT_DETACH) an attached Tree through its handle,
+// wherever its mount point is now. A tenant that renames the target
+// directory before or during AttachTo moves the mount with it; Detach still
+// finds the mount, because it never resolves the target path.
+//
+// NOTICE: like DetachBeneath, it passes /proc/self/fd/<fd> to umount2. The
+// kernel resolves that magic link to the mount the handle pins, which after
+// move_mount is the attached mount, not by name.
+func (t *Tree) Detach() error {
+	err := unix.Unmount(procSelfFD(t.fd), unix.MNT_DETACH)
+	if err != nil {
+		return fmt.Errorf("detach mount: %w", err)
+	}
+
+	return nil
+}

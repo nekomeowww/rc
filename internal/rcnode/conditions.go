@@ -17,6 +17,7 @@ limitations under the License.
 package rcnode
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -45,7 +46,10 @@ func (p *pass) writeConditions(desired hotmount.Desired) error {
 		return nil
 	}
 
-	_, err := p.client.CoreV1().Pods(p.pod.Namespace).Patch(p.ctx, p.pod.Name, types.StrategicMergePatchType, patch, metav1.PatchOptions{FieldManager: fieldManager}, "status")
+	ctx, cancel := context.WithTimeout(p.ctx, apiTimeout)
+	defer cancel()
+
+	_, err := p.client.CoreV1().Pods(p.pod.Namespace).Patch(ctx, p.pod.Name, types.StrategicMergePatchType, patch, metav1.PatchOptions{FieldManager: fieldManager}, "status")
 	if err != nil {
 		return fmt.Errorf("patch hot-mount conditions of Pod %s/%s: %w", p.pod.Namespace, p.pod.Name, err)
 	}

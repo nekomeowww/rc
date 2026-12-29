@@ -322,6 +322,64 @@ dataPlaneGateway:
   affinity: {}
   terminationGracePeriodSeconds: 15
 
+# rc-node, the Worktree hot-mount node plugin (ADR 0018).
+# A privileged DaemonSet in the release namespace that registers the
+# hotmounts.workspaces.rc.ayaka.io CSI driver with kubelet and mounts
+# Worktrees into running Linux Workspace Pods. It needs Linux 5.12 or later
+# on the nodes, and the cluster must allow inline CSI volumes of the driver.
+rcNode:
+  # Render the rc-node DaemonSet, its CSIDriver object, and its RBAC.
+  enabled: true
+  image:
+    # Full image reference. rc-node ships in the rc-kube image, so empty uses
+    # managerConfig.config.runtime.rcKubeImage.
+    reference: ""
+    pullPolicy: IfNotPresent
+  # The kubelet root directory on the nodes. Change it only for distributions
+  # that move it (for example k0s or MicroK8s).
+  kubeletDir: /var/lib/kubelet
+  # Host directory where rc-node keeps its bus directories and mount records.
+  stateDir: /var/lib/rc/node
+  # CRI socket rc-node uses to find Workspace containers and run
+  # rc-kube revalidate-mount in them. The socket's directory is mounted from
+  # the host.
+  criEndpoint: unix:///run/containerd/containerd.sock
+  # Port of the rc-node /healthz endpoint used by the probes.
+  healthPort: 9810
+  # rc-node must keep running while hot mounts exist on a node.
+  priorityClassName: system-node-critical
+  extraArgs: []
+  podAnnotations: {}
+  podLabels: {}
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+  nodeSelector:
+    kubernetes.io/os: linux
+  # Run on every node, including tainted ones, so every Workspace Pod can
+  # publish its hot-mount bus.
+  tolerations:
+    - operator: Exists
+  affinity: {}
+  # The node-driver-registrar sidecar that registers rc-node with kubelet.
+  nodeDriverRegistrar:
+    image:
+      # Source: https://github.com/kubernetes-csi/node-driver-registrar/releases/tag/v2.13.0
+      repository: registry.k8s.io/sig-storage/csi-node-driver-registrar
+      tag: v2.13.0
+      pullPolicy: IfNotPresent
+    # Port of the registrar /healthz endpoint used by its liveness probe.
+    healthPort: 9809
+    resources:
+      requests:
+        cpu: 5m
+        memory: 16Mi
+      limits:
+        memory: 64Mi
+
 # ==============================================================================
 # Optional Infrastructure Subcharts (all disabled by default)
 # ==============================================================================

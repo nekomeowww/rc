@@ -9,9 +9,13 @@
 # The runtime container then runs that rc-kube, so it always has the version of
 # the controller, whatever the Workspace image holds. Both binaries are static,
 # and the image needs no shell.
+#
+# The image also ships rc-node, the Worktree hot-mount node plugin (ADR 0018).
+# Its DaemonSet runs /usr/local/bin/rc-node from this image, so rc-node always
+# has the version of the rc-kube it releases and revalidates.
 
 # ------------------------------------------------------------------------------
-# Stage 1: Build rc-kube binary
+# Stage 1: Build the rc-kube and rc-node binaries
 # ------------------------------------------------------------------------------
 FROM --platform=$BUILDPLATFORM golang:1.27.5 AS builder
 
@@ -35,6 +39,10 @@ CGO_ENABLED=0 GOOS="${TARGETOS:-linux}" GOARCH="${TARGETARCH}" \
   go build -trimpath \
     -ldflags "-X github.com/nekomeowww/rc/internal/version.Version=${VERSION}" \
     -o /out/rc-kube ./cmd/rc-kube
+CGO_ENABLED=0 GOOS="${TARGETOS:-linux}" GOARCH="${TARGETARCH}" \
+  go build -trimpath \
+    -ldflags "-X github.com/nekomeowww/rc/internal/version.Version=${VERSION}" \
+    -o /out/rc-node ./cmd/rc-node
 EOF
 
 # ------------------------------------------------------------------------------
@@ -85,6 +93,7 @@ LABEL org.opencontainers.image.source="https://github.com/nekomeowww/rc" \
 RUN apk add --no-cache e2fsprogs e2fsprogs-extra util-linux-misc
 
 COPY --from=builder /out/rc-kube /usr/local/bin/rc-kube
+COPY --from=builder /out/rc-node /usr/local/bin/rc-node
 COPY --from=tini-downloader /out/tini /usr/local/bin/tini
 RUN ln -sf rc-kube /usr/local/bin/enva
 

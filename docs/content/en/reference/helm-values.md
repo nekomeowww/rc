@@ -20,6 +20,7 @@ This page lists every key of the `rc` Helm chart's `values.yaml`, grouped by top
 - [`securityContext`](#values-securitycontext)
 - [`resources`](#values-resources)
 - [`dataPlaneGateway`](#values-dataplanegateway)
+- [`rcNode`](#values-rcnode)
 - [`node-feature-discovery`](#values-node-feature-discovery)
 - [`kata-deploy`](#values-kata-deploy)
 - [`spire`](#values-spire)
@@ -127,9 +128,9 @@ Hot-reloaded cluster-level ManagerConfig (config.rc.ayaka.io/v1alpha1). Secret c
 | `managerConfig.configMapKey` | string | `"config.yaml"` | — |
 | `managerConfig.config` | object | — | Structured config.rc.ayaka.io/v1alpha1 payload (apiVersion is added automatically). |
 | `managerConfig.config.runtime` | object | — | — |
-| `managerConfig.config.runtime.runnerImage` | string | `"ghcr.io/nekomeowww/rc/runner:0.65.3"` | — |
-| `managerConfig.config.runtime.rcKubeImage` | string | `"ghcr.io/nekomeowww/rc/rc-kube:0.65.3"` | — |
-| `managerConfig.config.runtime.envToolsImage` | string | `"ghcr.io/nekomeowww/rc/env-tools:0.65.3"` | — |
+| `managerConfig.config.runtime.runnerImage` | string | `"ghcr.io/nekomeowww/rc/runner:0.66.1"` | — |
+| `managerConfig.config.runtime.rcKubeImage` | string | `"ghcr.io/nekomeowww/rc/rc-kube:0.66.1"` | — |
+| `managerConfig.config.runtime.envToolsImage` | string | `"ghcr.io/nekomeowww/rc/env-tools:0.66.1"` | — |
 | `managerConfig.config.runtime.podLevelResources` | bool | `false` | Set to true on Kubernetes &gt;= 1.35 with PodLevelResources enabled to let runtime and sidecar containers share a single Pod-level cgroup budget. |
 | `managerConfig.config.lifecycle` | object | — | — |
 | `managerConfig.config.lifecycle.workspaceStartTimeout` | string | `"1h"` | — |
@@ -263,6 +264,46 @@ Optional Workspace Data Plane Gateway (disabled by default). Runs `/manager data
 | `dataPlaneGateway.tolerations` | list | `[]` | — |
 | `dataPlaneGateway.affinity` | object | `{}` | — |
 | `dataPlaneGateway.terminationGracePeriodSeconds` | int | `15` | — |
+
+## `rcNode` {#values-rcnode}
+
+rc-node, the Worktree hot-mount node plugin (ADR 0018). A privileged DaemonSet in the release namespace that registers the hotmounts.workspaces.rc.ayaka.io CSI driver with kubelet and mounts Worktrees into running Linux Workspace Pods. It needs Linux 5.12 or later on the nodes, and the cluster must allow inline CSI volumes of the driver.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `rcNode.enabled` | bool | `true` | Render the rc-node DaemonSet, its CSIDriver object, and its RBAC. |
+| `rcNode.image` | object | — | — |
+| `rcNode.image.reference` | string | `""` | Full image reference. rc-node ships in the rc-kube image, so empty uses managerConfig.config.runtime.rcKubeImage. |
+| `rcNode.image.pullPolicy` | string | `"IfNotPresent"` | — |
+| `rcNode.kubeletDir` | string | `"/var/lib/kubelet"` | The kubelet root directory on the nodes. Change it only for distributions that move it (for example k0s or MicroK8s). |
+| `rcNode.stateDir` | string | `"/var/lib/rc/node"` | Host directory where rc-node keeps its bus directories and mount records. |
+| `rcNode.criEndpoint` | string | `"unix:///run/containerd/containerd.sock"` | CRI socket rc-node uses to find Workspace containers and run rc-kube revalidate-mount in them. The socket's directory is mounted from the host. |
+| `rcNode.healthPort` | int | `9810` | Port of the rc-node /healthz endpoint used by the probes. |
+| `rcNode.priorityClassName` | string | `"system-node-critical"` | rc-node must keep running while hot mounts exist on a node. |
+| `rcNode.extraArgs` | list | `[]` | — |
+| `rcNode.podAnnotations` | object | `{}` | — |
+| `rcNode.podLabels` | object | `{}` | — |
+| `rcNode.resources` | object | — | — |
+| `rcNode.resources.requests` | object | — | — |
+| `rcNode.resources.requests.cpu` | string | `"10m"` | — |
+| `rcNode.resources.requests.memory` | string | `"64Mi"` | — |
+| `rcNode.resources.limits` | object | — | — |
+| `rcNode.resources.limits.memory` | string | `"256Mi"` | — |
+| `rcNode.nodeSelector` | object | `{"kubernetes.io/os":"linux"}` | — |
+| `rcNode.tolerations` | list | `[{"operator":"Exists"}]` | Run on every node, including tainted ones, so every Workspace Pod can publish its hot-mount bus. |
+| `rcNode.affinity` | object | `{}` | — |
+| `rcNode.nodeDriverRegistrar` | object | — | The node-driver-registrar sidecar that registers rc-node with kubelet. |
+| `rcNode.nodeDriverRegistrar.image` | object | — | — |
+| `rcNode.nodeDriverRegistrar.image.repository` | string | `"registry.k8s.io/sig-storage/csi-node-driver-registrar"` | Source: https://github.com/kubernetes-csi/node-driver-registrar/releases/tag/v2.13.0 |
+| `rcNode.nodeDriverRegistrar.image.tag` | string | `"v2.13.0"` | — |
+| `rcNode.nodeDriverRegistrar.image.pullPolicy` | string | `"IfNotPresent"` | — |
+| `rcNode.nodeDriverRegistrar.healthPort` | int | `9809` | Port of the registrar /healthz endpoint used by its liveness probe. |
+| `rcNode.nodeDriverRegistrar.resources` | object | — | — |
+| `rcNode.nodeDriverRegistrar.resources.requests` | object | — | — |
+| `rcNode.nodeDriverRegistrar.resources.requests.cpu` | string | `"5m"` | — |
+| `rcNode.nodeDriverRegistrar.resources.requests.memory` | string | `"16Mi"` | — |
+| `rcNode.nodeDriverRegistrar.resources.limits` | object | — | — |
+| `rcNode.nodeDriverRegistrar.resources.limits.memory` | string | `"64Mi"` | — |
 
 ## `node-feature-discovery` {#values-node-feature-discovery}
 

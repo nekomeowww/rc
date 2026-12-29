@@ -1,0 +1,19 @@
+{{- if .Values.rcNode.enabled }}
+# The CSI driver of the Workspace Pod hot-mount bus (ADR 0018). The name is
+# hotmount.DriverName in internal/common/hotmount and must match exactly.
+apiVersion: storage.k8s.io/v1
+kind: CSIDriver
+metadata:
+  name: hotmounts.workspaces.rc.ayaka.io
+  labels:
+    {{- include "rc.rcNodeLabels" . | nindent 4 }}
+spec:
+  # The bus is a node-local directory; there is nothing to attach.
+  attachRequired: false
+  # rc-node reads the Pod UID and namespace from the publish request.
+  podInfoOnMount: true
+  volumeLifecycleModes:
+    - Ephemeral
+  # rc-node owns the bus root with the uid and gid volume attributes.
+  fsGroupPolicy: None
+{{- end }}

@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package credentials_test
+package credentials
 
 import (
 	"os"
@@ -26,7 +26,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	credwire "github.com/nekomeowww/rc/internal/common/credentials"
-	rckubecreds "github.com/nekomeowww/rc/internal/rckube/credentials"
 )
 
 func TestStageCredentials(t *testing.T) {
@@ -65,7 +64,7 @@ func TestStageCredentials(t *testing.T) {
 		},
 	}
 
-	links, err := rckubecreds.Stage(homeDir, stagedDir, manifest)
+	links, err := Stage(homeDir, stagedDir, manifest)
 	require.NoError(t, err)
 	require.Len(t, links, 3)
 
@@ -104,12 +103,12 @@ func TestStageCredentials(t *testing.T) {
 	assert.Contains(t, string(fragData), "UserKnownHostsFile "+filepath.ToSlash(khTarget))
 
 	// Re-running Stage is idempotent.
-	links2, err := rckubecreds.Stage(homeDir, stagedDir, manifest)
+	links2, err := Stage(homeDir, stagedDir, manifest)
 	require.NoError(t, err)
 	assert.Equal(t, links, links2)
 
 	// Removing all credentials prunes stale symlinks (including config.d).
-	require.NoError(t, rckubecreds.PruneStale(homeDir))
+	require.NoError(t, PruneStale(homeDir))
 
 	_, err = os.Lstat(keyTarget)
 	require.ErrorIs(t, err, os.ErrNotExist)
@@ -129,7 +128,7 @@ func TestStageRefusesNonEmptyRegularUserFile(t *testing.T) {
 	require.NoError(t, os.WriteFile(target, []byte("user-owned-key"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(sourcesDir, "k"), []byte("secret-key"), 0o440))
 
-	_, err := rckubecreds.Stage(homeDir, stagedDir, credwire.StagingManifest{
+	_, err := Stage(homeDir, stagedDir, credwire.StagingManifest{
 		SourcesDir: sourcesDir,
 		Files:      []credwire.StagedFile{{Source: "k", Target: target, Mode: 0o600}},
 	})

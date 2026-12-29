@@ -27,13 +27,13 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/common/hotmount"
 	"github.com/nekomeowww/rc/internal/managerconfig"
-	"github.com/nekomeowww/rc/internal/models/hotmountpods"
+	"github.com/nekomeowww/rc/internal/models/carrierpods"
 	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
-	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -107,7 +107,9 @@ func TestHotMount(t *testing.T) {
 		newPod := new(corev1.Pod)
 		require.NoError(t, kubeClient.Get(ctx, key, newPod))
 		assert.NotEmpty(t, newPod.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation])
-		assert.NotEmpty(t, newPod.Spec.Volumes[1].HostPath, "new Linux runtime supports hot Worktree mounts")
+		assert.True(t, slices.ContainsFunc(newPod.Spec.Volumes, func(volume corev1.Volume) bool {
+			return volume.CSI != nil && volume.CSI.Driver == hotmount.DriverName
+		}), "new Linux runtime receives hot Worktree mounts through the bus")
 	})
 
 	t.Run("keeps the runtime and an active process", func(t *testing.T) {
@@ -179,13 +181,17 @@ func TestHotMount(t *testing.T) {
 		require.NoError(t, kubeClient.Get(ctx, key, runtimePod))
 		assert.Equal(t, runtimeUID, runtimePod.UID, "adding a Worktree retains the runtime Pod")
 
-		mount := workspaceobj.HotWorktreeMount{Name: mountName, Worktree: worktree.Name, Path: mountName, ClaimName: worktree.Name}
-		helper := new(corev1.Pod)
-		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Name: workspaceobj.HotMountHelperName(ws, mount), Namespace: ws.Namespace}, helper))
-		assert.Equal(t, "node-a", helper.Spec.NodeName)
-		assert.Equal(t, worktree.Name, helper.Spec.Volumes[0].PersistentVolumeClaim.ClaimName)
-		assert.True(t, *helper.Spec.Containers[0].SecurityContext.Privileged)
-		assert.Equal(t, corev1.MountPropagationBidirectional, *helper.Spec.Containers[0].VolumeMounts[1].MountPropagation)
+		carrier := new(corev1.Pod)
+		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Name: workspaceobj.HotMountCarrierName(ws.Name, []string{worktree.Name}), Namespace: ws.Namespace}, carrier))
+		assert.Equal(t, []string{worktree.Name}, carrierpods.ClaimNames(carrier))
+		assert.Nil(t, carrier.Spec.Containers[0].SecurityContext.Privileged)
+		assert.Equal(t, []string{"node-a"}, carrier.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchFields[0].Values)
+		require.NoError(t, kubeClient.Get(ctx, key, runtimePod))
+		desired, err := hotmount.Decode(runtimePod.Annotations[hotmount.DesiredAnnotation])
+		require.NoError(t, err)
+		require.Len(t, desired.Mounts, 1)
+		assert.Equal(t, carrier.Name, desired.Mounts[0].Carrier)
+		assert.Equal(t, carrierpods.VolumeName(worktree.Name), desired.Mounts[0].Volume)
 		require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
 		state, err := worktreeobj.Decode(worktree)
 		require.NoError(t, err)
@@ -195,9 +201,15 @@ func TestHotMount(t *testing.T) {
 		require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(process), process))
 		assert.Equal(t, workspacesv1alpha1.WorkspaceExecPhaseRunning, process.Status.Phase)
 
-		helper.Status.Phase = corev1.PodRunning
-		helper.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
-		require.NoError(t, kubeClient.Status().Update(ctx, helper))
+		// Simulate kubelet starting the carrier and rc-node attaching the mount.
+		carrier.Status.Phase = corev1.PodRunning
+		require.NoError(t, kubeClient.Status().Update(ctx, carrier))
+		runtimePod.Status.Conditions = append(runtimePod.Status.Conditions, corev1.PodCondition{
+			Type:   corev1.PodConditionType(desired.Mounts[0].ConditionType()),
+			Status: corev1.ConditionTrue,
+			Reason: hotmount.ReasonAttached,
+		})
+		require.NoError(t, kubeClient.Status().Update(ctx, runtimePod))
 		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		require.NoError(t, err)
 		require.NoError(t, kubeClient.Get(ctx, key, ws))
@@ -206,247 +218,6 @@ func TestHotMount(t *testing.T) {
 		assert.Equal(t, metav1.ConditionTrue, ready.Status)
 		require.NoError(t, kubeClient.Get(ctx, key, runtimePod))
 		assert.Equal(t, runtimeUID, runtimePod.UID)
-	})
-
-	t.Run("creates a cleanup Pod without the PVC after a failure", func(t *testing.T) {
-		t.Parallel()
-
-		ctx := context.Background()
-		scheme := newTestScheme(t)
-
-		ws := &workspacesv1alpha1.Workspace{
-			Name: "mount-workspace", Namespace: testNamespace, UID: types.UID("workspace-uid"),
-		}
-		mount := workspaceobj.HotWorktreeMount{Name: "code", Worktree: "worktree", Path: "code", ClaimName: "worktree"}
-		helper := &corev1.Pod{
-			Name: workspaceobj.HotMountHelperName(ws, mount), Namespace: testNamespace,
-			UID: types.UID("helper-uid"),
-			Labels: map[string]string{
-				archiveobj.WorkspaceManagedByLabel: ws.Name,
-				hotmountpods.HelperLabel:           hotmountpods.LabelValue,
-			},
-			OwnerReferences: []metav1.OwnerReference{
-				{
-					APIVersion: workspacesv1alpha1.GroupVersion.String(),
-					Kind:       testArchiveKind,
-					Name:       ws.Name,
-					UID:        ws.UID,
-					Controller: new(true),
-				},
-			},
-			Spec: corev1.PodSpec{
-				NodeName: "node-a",
-				Containers: []corev1.Container{{Env: []corev1.EnvVar{
-					{Name: workspaceobj.HotMountVisibleEnv, Value: "/publish-visible/code"},
-					{Name: workspaceobj.HotMountRootEnv, Value: "/publish-roots/worktree"},
-				}}},
-			},
-			Status: corev1.PodStatus{Phase: corev1.PodFailed},
-		}
-		runtimePod := &corev1.Pod{
-			Name: ws.Name, Namespace: testNamespace, UID: types.UID("runtime-uid"),
-			Status: corev1.PodStatus{
-				Phase:      corev1.PodRunning,
-				Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
-			},
-		}
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&corev1.Pod{}).WithObjects(ws, helper).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).Build()
-		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: newTestManagerConfigStore(t)}
-		reconciler.ensureCollaborators()
-
-		err := reconciler.hotMounter.Sync(ctx, newTestChildAccess(t, reconciler, ws), reconciler.kube().LiveReader(), ws, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
-		rej, ok := asRejection(err)
-		require.True(t, ok)
-		assert.Equal(t, "HotMountCleanup", rej.Reason)
-		assert.Equal(t, "Cleaning up failed hot Worktree mount", rej.Message)
-
-		cleaner := new(corev1.Pod)
-		require.NoError(t, kubeClient.Get(ctx, client.ObjectKey{Name: helper.Name + "-clean", Namespace: testNamespace}, cleaner))
-		assert.Equal(t, "node-a", cleaner.Spec.NodeName)
-		assert.Len(t, cleaner.Spec.Volumes, 2, "cleanup does not require the failed Worktree PVC")
-
-		for _, volume := range cleaner.Spec.Volumes {
-			assert.NotNil(t, volume.HostPath)
-		}
-
-		cleaner.Status.Phase = corev1.PodSucceeded
-		require.NoError(t, kubeClient.Status().Update(ctx, cleaner))
-		err = reconciler.hotMounter.Sync(ctx, newTestChildAccess(t, reconciler, ws), reconciler.kube().LiveReader(), ws, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
-		rej, ok = asRejection(err)
-		require.True(t, ok)
-		assert.Equal(t, "HotMountFailed", rej.Reason)
-		require.Error(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(helper), new(corev1.Pod)), "exited helper is deleted after cleanup succeeds")
-	})
-
-	// A node reboot restarts the runtime container in place (same Pod UID) but
-	// terminates every hot mount helper, whose restart policy is Never. Once the
-	// cleanup Pod has unmounted the old target, the helper must be replaced instead
-	// of reporting HotMountFailed forever.
-	t.Run("remounts an exited mount after cleanup", func(t *testing.T) {
-		t.Parallel()
-		fixture := newAdmissionFixture(t, true)
-		runtimePod := &corev1.Pod{
-			Name: fixture.workspace.Name, Namespace: fixture.workspace.Namespace, UID: types.UID("runtime-uid"),
-			Spec: corev1.PodSpec{NodeName: "remount-node"},
-			Status: corev1.PodStatus{
-				Phase:      corev1.PodRunning,
-				Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
-			},
-		}
-
-		const mountName = "code"
-
-		mount := workspaceobj.HotWorktreeMount{Name: mountName, Worktree: mountName, Path: mountName, ClaimName: mountName}
-		reconcileMounts := func() (bool, string, string) {
-			t.Helper()
-			// Active processes must not block restoring a mount that is already gone.
-			err := fixture.reconciler.hotMounter.Sync(fixture.ctx, newTestChildAccess(t, fixture.reconciler, fixture.workspace), fixture.reconciler.kube().LiveReader(), fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, true, testRunnerImage)
-			if err == nil {
-				return true, "", ""
-			}
-
-			rej, ok := asRejection(err)
-			require.True(t, ok, "expected BlockedError, got %v", err)
-
-			return false, rej.Reason, rej.Message
-		}
-		helperKey := client.ObjectKey{Name: workspaceobj.HotMountHelperName(fixture.workspace, mount), Namespace: fixture.workspace.Namespace}
-		cleanerKey := client.ObjectKey{Name: helperKey.Name + "-clean", Namespace: helperKey.Namespace}
-		setPhase := func(key client.ObjectKey, phase corev1.PodPhase, ready corev1.ConditionStatus) {
-			t.Helper()
-
-			pod := new(corev1.Pod)
-			require.NoError(t, fixture.client.Get(fixture.ctx, key, pod))
-			pod.Status.Phase = phase
-			pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: ready}}
-			require.NoError(t, fixture.client.Status().Update(fixture.ctx, pod))
-		}
-
-		_, reason, _ := reconcileMounts()
-		require.Equal(t, "Mounting", reason)
-		setPhase(helperKey, corev1.PodRunning, corev1.ConditionTrue)
-
-		ready, _, _ := reconcileMounts()
-		require.True(t, ready)
-
-		setPhase(helperKey, corev1.PodSucceeded, corev1.ConditionFalse)
-
-		_, reason, _ = reconcileMounts()
-		require.Equal(t, "HotMountCleanup", reason)
-		setPhase(cleanerKey, corev1.PodSucceeded, corev1.ConditionFalse)
-
-		_, reason, message := reconcileMounts()
-		assert.Equal(t, "HotMountFailed", reason)
-		assert.Equal(t, "Hot Worktree mount code exited; remounting", message)
-		require.Error(t, fixture.client.Get(fixture.ctx, helperKey, new(corev1.Pod)), "exited helper is deleted")
-
-		_, reason, _ = reconcileMounts()
-		assert.Equal(t, "Unmounting", reason)
-		require.Error(t, fixture.client.Get(fixture.ctx, cleanerKey, new(corev1.Pod)), "cleanup Pod of the exited helper is deleted")
-
-		_, reason, _ = reconcileMounts()
-		assert.Equal(t, "Mounting", reason)
-
-		helper := new(corev1.Pod)
-		require.NoError(t, fixture.client.Get(fixture.ctx, helperKey, helper))
-		assert.Empty(t, helper.Status.Phase, "a new helper replaces the exited one")
-		assert.Equal(t, string(runtimePod.UID), helper.Annotations[workspaceobj.HotMountRuntimeUIDAnnotation])
-		setPhase(helperKey, corev1.PodRunning, corev1.ConditionTrue)
-
-		ready, _, _ = reconcileMounts()
-		assert.True(t, ready)
-	})
-
-	t.Run("backs off a crash loop and resets when ready", func(t *testing.T) {
-		t.Parallel()
-		fixture := newAdmissionFixture(t, true)
-
-		runtimePod := &corev1.Pod{
-			Name: fixture.workspace.Name, Namespace: fixture.workspace.Namespace, UID: types.UID("runtime-uid"),
-			Spec: corev1.PodSpec{NodeName: "backoff-node"},
-			Status: corev1.PodStatus{
-				Phase:      corev1.PodRunning,
-				Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
-			},
-		}
-
-		const brokenMountName = "broken"
-
-		mount := workspaceobj.HotWorktreeMount{Name: brokenMountName, Worktree: brokenMountName, Path: brokenMountName, ClaimName: brokenMountName}
-		helperKey := client.ObjectKey{Name: workspaceobj.HotMountHelperName(fixture.workspace, mount), Namespace: fixture.workspace.Namespace}
-		cleanerKey := client.ObjectKey{Name: helperKey.Name + "-clean", Namespace: helperKey.Namespace}
-
-		setPhase := func(key client.ObjectKey, phase corev1.PodPhase, ready corev1.ConditionStatus) {
-			t.Helper()
-
-			pod := new(corev1.Pod)
-			require.NoError(t, fixture.client.Get(fixture.ctx, key, pod))
-			pod.Status.Phase = phase
-			pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: ready}}
-			require.NoError(t, fixture.client.Status().Update(fixture.ctx, pod))
-		}
-
-		syncHotMounts := func() (bool, *conditions.BlockedError) {
-			t.Helper()
-
-			err := fixture.reconciler.hotMounter.Sync(fixture.ctx, newTestChildAccess(t, fixture.reconciler, fixture.workspace), fixture.reconciler.kube().LiveReader(), fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
-			if err == nil {
-				return true, nil
-			}
-
-			rej, ok := asRejection(err)
-			require.True(t, ok, "expected BlockedError, got %v", err)
-
-			return false, rej
-		}
-
-		failHelperOnce := func() {
-			t.Helper()
-			setPhase(helperKey, corev1.PodFailed, corev1.ConditionFalse)
-
-			_, rej := syncHotMounts()
-			require.Equal(t, "HotMountCleanup", rej.Reason)
-
-			setPhase(cleanerKey, corev1.PodSucceeded, corev1.ConditionFalse)
-
-			_, rej = syncHotMounts()
-			require.Equal(t, "HotMountFailed", rej.Reason)
-
-			_, rej = syncHotMounts()
-			require.Equal(t, "Unmounting", rej.Reason)
-		}
-
-		// Start helper and fail once -> immediate remount (transient exit).
-		_, rej := syncHotMounts()
-		require.Equal(t, "Mounting", rej.Reason)
-
-		failHelperOnce()
-
-		_, rej = syncHotMounts()
-		require.Equal(t, "Mounting", rej.Reason)
-		require.Zero(t, rej.RetryAfter, "the helper Pod watch starts the next pass")
-
-		// Fail a second consecutive time without becoming Ready -> enters backoff.
-		failHelperOnce()
-
-		ready, rej := syncHotMounts()
-		assert.False(t, ready)
-		assert.Equal(t, "HotMountFailed", rej.Reason)
-		assert.Contains(t, rej.Message, "backing off")
-		assert.Positive(t, rej.RetryAfter)
-		require.Error(t, fixture.client.Get(fixture.ctx, helperKey, new(corev1.Pod)), "no replacement helper is created during backoff")
-
-		// Advance clock past backoff -> replacement helper is created, becomes Ready, and clears backoff.
-		fixture.clock.Step(rej.RetryAfter)
-
-		_, rej = syncHotMounts()
-		require.Equal(t, "Mounting", rej.Reason)
-		require.Zero(t, rej.RetryAfter, "the helper Pod watch starts the next pass")
-
-		setPhase(helperKey, corev1.PodRunning, corev1.ConditionTrue)
-
-		ready, _ = syncHotMounts()
-		assert.True(t, ready)
 	})
 
 	// ROOT CAUSE:
@@ -462,7 +233,7 @@ func TestHotMount(t *testing.T) {
 	t.Run("backs off admission retries", func(t *testing.T) {
 		t.Parallel()
 
-		t.Run("skips hot-mount helper pod creation while admission retry backoff is pending", func(t *testing.T) {
+		t.Run("skips carrier Pod creation while admission retry backoff is pending", func(t *testing.T) {
 			t.Parallel()
 
 			fixture := newRuntimeRecoveryFixture(t)
@@ -519,28 +290,28 @@ func TestHotMount(t *testing.T) {
 
 			res1, err := fixture.reconciler.Reconcile(fixture.ctx, req)
 			require.NoError(t, err)
-			assert.Equal(t, 1, createAttempts, "first reconcile should attempt helper Pod creation once")
+			assert.Equal(t, 1, createAttempts, "first reconcile should attempt carrier Pod creation once")
 			assert.Positive(t, res1.RequeueAfter)
 
 			res2, err := fixture.reconciler.Reconcile(fixture.ctx, req)
 			require.NoError(t, err)
-			assert.Equal(t, 1, createAttempts, "immediate retry during backoff must not re-attempt helper Pod creation")
+			assert.Equal(t, 1, createAttempts, "immediate retry during backoff must not re-attempt carrier Pod creation")
 			assert.Positive(t, res2.RequeueAfter)
 		})
 	})
 
 	// ROOT CAUSE:
 	//
-	// HotMounter.Sync listed helper Pods from the cache and created a missing
+	// HotMounter.Sync listed mount Pods from the cache and created a missing
 	// one with the raw client, which records no expectation. The status write
-	// at the end of the pass that created a helper starts another pass, and
-	// that pass can run before the cache shows the helper. It found the helper
-	// missing, created it again, and got AlreadyExists; the pass failed, so
-	// Ready went Unknown with ReconcileError and the Workspace backed off.
+	// at the end of the pass that created one starts another pass, and that
+	// pass can run before the cache shows it. It found the Pod missing,
+	// created it again, and got AlreadyExists; the pass failed, so Ready went
+	// Unknown with ReconcileError and the Workspace backed off.
 	//
-	// Sync now lists and creates helpers through the pass, whose List shows
-	// the helpers this controller created before the cache does.
-	t.Run("creates one helper Pod while the cache lags its create", func(t *testing.T) {
+	// Sync now lists and creates carriers through the pass, whose List shows
+	// the carriers this controller created before the cache does.
+	t.Run("creates one carrier Pod while the cache lags its create", func(t *testing.T) {
 		t.Parallel()
 
 		const laggingMount = "lagging"
@@ -577,12 +348,12 @@ func TestHotMount(t *testing.T) {
 		}
 		require.NoError(t, fixture.client.Update(fixture.ctx, fixture.workspace))
 
-		// The cache never shows a helper Pod created in this test.
+		// The cache never shows a carrier Pod created in this test.
 		created := make(map[client.ObjectKey]bool)
 		helperCreates := 0
 		lagging := interceptor.NewClient(fixture.client, interceptor.Funcs{
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-				if obj.GetLabels()[hotmountpods.HelperLabel] == hotmountpods.LabelValue {
+				if obj.GetLabels()[hotmount.CarrierLabel] == hotmount.CarrierLabelValue {
 					helperCreates++
 					created[client.ObjectKeyFromObject(obj)] = true
 				}
@@ -616,12 +387,12 @@ func TestHotMount(t *testing.T) {
 			require.NoError(t, err, "pass %d", pass+1)
 		}
 
-		assert.Equal(t, 1, helperCreates, "a lagging cache does not create the helper Pod twice")
+		assert.Equal(t, 1, helperCreates, "a lagging cache does not create the carrier Pod twice")
 
 		require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), fixture.workspace))
 		mounts := meta.FindStatusCondition(fixture.workspace.Status.Conditions, workspacesv1alpha1.WorkspaceConditionMountsReady)
 		require.NotNil(t, mounts)
-		// The helper is created but not Ready: MountsReady waits, the pass does not fail.
+		// The carrier is created but not running: MountsReady waits, the pass does not fail.
 		assert.Equal(t, metav1.ConditionFalse, mounts.Status)
 		assert.Equal(t, workspaceobj.ReasonMounting, mounts.Reason)
 
@@ -632,29 +403,27 @@ func TestHotMount(t *testing.T) {
 
 	// ROOT CAUSE:
 	//
-	// hotMountsGone only listed hot-mount helper Pods (ListManyHelpersOf) and
-	// ignored orphan cleanup Pods (ListManyCleanupsOf). In addition,
 	// releaseClaims returned nil when removeHotMounts reported removed=false,
 	// allowing finalizeWorkspace to skip releasing Worktree/Repository holders
-	// and remove the Workspace finalizer while a cleanup Pod still existed.
+	// and remove the Workspace finalizer while a hot-mount Pod still existed.
 	//
-	// Check both helper and cleanup Pods in hotMountsGone, and make
-	// releaseClaims report whether claim release completed so finalizeWorkspace
-	// keeps the finalizer and requeues until cleanup Pods are gone.
-	t.Run("blocks finalization when a hot-mount cleanup pod remains", func(t *testing.T) {
+	// Make releaseClaims report whether claim release completed so
+	// finalizeWorkspace keeps the finalizer and requeues until every carrier
+	// Pod is gone.
+	t.Run("blocks finalization while a hot-mount carrier Pod remains", func(t *testing.T) {
 		t.Parallel()
 
 		fixture := newRuntimeRecoveryFixture(t)
 		require.NoError(t, fixture.client.Delete(fixture.ctx, fixture.pod))
 
 		cleanupPod := &corev1.Pod{
-			Name:       "orphan-helper-clean",
+			Name:       "orphan-carrier",
 			Namespace:  fixture.workspace.Namespace,
 			UID:        "orphan-cleanup-uid",
 			Finalizers: []string{"example.com/keep-cleanup"},
 			Labels: map[string]string{
 				archiveobj.WorkspaceManagedByLabel: fixture.workspace.Name,
-				hotmountpods.CleanupLabel:          hotmountpods.LabelValue,
+				hotmount.CarrierLabel:              hotmount.CarrierLabelValue,
 			},
 			OwnerReferences: []metav1.OwnerReference{
 				{
@@ -678,7 +447,7 @@ func TestHotMount(t *testing.T) {
 		}
 		res, err := fixture.reconciler.Reconcile(fixture.ctx, req)
 		require.NoError(t, err)
-		assert.Zero(t, res.RequeueAfter, "the cleanup Pod watch starts the next pass")
+		assert.Zero(t, res.RequeueAfter, "the carrier Pod watch starts the next pass")
 
 		persisted := new(workspacesv1alpha1.Workspace)
 		require.NoError(t, fixture.client.Get(fixture.ctx, req.NamespacedName, persisted))
@@ -691,14 +460,14 @@ func TestHotMount(t *testing.T) {
 	// ROOT CAUSE:
 	//
 	// suspendWorkspace discarded the released boolean returned by
-	// workspace.ReleaseAllClaims. If a hot-mount cleanup Pod appeared between
-	// the initial hotMounter.RemoveAll check and ReleaseAllClaims,
+	// workspace.ReleaseAllClaims. If a hot-mount Pod appeared between the
+	// initial hotMounter.RemoveAll check and ReleaseAllClaims,
 	// ReleaseAllClaims returned (false, nil) without releasing Worktree claims,
 	// yet suspendWorkspace fell straight through to archiver.SyncSuspended and
 	// created a hold Pod or push Job while mounts were still stopping.
 	//
 	// Checking if !released in syncSuspended returns ReasonUnmounting before
-	// SyncSuspended can create any archive hold Pod or push Job; the cleanup
+	// SyncSuspended can create any archive hold Pod or push Job; the carrier
 	// Pod's watch event starts the next pass.
 	t.Run("holds off suspend archive when ReleaseAllClaims reports hot mounts still stopping", func(t *testing.T) {
 		t.Parallel()
@@ -766,13 +535,13 @@ func TestHotMount(t *testing.T) {
 		}
 
 		cleanupPod := &corev1.Pod{
-			Name:       "late-helper-clean",
+			Name:       "late-carrier",
 			Namespace:  testNamespace,
 			UID:        types.UID("late-cleanup-uid"),
 			Finalizers: []string{"example.com/keep-cleanup"},
 			Labels: map[string]string{
 				archiveobj.WorkspaceManagedByLabel: wsObj.Name,
-				hotmountpods.CleanupLabel:          hotmountpods.LabelValue,
+				hotmount.CarrierLabel:              hotmount.CarrierLabelValue,
 			},
 			OwnerReferences: []metav1.OwnerReference{
 				{
@@ -791,7 +560,7 @@ func TestHotMount(t *testing.T) {
 			WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).
 			Build()
 
-		// Simulate a hot-mount cleanup Pod appearing at the first live Pod
+		// Simulate a hot-mount carrier Pod appearing at the first live Pod
 		// list of ReleaseAllClaims, so it returns released=false.
 		cleanupInjected := false
 		wrapped := interceptor.NewClient(baseClient, interceptor.Funcs{
@@ -827,8 +596,8 @@ func TestHotMount(t *testing.T) {
 		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(wsObj)}
 		res, err := reconciler.Reconcile(ctx, req)
 		require.NoError(t, err)
-		assert.True(t, cleanupInjected, "expected interceptor to inject cleanup Pod before ReleaseAllClaims")
-		assert.Zero(t, res.RequeueAfter, "the cleanup Pod watch starts the next pass")
+		assert.True(t, cleanupInjected, "expected interceptor to inject carrier Pod before ReleaseAllClaims")
+		assert.Zero(t, res.RequeueAfter, "the carrier Pod watch starts the next pass")
 
 		persisted := new(workspacesv1alpha1.Workspace)
 		require.NoError(t, baseClient.Get(ctx, req.NamespacedName, persisted))
@@ -995,9 +764,10 @@ func TestWorktreeAdmission(t *testing.T) {
 		require.NoError(t, err)
 
 		helper := new(corev1.Pod)
-		require.NoError(t, kube.Get(ctx, client.ObjectKey{Namespace: workspace.Namespace, Name: workspaceobj.HotMountHelperName(workspace, workspaceobj.HotWorktreeMount{Name: worktree.Name})}, helper))
-		helper.Status = pod.Status
+		require.NoError(t, kube.Get(ctx, client.ObjectKey{Namespace: workspace.Namespace, Name: workspaceobj.HotMountCarrierName(workspace.Name, []string{worktree.Status.VolumeClaimName})}, helper))
+		helper.Status.Phase = corev1.PodRunning
 		require.NoError(t, kube.Status().Update(ctx, helper))
+		reportMounts(t, kube, req.NamespacedName, hotmount.ReasonAttached)
 		_, err = r.Reconcile(ctx, req)
 		require.NoError(t, err)
 
@@ -1014,12 +784,14 @@ func TestWorktreeAdmission(t *testing.T) {
 		assert.Zero(t, patches, "existing admissions are idempotent")
 		assert.Positive(t, reads, "current mounts still pass admission checks")
 
-		// A removed mount remains reserved until its helper has actually disappeared.
+		// A removed mount remains reserved until rc-node released it and its
+		// carrier has actually disappeared.
 		require.NoError(t, kube.Get(ctx, req.NamespacedName, workspace))
 		workspace.Spec.Mounts = nil
 		workspace.Generation++
 		require.NoError(t, kube.Update(ctx, workspace))
 
+		require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(helper), helper))
 		helper.Finalizers = []string{"test/hold"}
 		require.NoError(t, kube.Update(ctx, helper))
 		_, err = r.Reconcile(ctx, req)
@@ -1028,7 +800,25 @@ func TestWorktreeAdmission(t *testing.T) {
 		gate := worktreeobj.MountAccess{Client: kube, Reader: kube}
 		remaining, err := gate.Close(ctx, worktree)
 		require.NoError(t, err)
-		assert.NotEmpty(t, remaining, "terminating helpers retain their admission")
+		assert.NotEmpty(t, remaining, "a detaching mount retains its admission")
+
+		require.NoError(t, kube.Get(ctx, req.NamespacedName, pod))
+		desired, err := hotmount.Decode(pod.Annotations[hotmount.DesiredAnnotation])
+		require.NoError(t, err)
+		require.Len(t, desired.Mounts, 1)
+		assert.True(t, desired.Mounts[0].Detach, "an idle Workspace detaches a removed mount")
+
+		reportMounts(t, kube, req.NamespacedName, hotmount.ReasonReleased)
+		_, err = r.Reconcile(ctx, req)
+		require.NoError(t, err)
+		require.NoError(t, kube.Get(ctx, req.NamespacedName, pod))
+		assert.JSONEq(t, `{"mounts":[]}`, pod.Annotations[hotmount.DesiredAnnotation], "a released mount leaves the annotation")
+		require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(helper), helper))
+		assert.False(t, helper.DeletionTimestamp.IsZero(), "the carrier of a released claim is deleted")
+
+		remaining, err = gate.Close(ctx, worktree)
+		require.NoError(t, err)
+		assert.NotEmpty(t, remaining, "terminating carriers retain their admission")
 		require.NoError(t, kube.Get(ctx, client.ObjectKeyFromObject(helper), helper))
 		helper.Finalizers = nil
 		require.NoError(t, kube.Update(ctx, helper))
@@ -1171,4 +961,36 @@ func TestMountsPhase(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, reconcilex.ReasonBlocked, observed.Reason())
 	})
+}
+
+// reportMounts simulates rc-node: it writes a mount condition with reason
+// for every mount in the desired annotation of the Pod named key, as
+// rc-node does through a pods/status patch.
+func reportMounts(t *testing.T, kube client.Client, key client.ObjectKey, reason string) {
+	t.Helper()
+
+	pod := new(corev1.Pod)
+	require.NoError(t, kube.Get(t.Context(), key, pod))
+
+	desired, err := hotmount.Decode(pod.Annotations[hotmount.DesiredAnnotation])
+	require.NoError(t, err)
+
+	pod.Status.Conditions = slices.DeleteFunc(pod.Status.Conditions, func(condition corev1.PodCondition) bool {
+		return hotmount.IsConditionType(string(condition.Type))
+	})
+
+	status := corev1.ConditionFalse
+	if reason == hotmount.ReasonAttached {
+		status = corev1.ConditionTrue
+	}
+
+	for _, mount := range desired.Mounts {
+		pod.Status.Conditions = append(pod.Status.Conditions, corev1.PodCondition{
+			Type:   corev1.PodConditionType(mount.ConditionType()),
+			Status: status,
+			Reason: reason,
+		})
+	}
+
+	require.NoError(t, kube.Status().Update(t.Context(), pod))
 }

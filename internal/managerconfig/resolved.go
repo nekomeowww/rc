@@ -40,8 +40,10 @@ func (s *Snapshot) Resolved() ResolvedConfig { return ResolvedConfig{snapshot: s
 // ResolvedHomeConfig contains policy candidates before checking PVC constraints.
 // Effective and Rollouts belong to this target and are read-only.
 type ResolvedHomeConfig struct {
-	// HotMountImage uses the manager runner even when the Workspace specifies a custom image.
-	HotMountImage                string
+	// WorktreeInitializerImage runs the initializers of deferred Worktrees.
+	// It is the manager runner even when the Workspace specifies a custom
+	// image.
+	WorktreeInitializerImage     string
 	Effective                    ManagerConfig
 	Rollouts                     ResolvedRollouts
 	context                      EvalContext
@@ -244,7 +246,7 @@ func (c ResolvedConfig) resolveHome(target homeTarget) *ResolvedHomeConfig {
 
 	return &ResolvedHomeConfig{
 		Effective:                    effective,
-		HotMountImage:                effective.Runtime.RunnerImage,
+		WorktreeInitializerImage:     effective.Runtime.RunnerImage,
 		context:                      target.ctx,
 		Rollouts:                     rollouts,
 		runtimeClass:                 class,

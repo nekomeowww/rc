@@ -59,15 +59,15 @@ func TestPodWatch(t *testing.T) {
 		assert.False(t, watch.Records("ws")[0].Gone.IsZero())
 	})
 
-	t.Run("ignores hot-mount helper Pods", func(t *testing.T) {
+	t.Run("ignores hot-mount carrier Pods", func(t *testing.T) {
 		t.Parallel()
 
-		helper := runtimePod("ws-mount", "c", false)
-		helper.Labels[hotMountHelperLabel] = "true"
+		carrier := runtimePod("ws-hot", "c", false)
+		carrier.Labels[hotMountCarrierLabel] = "true"
 
 		watch := &PodWatch{records: map[string]*PodRecord{}, live: map[string][]string{}}
 		watch.observe(runtimePod("ws", "a", false), false)
-		watch.observe(helper, false)
+		watch.observe(carrier, false)
 
 		assert.Empty(t, watch.Overlaps())
 	})

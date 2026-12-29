@@ -63,7 +63,7 @@ type NewSuspendedPhaseParams struct {
 	// Archiver restores, archives, and cleans up the Home.
 	Archiver *workspace.Archiver
 
-	// HotMounter runs the Worktree hot-mount helper Pods.
+	// HotMounter removes the Worktree hot-mount carrier Pods.
 	HotMounter *workspace.HotMounter
 }
 
@@ -112,22 +112,8 @@ func (p *SuspendedPhase) Act(state *workspaceState) (reconcilex.Observation, err
 		return p.releaseTerminatingHome(state)
 	}
 
-	hasHotMounts, err := workspace.HasHotMountPods(state, state.Kube().Client(), ws.Raw)
-	if err != nil {
-		return reconcilex.Observation{}, err
-	}
-
-	if hasHotMounts {
-		removed, err := p.hotMounter.RemoveAll(state, childAccess{state.workspacePass}, state.Kube().LiveReader(), ws.Raw, ws.RunnerImage())
-		if err != nil {
-			return reconcilex.Observation{}, err
-		}
-
-		if !removed {
-			return reconcilex.Unknown(workspaceobj.ReasonUnmounting, "Workspace Worktree mounts are stopping"), nil
-		}
-	}
-
+	// The hot-mount carriers stay until the runtime Pod is gone;
+	// releaseClaims removes them before it releases the reservations.
 	if ws.Pod != nil {
 		return p.stopRuntimePod(state)
 	}
@@ -225,7 +211,7 @@ func (s *workspaceState) releaseClaims(mounter *workspace.HotMounter) (bool, err
 		return true, nil
 	}
 
-	released, err := workspace.ReleaseAllClaims(s, s.Kube().Client(), s.Kube().LiveReader(), raw, mounter, childAccess{s.workspacePass}, s.cfg.HotMountImage)
+	released, err := workspace.ReleaseAllClaims(s, s.Kube().Client(), s.Kube().LiveReader(), raw, mounter, childAccess{s.workspacePass})
 	if err != nil || !released {
 		return false, err
 	}

@@ -12,6 +12,8 @@ definition:
         resizeBehavior:
           inPlace: {}
     storage:
+      hotMount:
+        supported: true
       lxcfs:
         supported: false
       volume:
@@ -33,7 +35,7 @@ resolution:
   runtime:
     definition:
       name: kata-in-place-resize
-    fingerprint: bf21ca3eb3c3f4461dcb26bb7dd94a3228169637731804bd5f54f2f16a34305f
+    fingerprint: daa4209f6db137c87a2f5508239d5d77410c58b762049f51cb462bd95a983307
 resourcePlan:
   resources:
     limits:

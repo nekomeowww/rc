@@ -60,7 +60,12 @@ import (
 // of dockerd-entrypoint.sh, whose dind script can retry the cgroup v2
 // nesting step forever, so running eager Docker Pods follow the update
 // policy and warm Pods of version 4 are recycled.
-const RendererVersion = 5
+//
+// Version 6: Linux Workspace Pods, including warm Pods, receive Worktree hot
+// mounts through the inline CSI bus of the rc node plugin instead of
+// hostPath volumes (ADR 0018), so running Linux Workspace Pods follow the
+// update policy and warm Pods of version 5, which have no bus, are recycled.
+const RendererVersion = 6
 
 // Rejection reasons.
 const (

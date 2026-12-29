@@ -32,6 +32,7 @@ import (
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/common/hotmount"
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
 	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
@@ -40,6 +41,7 @@ import (
 	"github.com/nekomeowww/rc/internal/datad/gateway"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/internal/models/carrierpods"
 	"github.com/nekomeowww/rc/internal/models/dataplanesecrets"
 	"github.com/nekomeowww/rc/internal/models/dockerpvcs"
 	"github.com/nekomeowww/rc/internal/objects/configs/runtimedefinition"
@@ -493,12 +495,12 @@ func TestRCKubeInjection(t *testing.T) {
 			{
 				name: "Windows",
 				os:   corev1.Windows,
-				hash: "0acc7165b7ddaab8ed969eb6659bdc5e3f548fdceec9e24efd8e5d1fd9def09d",
+				hash: "def6afbced80e96d5b1efc287845adc1120687a1d97b49ed328253236eb13acc",
 			},
 			{
 				name: "Darwin",
 				os:   podspec.Darwin,
-				hash: "09d2a5ca6821768caccf991ef3104925b15157e1bfbe22095c47cfd84bf6ab77",
+				hash: "68ee5039b807ad1cfafb7bdca112a70466e026a3819ff1c1780c89d69fc4c6d0",
 			},
 		} {
 			t.Run(test.name, func(t *testing.T) {
@@ -5718,10 +5720,8 @@ func TestRuntimeRecovery(t *testing.T) {
 		}
 	})
 
-	t.Run("waits for mount cleanup and Pod deletion", func(t *testing.T) {
+	t.Run("deletes the runtime before its carrier and releases the writer last", func(t *testing.T) {
 		t.Parallel()
-
-		const recoveryMountName = "recovery-code"
 
 		fixture := newRuntimeRecoveryFixture(t)
 		fixture.pod.Spec.NodeName = "old-node"
@@ -5730,41 +5730,40 @@ func TestRuntimeRecovery(t *testing.T) {
 		fixture.pod.Status.Phase = corev1.PodFailed
 		require.NoError(t, fixture.client.Status().Update(fixture.ctx, fixture.pod))
 		worktree := fixture.admitWriter(t, "old-worktree")
-		helper, err := workspaceobj.HotMountHelperPod(fixture.workspace, fixture.pod, workspaceobj.HotWorktreeMount{Name: recoveryMountName, Worktree: "old-worktree", Path: recoveryMountName, ClaimName: "old-pvc"}, testRunnerImage)
-		require.NoError(t, err)
+		carrier := carrierpods.New(fixture.workspace, fixture.pod, carrierpods.Inputs{
+			Name:   workspaceobj.HotMountCarrierName(fixture.workspace.Name, []string{"old-pvc"}),
+			Claims: []string{"old-pvc"},
+			Image:  testRunnerImage,
+		})
+		carrier.OwnerReferences = append(carrier.OwnerReferences, metav1.OwnerReference{UID: fixture.workspace.UID, Controller: new(true)})
+		carrier.Finalizers = []string{"test/held-by-rc-node"}
+		require.NoError(t, fixture.client.Create(fixture.ctx, carrier))
 
-		helper.OwnerReferences = []metav1.OwnerReference{{UID: fixture.workspace.UID, Controller: new(true)}}
-		helper.Status.Phase = corev1.PodFailed
-		require.NoError(t, fixture.client.Create(fixture.ctx, helper))
-		fixture.reconcile(t)
-
-		cleaner := new(corev1.Pod)
-		cleanerKey := client.ObjectKey{Namespace: helper.Namespace, Name: helper.Name + "-clean"}
-		require.NoError(t, fixture.client.Get(fixture.ctx, cleanerKey, cleaner))
-		require.Equal(t, "old-node", cleaner.Spec.NodeName)
-		require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.pod), fixture.pod), "keep old runtime while failed mount cleanup is incomplete")
-		require.True(t, fixture.pod.DeletionTimestamp.IsZero())
-		require.True(t, fixture.holdsWriter(t, worktree))
-
-		cleaner.Status.Phase = corev1.PodSucceeded
-		require.NoError(t, fixture.client.Status().Update(fixture.ctx, cleaner))
-		// First remove the helper, then its cleanup Pod, then request runtime deletion.
-		for range 3 {
+		// The first pass records the exit, the second deletes the runtime.
+		for range 2 {
 			fixture.restart()
 			fixture.reconcile(t)
 		}
 
-		require.True(t, apierrors.IsNotFound(fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(helper), new(corev1.Pod))))
-		require.True(t, apierrors.IsNotFound(fixture.client.Get(fixture.ctx, cleanerKey, new(corev1.Pod))))
 		require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.pod), fixture.pod))
 		require.False(t, fixture.pod.DeletionTimestamp.IsZero())
-		fixture.reconcile(t)
+		require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(carrier), carrier))
+		require.True(t, carrier.DeletionTimestamp.IsZero(), "the carrier stays while the runtime Pod exists")
 		require.True(t, fixture.holdsWriter(t, worktree), "terminating runtime still holds its writer")
+
 		fixture.pod.Finalizers = nil
 		require.NoError(t, fixture.client.Update(fixture.ctx, fixture.pod))
 		fixture.restart()
 		fixture.reconcile(t)
-		require.False(t, fixture.holdsWriter(t, worktree), "only release after runtime and helper absence")
+		require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(carrier), carrier))
+		require.False(t, carrier.DeletionTimestamp.IsZero(), "the carrier is deleted once the runtime Pod is gone")
+		require.True(t, fixture.holdsWriter(t, worktree), "a terminating carrier keeps the writer")
+
+		carrier.Finalizers = nil
+		require.NoError(t, fixture.client.Update(fixture.ctx, carrier))
+		fixture.restart()
+		fixture.reconcile(t)
+		require.False(t, fixture.holdsWriter(t, worktree), "only release after runtime and carrier absence")
 
 		replacement := new(corev1.Pod)
 		require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.workspace), replacement))
@@ -5777,8 +5776,8 @@ func TestRuntimeRecovery(t *testing.T) {
 		fixture := newRuntimeRecoveryFixture(t)
 		worktree := fixture.admitWriter(t, "orphan-worktree")
 		helper := &corev1.Pod{
-			Name: "orphan-helper", Namespace: fixture.workspace.Namespace,
-			Labels:          map[string]string{archiveobj.WorkspaceManagedByLabel: fixture.workspace.Name, workspaceobj.HotMountHelperLabel: workspaceobj.HotMountLabelValue},
+			Name: "orphan-carrier", Namespace: fixture.workspace.Namespace,
+			Labels:          map[string]string{archiveobj.WorkspaceManagedByLabel: fixture.workspace.Name, hotmount.CarrierLabel: hotmount.CarrierLabelValue},
 			OwnerReferences: []metav1.OwnerReference{{UID: fixture.workspace.UID, Controller: new(true)}},
 			Finalizers:      []string{"test/hold-mount"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
 		require.NoError(t, fixture.client.Create(fixture.ctx, helper))
@@ -5817,8 +5816,8 @@ func TestRuntimeRecovery(t *testing.T) {
 
 		fixture := newRuntimeRecoveryFixture(t)
 		helper := &corev1.Pod{
-			Name: "lagging-helper", Namespace: fixture.workspace.Namespace,
-			Labels:          map[string]string{archiveobj.WorkspaceManagedByLabel: fixture.workspace.Name, workspaceobj.HotMountHelperLabel: workspaceobj.HotMountLabelValue},
+			Name: "lagging-carrier", Namespace: fixture.workspace.Namespace,
+			Labels:          map[string]string{archiveobj.WorkspaceManagedByLabel: fixture.workspace.Name, hotmount.CarrierLabel: hotmount.CarrierLabelValue},
 			OwnerReferences: []metav1.OwnerReference{{UID: fixture.workspace.UID, Controller: new(true)}},
 			Finalizers:      []string{"test/mounted"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
 		require.NoError(t, fixture.client.Create(fixture.ctx, helper))
@@ -5827,7 +5826,7 @@ func TestRuntimeRecovery(t *testing.T) {
 		fixture.reconcile(t)
 		require.True(t, apierrors.IsNotFound(fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(fixture.pod), new(corev1.Pod))), "cache absence cannot admit a runtime over an old mount")
 		require.NoError(t, fixture.client.Get(fixture.ctx, client.ObjectKeyFromObject(helper), helper))
-		require.False(t, helper.DeletionTimestamp.IsZero(), "cleanup uses the API reader's helper observation")
+		require.False(t, helper.DeletionTimestamp.IsZero(), "cleanup uses the API reader's carrier observation")
 	})
 
 	t.Run("is not blocked by a queued execution", func(t *testing.T) {
@@ -5977,7 +5976,7 @@ func TestRuntimeRecovery(t *testing.T) {
 					resolved := &workspaceobj.ResolvedWorkspace{
 						WriteClaims: []workspaceobj.WorkspaceWriteClaim{{Worktree: mountedTree}},
 					}
-					err = (&workspace.Workspace{Raw: ws, Plan: resolved, Pod: pod}).EnforceRunningWriteClaims(ctx, fixture.reconciler.kube().Client(), fixture.reconciler.kube().LiveReader(), pod.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation], fixture.reconciler.hotMounter, newTestChildAccess(t, fixture.reconciler, ws))
+					err = (&workspace.Workspace{Raw: ws, Plan: resolved, Pod: pod}).EnforceRunningWriteClaims(ctx, fixture.reconciler.kube().Client(), fixture.reconciler.kube().LiveReader(), pod.Annotations[workspaceobj.WorkspacePlanFingerprintAnnotation])
 				} else {
 					_, err = fixture.reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 				}
@@ -6053,7 +6052,7 @@ func (fixture *runtimeRecoveryFixture) holdsWriter(t *testing.T, worktree *repos
 	return found && holder.Mode == worktreeobj.Write
 }
 
-// podListLagClient simulates an informer that has not observed helper Pods yet.
+// podListLagClient simulates an informer that has not observed carrier Pods yet.
 type podListLagClient struct{ client.Client }
 
 func (cached *podListLagClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
@@ -6093,18 +6092,10 @@ func (fixture *runtimeRecoveryFixture) replacePodBeforeDelete(t *testing.T) {
 func TestRecoverTerminalRuntimePhase(t *testing.T) {
 	t.Parallel()
 
-	t.Run("needs a hot mounter", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := NewRecoverTerminalRuntimePhase()(NewRecoverTerminalRuntimePhaseParams{})
-		require.ErrorContains(t, err, "needs HotMounter")
-	})
-
 	t.Run("does nothing without a runtime Pod", func(t *testing.T) {
 		t.Parallel()
 
-		_, mounter, _ := newPhaseTestCollaborators(t)
-		phase, err := NewRecoverTerminalRuntimePhase()(NewRecoverTerminalRuntimePhaseParams{HotMounter: mounter})
+		phase, err := NewRecoverTerminalRuntimePhase()(NewRecoverTerminalRuntimePhaseParams{})
 		require.NoError(t, err)
 
 		state := newPhaseTestState(t, newPhaseTestWorkspace())

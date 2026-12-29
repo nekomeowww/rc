@@ -12,6 +12,8 @@ definition:
         resizeBehavior:
           rebuild: {}
     storage:
+      hotMount:
+        supported: true
       lxcfs:
         supported: false
       volume:
@@ -56,7 +58,7 @@ resolution:
     features:
     - mode: Unprivileged
       name: docker
-    fingerprint: d3e1bb436721e49a14541384bef01b33bd2b8661d08a8171161c3d63618bede7
+    fingerprint: 9cf4467721855d880aaaa94871bac3e87198e6bf2741366b5e00f6a156bf7013
 resourcePlan:
   resources: {}
 runtimeClassName: sysbox-runc

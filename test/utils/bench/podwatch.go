@@ -21,8 +21,7 @@ import (
 // Labels the manager sets on the Pods it creates for a Workspace.
 const (
 	workspaceLabel        = metadata.LabelWorkspace
-	hotMountHelperLabel   = metadata.LabelHotMountHelper
-	hotMountCleanupLabel  = metadata.LabelHotMountCleanup
+	hotMountCarrierLabel  = metadata.LabelHotMountCarrier
 	workspaceOwnerKind    = "Workspace"
 	workspaceOwnerGroupV1 = "workspaces.rc.ayaka.io/v1alpha1"
 )
@@ -95,9 +94,10 @@ func StartPodWatch(ctx context.Context, client kubernetes.Interface, namespace s
 }
 
 // isRuntimePod reports whether pod is a Workspace runtime Pod: it carries the
-// Workspace label, is controlled by a Workspace, and is not a hot-mount helper.
+// Workspace label, is controlled by a Workspace, and is not a hot-mount
+// carrier.
 func isRuntimePod(pod *corev1.Pod) bool {
-	if pod.Labels[workspaceLabel] == "" || pod.Labels[hotMountHelperLabel] != "" || pod.Labels[hotMountCleanupLabel] != "" {
+	if pod.Labels[workspaceLabel] == "" || pod.Labels[hotMountCarrierLabel] != "" {
 		return false
 	}
 

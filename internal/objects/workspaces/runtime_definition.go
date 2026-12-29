@@ -77,10 +77,14 @@ type PlannedRuntimeDefinition struct {
 	// The Workspace controller records Resolution.Runtime() in status.runtime
 	// and acts on Resolution.Action. When resolution fails, Resolution is the
 	// only field set.
-	Resolution     runtimedefinition.Decision
-	Placement      podspec.Placement
-	HostUsers      *bool
-	UseLXCFS       bool
+	Resolution runtimedefinition.Decision
+	Placement  podspec.Placement
+	HostUsers  *bool
+	UseLXCFS   bool
+	// UseHotMounts says the runtime receives Worktree hot mounts through the
+	// rc node plugin bus (ADR 0018). Without it, Worktree mounts are static
+	// Pod volumes.
+	UseHotMounts   bool
 	HomeVolume     homeVolumePlan
 	UseBlockDocker bool
 	// DockerMode is the decided Docker Feature mode, or DockerModeUnset when
@@ -119,6 +123,12 @@ func (plan *PlannedRuntimeDefinition) DecidedGPUMode() runtimedef.GPUMode {
 	mode, _ := plan.Resolution.Plan.FeatureMode(runtimedef.FeatureGPU)
 
 	return runtimedef.GPUMode(mode)
+}
+
+// HotMountsEnabled reports whether the Workspace receives Worktree hot
+// mounts: it runs on Linux and its runtime supports them.
+func (resolved *ResolvedWorkspace) HotMountsEnabled() bool {
+	return resolved.Runtime.OS() == corev1.Linux && lo.FromPtr(resolved.RuntimeDef).UseHotMounts
 }
 
 func (resolved *ResolvedWorkspace) ApplyRuntimeDefinition(plan *PlannedRuntimeDefinition) error {
@@ -209,6 +219,7 @@ func ResolveRuntimePlan(in runtimeDefinitionInput) (*PlannedRuntimeDefinition, e
 		Placement:        placement,
 		HostUsers:        pod.HostUsers,
 		UseLXCFS:         def.LXCFSSupported(),
+		UseHotMounts:     def.HotMountSupported(),
 		HomeVolume:       home,
 		UseBlockDocker:   in.Docker != nil && in.Docker.UseBlockVolume() && def.SupportsVolumeMode(corev1.PersistentVolumeBlock) && runtimedef.DockerMode(dockerMode) != runtimedef.DockerModeUnprivileged,
 		DockerMode:       runtimedef.DockerMode(dockerMode),

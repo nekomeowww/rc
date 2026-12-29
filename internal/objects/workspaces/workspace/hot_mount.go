@@ -21,10 +21,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
-	"strings"
-	"sync"
 
+	"golang.org/x/exp/collection/set"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -32,7 +30,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/models/hotmountpods"
+	"github.com/nekomeowww/rc/internal/common/hotmount"
+	"github.com/nekomeowww/rc/internal/models/carrierpods"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
@@ -40,10 +39,10 @@ import (
 
 const admissionSubjectHotMount = "hot-mount"
 
-// ChildAccess lists, creates, and deletes the Pods a Workspace controls, with
-// the reads of the controller's own writes. The Workspace controller backs it
-// with its reconcilex pass, so a helper Pod one pass created is listed by the
-// next pass before the cache shows it.
+// ChildAccess lists, creates, patches, and deletes the Pods a Workspace
+// controls, with the reads of the controller's own writes. The Workspace
+// controller backs it with its reconcilex pass, so a carrier Pod one pass
+// created is listed by the next pass before the cache shows it.
 type ChildAccess interface {
 	// ListPods lists Pods from the cache, including the Pods this controller
 	// created and the cache does not show yet.
@@ -51,28 +50,31 @@ type ChildAccess interface {
 	// Create makes the reconciled Workspace the controller owner of child and
 	// creates it.
 	Create(child client.Object) error
+	// ApplyPodMetadata merges the labels and annotations of desired into
+	// actual, a Pod the Workspace controls, and patches it with an
+	// optimistic lock when they differ.
+	ApplyPodMetadata(actual, desired *corev1.Pod) error
 	// Delete deletes child with a UID precondition. A child that is already
 	// gone is not an error.
 	Delete(child client.Object) error
 }
 
-// HotMounter manages Linux Worktree hot-mount helper and cleanup Pods with
-// per-mount crash-loop backoff and shared API admission backoff. It writes
-// every helper and cleanup Pod through a ChildAccess.
+// HotMounter converges the Worktree hot mounts of a Linux Workspace
+// (ADR 0018): the desired-mount annotation rc-node reads on the runtime
+// Pod, and the carrier Pods that keep the hot-mounted PVCs staged on its
+// node. It writes every carrier and the annotation through a ChildAccess.
 //
-// It intentionally exposes two separate lifecycle operations with distinct
-// consistency guarantees:
-//   - Sync reads the cache through ChildAccess (0 live reads in steady-state
-//     Running).
-//   - RemoveAll reads the live APIReader so Worktree write holders are never
-//     released on stale cache misses.
+// It exposes two lifecycle operations with distinct consistency guarantees:
+//   - Sync reads the cache through ChildAccess and kube (no live read in a
+//     steady state).
+//   - RemoveAll reads the live APIReader, so Worktree holders are never
+//     released while a carrier the cache misses still exists.
 type HotMounter struct {
 	admissionRetries *reconcilex.AdmissionRetries
-	backoff          hotMountBackoff
 }
 
-// NewHotMounter constructs a HotMounter using clk for backoff timing and
-// admissionRetries for API-server admission rejection backoff.
+// NewHotMounter constructs a HotMounter that backs off rejected carrier
+// creates with admissionRetries, or with retries on clk when it is nil.
 func NewHotMounter(clk clock.PassiveClock, admissionRetries *reconcilex.AdmissionRetries) *HotMounter {
 	if admissionRetries == nil {
 		admissionRetries = reconcilex.NewAdmissionRetries(reconcilex.WithAdmissionRetryClock(clk))
@@ -80,235 +82,353 @@ func NewHotMounter(clk clock.PassiveClock, admissionRetries *reconcilex.Admissio
 
 	return &HotMounter{
 		admissionRetries: admissionRetries,
-		backoff: hotMountBackoff{
-			retries: reconcilex.NewAdmissionRetries(reconcilex.WithAdmissionRetryClock(clk)),
-		},
 	}
 }
 
-// Sync converges hot-mount helper Pods for a Running Linux Workspace using
-// cached Pod listings from access (zero live reads in steady-state). It
-// returns nil once every desired mount is Ready, or a *workspaces.BlockedError
-// while converging or backing off.
-func (m *HotMounter) Sync(
-	ctx context.Context, access ChildAccess, live client.Reader,
-	ws *workspacesv1alpha1.Workspace,
-	runtimePod *corev1.Pod,
-	desired []workspaceobj.HotWorktreeMount,
-	active bool,
-	runnerImage string,
-) error {
-	hotMountRetryKey := reconcilex.FormatAdmissionRetryKey(ws.UID, ws.Generation, admissionSubjectHotMount)
-	if retryAfter, pending := m.admissionRetries.Pending(hotMountRetryKey); pending {
-		return conditions.BlockFor(workspacesv1alpha1.WorkspaceReasonAdmissionRejected, "Waiting to retry a rejected Worktree hot mount", retryAfter)
+// HotMountTarget is the runtime a Sync converges.
+type HotMountTarget struct {
+	// Workspace owns the carriers.
+	Workspace *workspacesv1alpha1.Workspace
+	// RuntimePod receives the hot mounts. It may be nil while none exists.
+	RuntimePod *corev1.Pod
+	// Planned are the hot mounts of the Workspace Plan.
+	Planned []workspaceobj.HotWorktreeMount
+	// Active reports whether Workspace processes run.
+	Active bool
+	// CarrierImage is the rc-kube image the carriers run.
+	CarrierImage string
+}
+
+// Sync converges the hot mounts of a running Linux Workspace from the cache.
+// It writes the desired annotation on the runtime Pod, creates the carriers
+// it needs, and deletes older carriers once the current ones run
+// (make-before-break). It reads the state of each mount from the conditions
+// rc-node writes on the runtime Pod. It returns nil once every planned mount
+// is attached and every removed mount is released and held by no carrier,
+// or a *conditions.BlockedError while they converge.
+func (m *HotMounter) Sync(ctx context.Context, access ChildAccess, kube client.Reader, target HotMountTarget) error {
+	ws, runtimePod := target.Workspace, target.RuntimePod
+
+	if runtimePod == nil || !runtimePod.DeletionTimestamp.IsZero() || runtimePod.Spec.NodeName == "" {
+		if len(target.Planned) == 0 {
+			return nil
+		}
+
+		return conditions.Block(workspaceobj.ReasonStarting, "Workspace runtime Pod is starting")
 	}
 
-	listed, err := access.ListPods(hotmountpods.HelpersOf(ws)...)
+	if !metav1.IsControlledBy(runtimePod, ws) {
+		return conditions.Block(workspaceobj.ReasonRuntimePodConflict, "Workspace runtime Pod "+runtimePod.Name+" is not owned by this Workspace")
+	}
+
+	current, err := hotmount.Decode(runtimePod.Annotations[hotmount.DesiredAnnotation])
 	if err != nil {
-		return fmt.Errorf("list hot Worktree mount Pods: %w", err)
+		return conditions.Block(workspaceobj.ReasonHotMountConflict, "Workspace runtime Pod has an unreadable hot-mount annotation: "+err.Error())
 	}
 
-	cleanupPods, err := access.ListPods(hotmountpods.CleanupsOf(ws)...)
+	carriers, err := access.ListPods(carrierpods.Of(ws)...)
 	if err != nil {
-		return fmt.Errorf("list hot Worktree cleanup Pods: %w", err)
+		return fmt.Errorf("list hot-mount carrier Pods: %w", err)
 	}
 
-	err = deleteOrphanCleanups(access, ws, listed, cleanupPods)
+	if len(target.Planned) == 0 && len(current.Mounts) == 0 && len(carriers) == 0 {
+		return nil
+	}
+
+	dedicated, err := dedicatedClaims(ctx, kube, ws.Namespace, target.Planned, current.Mounts)
 	if err != nil {
 		return err
 	}
 
-	wanted := make(map[string]workspaceobj.HotWorktreeMount, len(desired))
-	for _, mount := range desired {
-		wanted[workspaceobj.HotMountHelperName(ws, mount)] = mount
+	plan := workspaceobj.PlanHotMounts(workspaceobj.HotMountInput{
+		WorkspaceName: ws.Name,
+		Planned:       target.Planned,
+		Current:       current.Mounts,
+		Conditions:    runtimePod.Status.Conditions,
+		Active:        target.Active,
+		Dedicated:     dedicated,
+		CarrierVolume: carrierpods.VolumeName,
+	})
+
+	pendingCarrier, err := m.syncCarriers(access, ws, runtimePod, carriers, plan.Carriers, target.CarrierImage)
+	if err != nil {
+		return err
 	}
 
-	current := make(map[string]*corev1.Pod, len(listed))
+	err = applyDesiredMounts(access, runtimePod, plan.Desired)
+	if err != nil {
+		return err
+	}
+
+	if plan.Blocked != nil {
+		// A mount that waits to attach usually waits for its carrier, which
+		// says why.
+		if plan.Blocked.Reason == workspaceobj.ReasonMounting && pendingCarrier != nil {
+			return pendingCarrier
+		}
+
+		return plan.Blocked
+	}
+
+	if pendingCarrier != nil {
+		return pendingCarrier
+	}
+
+	// A removed Worktree is released only once no carrier, not even one
+	// that rc-node still holds while it terminates, references its claim.
+	return waitForDroppedClaims(carriers, plan.Carriers)
+}
+
+// RemoveAll deletes every carrier Pod of ws and reports true once the live
+// APIReader shows none, so the caller may release the Worktree holders. Call
+// it only after the runtime Pod is gone: rc-node keeps a deleted carrier
+// running until no hot mount on the node needs its claims, and the runtime
+// Pod's bus is the last such user.
+func (m *HotMounter) RemoveAll(ctx context.Context, access ChildAccess, live client.Reader, ws *workspacesv1alpha1.Workspace) (bool, error) {
+	listed, err := carrierpods.FindManyLiveOf(ctx, live, ws)
+	if err != nil {
+		return false, err
+	}
 
 	for index := range listed {
-		pod := &listed[index]
-		if !metav1.IsControlledBy(pod, ws) {
-			return conditions.Block(workspaceobj.ReasonHotMountConflict, "Hot mount Pod "+pod.Name+" is not owned by this Workspace")
+		carrier := &listed[index]
+		if !metav1.IsControlledBy(carrier, ws) || !carrier.DeletionTimestamp.IsZero() {
+			continue
 		}
 
-		mount, exists := wanted[pod.Name]
-		if conditions.IsPodTerminal(pod) {
-			err = ensureFailedHelperCleaned(ctx, access, live, ws, pod, runnerImage)
-			if err != nil {
-				return err
-			}
-
-			err = deletePodIfRunning(access, pod, "exited hot Worktree mount Pod")
-			if err != nil {
-				return err
-			}
-			if !exists {
-				return conditions.Block(workspaceobj.ReasonUnmounting, "Hot Worktree mount is stopping")
-			}
-
-			m.backoff.recordExit(hotMountBackoffKey(ws, mount))
-
-			return conditions.Block(workspaceobj.ReasonHotMountFailed, "Hot Worktree mount "+mount.Name+" exited; remounting")
-		}
-
-		stale := !exists ||
-			pod.Annotations[workspaceobj.HotMountSignatureAnnotation] != workspaceobj.HotMountSignature(mount) ||
-			runtimePod == nil ||
-			pod.Annotations[workspaceobj.HotMountRuntimeUIDAnnotation] != string(runtimePod.UID)
-		if stale {
-			if active {
-				return conditions.Block(workspaceobj.ReasonHotUnmountBlocked, "Stop active Workspace processes before removing a Worktree mount")
-			}
-
-			err = deletePodIfRunning(access, pod, "hot Worktree mount Pod")
-			if err != nil {
-				return err
-			}
-
-			return conditions.Block(workspaceobj.ReasonUnmounting, "Hot Worktree mount is stopping")
-		}
-
-		current[pod.Name] = pod
-	}
-
-	if runtimePod == nil || !conditions.IsPodReady(runtimePod) {
-		return conditions.Block(workspaceobj.ReasonStarting, "Workspace runtime Pod is starting")
-	}
-
-	return m.reconcileDesiredMounts(access, ws, runtimePod, desired, current, hotMountRetryKey, runnerImage)
-}
-
-// RemoveAll tears down every hot-mount helper and cleanup Pod for ws using
-// live APIReader listings so Worktree write holders are never released while
-// any mount helper or cleanup Pod still exists, and deletes and creates them
-// through access. It returns (true, nil) only when zero helpers and zero
-// cleanups remain.
-func (m *HotMounter) RemoveAll(ctx context.Context, access ChildAccess, live client.Reader, ws *workspacesv1alpha1.Workspace, runnerImage string) (bool, error) {
-	listed, err := hotmountpods.FindManyHelpersLiveOf(ctx, live, ws)
-	if err != nil {
-		return false, fmt.Errorf("list hot Worktree mount Pods: %w", err)
-	}
-
-	cleanupPods, err := hotmountpods.FindManyCleanupsLiveOf(ctx, live, ws)
-	if err != nil {
-		return false, fmt.Errorf("list hot Worktree cleanup Pods: %w", err)
-	}
-
-	err = deleteOrphanCleanups(access, ws, listed, cleanupPods)
-	if err != nil {
-		return false, ignoreBlocked(err)
-	}
-	if len(listed) == 0 {
-		return true, nil
-	}
-
-	pod := &listed[0]
-	if !metav1.IsControlledBy(pod, ws) {
-		return false, nil
-	}
-	if conditions.IsPodTerminal(pod) {
-		err = ensureFailedHelperCleaned(ctx, access, live, ws, pod, runnerImage)
+		err = access.Delete(carrier)
 		if err != nil {
-			return false, ignoreBlocked(err)
+			return false, fmt.Errorf("delete hot-mount carrier Pod: %w", err)
 		}
 	}
 
-	err = deletePodIfRunning(access, pod, "hot Worktree mount Pod")
+	// A carrier this Workspace does not control never held its claims, so
+	// only controlled carriers delay the release.
+	remaining := slices.ContainsFunc(listed, func(carrier corev1.Pod) bool { return metav1.IsControlledBy(&carrier, ws) })
 
-	return false, err
+	return !remaining, nil
 }
 
-func (m *HotMounter) reconcileDesiredMounts(
+// syncCarriers creates the planned carriers that are missing, and deletes
+// the other carriers once every planned carrier runs. A carrier being
+// deleted keeps running until rc-node releases it, so deleting the old
+// carrier right after the new one runs never unstages a claim in use. It
+// returns what a planned carrier that does not run yet waits for.
+func (m *HotMounter) syncCarriers(
 	access ChildAccess,
 	ws *workspacesv1alpha1.Workspace,
 	runtimePod *corev1.Pod,
-	desired []workspaceobj.HotWorktreeMount,
-	current map[string]*corev1.Pod,
-	hotMountRetryKey string,
-	runnerImage string,
-) error {
-	for _, mount := range desired {
-		name := workspaceobj.HotMountHelperName(ws, mount)
-		backoffKey := hotMountBackoffKey(ws, mount)
+	listed []corev1.Pod,
+	planned []workspaceobj.HotMountCarrier,
+	image string,
+) (*conditions.BlockedError, error) {
+	byName := make(map[string]*corev1.Pod, len(listed))
 
-		pod, exists := current[name]
-		if !exists {
-			if retryAfter, pending := m.backoff.retries.Pending(backoffKey); pending {
-				return conditions.BlockFor(workspaceobj.ReasonHotMountFailed, "Hot Worktree mount "+mount.Name+" is backing off after repeated exits", retryAfter)
-			}
-
-			helper, err := workspaceobj.HotMountHelperPod(ws, runtimePod, mount, runnerImage)
-			if err != nil {
-				return err
-			}
-
-			err = access.Create(helper)
-			if err != nil {
-				if reconcilex.IsAdmissionRejected(err) {
-					delay := m.admissionRetries.Record(hotMountRetryKey)
-					message := reconcilex.FormatAdmissionRejection("Hot Worktree mount "+mount.Name+" Pod", apiStatusError(err))
-
-					return conditions.BlockFor(workspacesv1alpha1.WorkspaceReasonAdmissionRejected, message, delay)
-				}
-
-				return fmt.Errorf("create hot Worktree mount Pod: %w", err)
-			}
-
-			return conditions.Block(workspaceobj.ReasonMounting, "Hot Worktree mount "+mount.Name+" is starting")
+	for index := range listed {
+		carrier := &listed[index]
+		if !metav1.IsControlledBy(carrier, ws) {
+			return nil, conditions.Block(workspaceobj.ReasonHotMountConflict, "Hot-mount carrier Pod "+carrier.Name+" is not owned by this Workspace")
 		}
 
-		if !conditions.IsPodReady(pod) {
-			return conditions.Block(workspaceobj.ReasonMounting, "Hot Worktree mount "+mount.Name+" is starting")
-		}
-
-		m.backoff.clear(backoffKey)
+		byName[carrier.Name] = carrier
 	}
 
-	m.admissionRetries.Clear(hotMountRetryKey)
+	current := make(set.Set[string])
+
+	var pending *conditions.BlockedError
+
+	for _, want := range planned {
+		carrier, exists := byName[want.Name]
+
+		switch {
+		case exists && !carrier.DeletionTimestamp.IsZero():
+			// An older carrier for the same claim set still terminates;
+			// rc-node releases it, and its deletion wakes the Workspace.
+			pending = conditions.Block(workspaceobj.ReasonMounting, "Hot-mount carrier "+want.Name+" waits for its previous Pod to stop")
+		case exists && (!carrierpods.Serves(carrier, runtimePod) || !slices.Equal(carrierpods.ClaimNames(carrier), want.Claims)):
+			err := access.Delete(carrier)
+			if err != nil {
+				return nil, fmt.Errorf("delete stale hot-mount carrier Pod: %w", err)
+			}
+
+			pending = conditions.Block(workspaceobj.ReasonMounting, "Hot-mount carrier "+want.Name+" is being replaced")
+		case exists && conditions.IsPodTerminal(carrier):
+			err := access.Delete(carrier)
+			if err != nil {
+				return nil, fmt.Errorf("delete exited hot-mount carrier Pod: %w", err)
+			}
+
+			return nil, conditions.Block(workspaceobj.ReasonHotMountFailed, "Hot-mount carrier "+want.Name+" exited; recreating it")
+		case exists:
+			current.Insert(want.Name)
+
+			if !carrierpods.IsRunning(carrier) {
+				pending = carrierStarting(carrier)
+			}
+		default:
+			err := m.createCarrier(access, ws, runtimePod, want, image)
+			if err != nil {
+				return nil, err
+			}
+
+			current.Insert(want.Name)
+			pending = conditions.Block(workspaceobj.ReasonMounting, "Hot-mount carrier "+want.Name+" is starting")
+		}
+	}
+
+	if pending != nil {
+		// Make before break: older carriers keep publishing their claims
+		// until every planned carrier runs.
+		return pending, nil
+	}
+
+	for index := range listed {
+		carrier := &listed[index]
+		if current.Contains(carrier.Name) || !carrier.DeletionTimestamp.IsZero() {
+			continue
+		}
+
+		err := access.Delete(carrier)
+		if err != nil {
+			return nil, fmt.Errorf("delete old hot-mount carrier Pod: %w", err)
+		}
+	}
+
+	return nil, nil
+}
+
+// carrierStarting says what a carrier that does not run yet waits for.
+func carrierStarting(carrier *corev1.Pod) *conditions.BlockedError {
+	message := "Hot-mount carrier " + carrier.Name + " is starting"
+
+	if reason, unschedulable := conditions.PodUnschedulable(carrier); unschedulable {
+		message += ": " + reason
+	}
+
+	return conditions.Block(workspaceobj.ReasonMounting, message)
+}
+
+func (m *HotMounter) createCarrier(
+	access ChildAccess,
+	ws *workspacesv1alpha1.Workspace,
+	runtimePod *corev1.Pod,
+	want workspaceobj.HotMountCarrier,
+	image string,
+) error {
+	retryKey := reconcilex.FormatAdmissionRetryKey(ws.UID, ws.Generation, admissionSubjectHotMount)
+	if retryAfter, pending := m.admissionRetries.Pending(retryKey); pending {
+		return conditions.BlockFor(workspacesv1alpha1.WorkspaceReasonAdmissionRejected, "Waiting to retry a rejected hot-mount carrier Pod", retryAfter)
+	}
+
+	if image == "" {
+		return conditions.Block(workspaceobj.ReasonHotMountFailed, "The manager has no rc-kube image for hot-mount carrier Pods")
+	}
+
+	carrier := carrierpods.New(ws, runtimePod, carrierpods.Inputs{
+		Name:   want.Name,
+		Claims: want.Claims,
+		Image:  image,
+	})
+
+	err := access.Create(carrier)
+	if err != nil {
+		if reconcilex.IsAdmissionRejected(err) {
+			delay := m.admissionRetries.Record(retryKey)
+			message := reconcilex.FormatAdmissionRejection("Hot-mount carrier Pod "+want.Name, apiStatusError(err))
+
+			return conditions.BlockFor(workspacesv1alpha1.WorkspaceReasonAdmissionRejected, message, delay)
+		}
+
+		return fmt.Errorf("create hot-mount carrier Pod: %w", err)
+	}
+
+	m.admissionRetries.Clear(retryKey)
 
 	return nil
 }
 
-type hotMountBackoff struct {
-	mu      sync.Mutex
-	exits   map[string]int
-	retries *reconcilex.AdmissionRetries
-}
-
-func hotMountBackoffKey(ws *workspacesv1alpha1.Workspace, mount workspaceobj.HotWorktreeMount) string {
-	return string(ws.UID) + "/" + strconv.FormatInt(ws.Generation, 10) + "/" + mount.Name + "/" + workspaceobj.HotMountSignature(mount)
-}
-
-func (b *hotMountBackoff) recordExit(key string) {
-	b.mu.Lock()
-	if b.exits == nil {
-		b.exits = make(map[string]int)
+// applyDesiredMounts writes desired into the annotation of runtimePod when
+// it changed.
+func applyDesiredMounts(access ChildAccess, runtimePod *corev1.Pod, desired hotmount.Desired) error {
+	encoded, err := hotmount.Encode(desired)
+	if err != nil {
+		return conditions.Block(workspaceobj.ReasonHotMountConflict, "Hot Worktree mounts are invalid: "+err.Error())
 	}
 
-	b.exits[key]++
-	count := b.exits[key]
-	b.mu.Unlock()
-
-	// Remount immediately after a single transient exit; back off once the
-	// replacement exits again before becoming Ready.
-	if count > 1 {
-		b.retries.Record(key)
-	}
-}
-
-func (b *hotMountBackoff) clear(key string) {
-	b.mu.Lock()
-	delete(b.exits, key)
-	b.mu.Unlock()
-	b.retries.Clear(key)
-}
-
-func ignoreBlocked(err error) error {
-	if _, isBlocker := conditions.AsBlockedError(err); isBlocker {
+	if runtimePod.Annotations[hotmount.DesiredAnnotation] == encoded {
 		return nil
 	}
 
-	return err
+	patched := &corev1.Pod{
+		Annotations: map[string]string{
+			hotmount.DesiredAnnotation: encoded,
+		},
+	}
+
+	err = access.ApplyPodMetadata(runtimePod, patched)
+	if apierrors.IsConflict(err) {
+		// rc-node writes conditions on the same Pod; the event of that write
+		// starts the next pass, which patches the fresh copy.
+		return conditions.Block(workspaceobj.ReasonMounting, "Workspace runtime Pod changed while writing its hot mounts")
+	}
+
+	if err != nil {
+		return fmt.Errorf("write hot mounts of Workspace runtime Pod: %w", err)
+	}
+
+	return nil
+}
+
+// waitForDroppedClaims blocks while a listed carrier, running or
+// terminating, references a claim that no planned carrier holds.
+func waitForDroppedClaims(listed []corev1.Pod, planned []workspaceobj.HotMountCarrier) error {
+	kept := make(set.Set[string])
+
+	for _, carrier := range planned {
+		for _, claim := range carrier.Claims {
+			kept.Insert(claim)
+		}
+	}
+
+	for index := range listed {
+		for _, claim := range carrierpods.ClaimNames(&listed[index]) {
+			if !kept.Contains(claim) {
+				return conditions.Block(workspaceobj.ReasonUnmounting, "Hot-mount carrier "+listed[index].Name+" is releasing a removed Worktree")
+			}
+		}
+	}
+
+	return nil
+}
+
+// dedicatedClaims returns the ReadWriteOncePod claims among the claims of
+// planned and current, read from the cache. A claim the cache does not show
+// is shared; its carrier waits in Pending until the claim exists.
+func dedicatedClaims(ctx context.Context, kube client.Reader, namespace string, planned []workspaceobj.HotWorktreeMount, current []hotmount.Mount) (set.Set[string], error) {
+	claims := make(set.Set[string])
+
+	for _, mount := range planned {
+		claims.Insert(mount.ClaimName)
+	}
+
+	for _, mount := range current {
+		claims.Insert(mount.ClaimName)
+	}
+
+	dedicated := make(set.Set[string])
+
+	for claim := range claims.All() {
+		pvc, err := getCached[corev1.PersistentVolumeClaim](ctx, kube, client.ObjectKey{Namespace: namespace, Name: claim})
+		if err != nil {
+			return nil, fmt.Errorf("get Worktree PVC: %w", err)
+		}
+
+		if pvc != nil && slices.Contains(pvc.Spec.AccessModes, corev1.ReadWriteOncePod) {
+			dedicated.Insert(claim)
+		}
+	}
+
+	return dedicated, nil
 }
 
 // apiStatusError returns the API server's error inside err, so an admission
@@ -319,73 +439,4 @@ func apiStatusError(err error) error {
 	}
 
 	return err
-}
-
-func deletePodIfRunning(access ChildAccess, pod *corev1.Pod, desc string) error {
-	if !pod.DeletionTimestamp.IsZero() {
-		return nil
-	}
-
-	err := access.Delete(pod)
-	if err != nil {
-		return fmt.Errorf("delete %s: %w", desc, err)
-	}
-
-	return nil
-}
-
-func ensureFailedHelperCleaned(ctx context.Context, access ChildAccess, live client.Reader, ws *workspacesv1alpha1.Workspace, helper *corev1.Pod, runnerImage string) error {
-	cleaner, err := hotmountpods.FindOneCleanupLive(ctx, live, ws.Namespace, helper.Name+"-clean")
-	if err != nil {
-		return err
-	}
-
-	if cleaner == nil {
-		cleaner, err = workspaceobj.HotMountCleanupPod(ws, helper, runnerImage)
-		if err != nil {
-			return err
-		}
-
-		err = access.Create(cleaner)
-		if err != nil {
-			return fmt.Errorf("create hot Worktree cleanup Pod: %w", err)
-		}
-
-		return conditions.Block(workspaceobj.ReasonHotMountCleanup, "Cleaning up failed hot Worktree mount")
-	}
-
-	if !metav1.IsControlledBy(cleaner, ws) {
-		return errors.New("hot Worktree cleanup Pod " + cleaner.Name + " is not owned by this Workspace")
-	}
-	if cleaner.Status.Phase == corev1.PodFailed {
-		return conditions.Block(workspaceobj.ReasonHotMountCleanup, "Hot Worktree mount cleanup failed")
-	}
-	if cleaner.Status.Phase != corev1.PodSucceeded {
-		return conditions.Block(workspaceobj.ReasonHotMountCleanup, "Cleaning up failed hot Worktree mount")
-	}
-
-	return nil
-}
-
-func deleteOrphanCleanups(access ChildAccess, ws *workspacesv1alpha1.Workspace, helpers, cleanupPods []corev1.Pod) error {
-	for index := range cleanupPods {
-		cleaner := &cleanupPods[index]
-		if !metav1.IsControlledBy(cleaner, ws) {
-			return conditions.Block(workspaceobj.ReasonUnmounting, "Hot mount cleanup Pod "+cleaner.Name+" is not owned by this Workspace")
-		}
-
-		helperName := strings.TrimSuffix(cleaner.Name, "-clean")
-		if slices.ContainsFunc(helpers, func(p corev1.Pod) bool { return p.Name == helperName }) {
-			continue
-		}
-
-		err := deletePodIfRunning(access, cleaner, "hot Worktree cleanup Pod")
-		if err != nil {
-			return err
-		}
-
-		return conditions.Block(workspaceobj.ReasonUnmounting, "Hot Worktree cleanup Pod is stopping")
-	}
-
-	return nil
 }

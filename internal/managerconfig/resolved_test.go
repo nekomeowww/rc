@@ -122,7 +122,7 @@ func TestRunnerImageByOS(t *testing.T) {
 	ws.Spec.Image = "example/custom"
 	custom := cfg.ForWorkspace(ws)
 	assert.True(t, custom.RunnerImage().IsExplicit())
-	assert.Equal(t, "example/linux", custom.HotMountImage)
+	assert.Equal(t, "example/linux", custom.WorktreeInitializerImage)
 }
 
 func TestEmptyStringDefaults(t *testing.T) {

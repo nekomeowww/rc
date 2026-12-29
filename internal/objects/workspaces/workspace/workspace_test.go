@@ -18,7 +18,6 @@ package workspace
 
 import (
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -26,17 +25,13 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	testingclock "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
-	"github.com/nekomeowww/rc/internal/models/hotmountpods"
 	deviceobj "github.com/nekomeowww/rc/internal/objects/devices"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
-	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
-	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/internal/testutil/workspacetest"
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
@@ -102,84 +97,6 @@ func TestWorkspaceDomainWrappers(t *testing.T) {
 		}
 		assert.True(t, ws.HomeBound())
 	})
-}
-
-func TestHotMounterReadConsistencySeparation(t *testing.T) {
-	t.Parallel()
-
-	scheme := workspacetest.NewScheme(t)
-
-	ws := &workspacesv1alpha1.Workspace{
-		Name:      "hot-ws",
-		Namespace: testObjNamespace,
-		UID:       types.UID("hot-ws-uid"),
-	}
-	runtimePod := &corev1.Pod{
-		Name:      ws.Name,
-		Namespace: ws.Namespace,
-		UID:       types.UID("runtime-uid"),
-		Status: corev1.PodStatus{
-			Phase: corev1.PodRunning,
-			Conditions: []corev1.PodCondition{
-				{
-					Type:   corev1.PodReady,
-					Status: corev1.ConditionTrue,
-				},
-			},
-		},
-	}
-
-	staleHelper := &corev1.Pod{
-		Name:       "hot-ws-helper",
-		Namespace:  ws.Namespace,
-		UID:        types.UID("helper-uid"),
-		Finalizers: []string{"example.com/hold"},
-		Labels: map[string]string{
-			archiveobj.WorkspaceManagedByLabel: ws.Name,
-			hotmountpods.HelperLabel:           hotmountpods.LabelValue,
-		},
-		OwnerReferences: []metav1.OwnerReference{
-			{
-				APIVersion: workspacesv1alpha1.GroupVersion.String(),
-				Kind:       "Workspace",
-				Name:       ws.Name,
-				UID:        ws.UID,
-				Controller: new(true),
-			},
-		},
-	}
-
-	// Empty cache vs live API server that still contains staleHelper.
-	cachedClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws).Build()
-	liveClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ws, staleHelper).Build()
-
-	cachedCounter := k8stest.NewCallCounter()
-	liveCounter := k8stest.NewCallCounter()
-
-	kube := reconcilex.NewKube(
-		cachedCounter.Wrap(cachedClient),
-		reconcilex.WithLiveReader(liveCounter.Wrap(liveClient)),
-		reconcilex.WithScheme(scheme),
-	)
-
-	clk := testingclock.NewFakePassiveClock(time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC))
-	mounter := NewHotMounter(clk, reconcilex.NewAdmissionRetries(reconcilex.WithAdmissionRetryClock(clk)))
-
-	// Sync uses cached listings only (0 live reads in steady-state Running).
-	pass, err := reconcilex.NewPass(t.Context(), kube, ws)
-	require.NoError(t, err)
-
-	children := passChildren{pass}
-
-	err = mounter.Sync(t.Context(), children, kube.LiveReader(), ws, runtimePod, nil, false, "runner:test")
-	require.NoError(t, err)
-	assert.Zero(t, liveCounter.Snapshot().Reads(), "Sync must read only from informer cache")
-
-	// RemoveAll uses live APIReader listings so stale cache misses never report teardown complete.
-	removed, err := mounter.RemoveAll(t.Context(), children, kube.LiveReader(), ws, "runner:test")
-	require.NoError(t, err)
-	assert.False(t, removed, "RemoveAll must observe live helper Pods even when cache is empty")
-	assert.Positive(t, liveCounter.Snapshot().Reads(), "RemoveAll must verify absence via live APIReader")
 }
 
 // ROOT CAUSE:
@@ -454,5 +371,11 @@ func (c passChildren) ListPods(opts ...client.ListOption) ([]corev1.Pod, error) 
 }
 
 func (c passChildren) Create(child client.Object) error { return c.pass.Create(child) }
+
+func (c passChildren) ApplyPodMetadata(actual, desired *corev1.Pod) error {
+	_, err := c.pass.Apply(actual, desired)
+
+	return err
+}
 
 func (c passChildren) Delete(child client.Object) error { return c.pass.Delete(child) }

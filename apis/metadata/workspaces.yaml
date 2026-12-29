@@ -48,29 +48,6 @@ labels:
       Marks carrier Pods that reference hot-mounted Worktree PVCs so kubelet
       stages them for rc-node (ADR 0018).
 
-  - name: workspaces.rc.ayaka.io/hot-mount-cleanup
-    const: LabelHotMountCleanup
-    resources:
-      - Pod
-    values:
-      - "true"
-    internalOnly: true
-    stage: Alpha
-    description: >-
-      Marks cleanup Pods that unmount orphaned hot-mount directories on a node.
-
-  - name: workspaces.rc.ayaka.io/hot-mount-helper
-    const: LabelHotMountHelper
-    resources:
-      - Pod
-    values:
-      - "true"
-    internalOnly: true
-    stage: Alpha
-    description: >-
-      Marks privileged helper Pods that bind-mount dynamic Worktrees into a
-      running Workspace Pod.
-
   - name: workspaces.rc.ayaka.io/volume-role
     const: LabelWorkspaceVolumeRole
     resources:
@@ -196,24 +173,6 @@ annotations:
     description: >-
       Records the canonical EnvSpec digest on a WorkspaceEnvironment build Pod
       and its builder ConfigMap.
-
-  - name: workspaces.rc.ayaka.io/hot-mount-runtime-uid
-    const: AnnotationHotMountRuntimeUID
-    resources:
-      - Pod
-    internalOnly: true
-    stage: Alpha
-    description: >-
-      Records the target Workspace runtime Pod UID on a hot-mount helper Pod.
-
-  - name: workspaces.rc.ayaka.io/hot-mount-signature
-    const: AnnotationHotMountSignature
-    resources:
-      - Pod
-    internalOnly: true
-    stage: Alpha
-    description: >-
-      Records the mount specification signature on a hot-mount helper Pod.
 
   - name: workspaces.rc.ayaka.io/hot-mounts
     const: AnnotationHotMounts

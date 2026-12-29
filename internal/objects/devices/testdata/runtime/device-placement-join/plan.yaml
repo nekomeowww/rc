@@ -13,6 +13,8 @@ definition:
         resizeBehavior:
           rebuild: {}
     storage:
+      hotMount:
+        supported: true
       lxcfs:
         supported: false
       volume:
@@ -32,7 +34,7 @@ runtime:
   definition:
     generation: 4
     name: sysbox-pool
-  fingerprint: 0f154c9c976c81742703bc88994f2903acc549a2464c066aaf3239b77547b880
+  fingerprint: c2925af2d2a0245623a654536e0f40c3379a0936bdee592aa19a3119731d8cbd
   skipped:
   - name: broken-when
     reason: |-

@@ -1,6 +1,6 @@
 metadata:
   annotations:
-    workspaces.rc.ayaka.io/plan-fingerprint: e6a495dc2f379904bdcacc8e383998486948790444c7dace650cae16601fcefc
+    workspaces.rc.ayaka.io/plan-fingerprint: bbd2188d6d96dcbd3c7e239a6002d7788512e99cd4b65ba680775d9498dc2d21
     workspaces.rc.ayaka.io/write-worktrees: '[]'
   labels:
     workspaces.rc.ayaka.io/workspace: golden
@@ -11,7 +11,7 @@ spec:
   containers:
   - args:
     - --container=rc-kube
-    - --manifest=eyJhcGlWZXJzaW9uIjoicG9kbWFuaWZlc3QucmMvdjFhbHBoYTEiLCJmaW5nZXJwcmludCI6ImUxOWI5MTM5ZDM5NzdiMmFhODRhMWEwZTJmMTNjZGVlYWZhODc1NDc0ODRlNGI5MzRjMzM4Y2JlNzJlY2EzZmIifQ
+    - --manifest=eyJhcGlWZXJzaW9uIjoicG9kbWFuaWZlc3QucmMvdjFhbHBoYTEiLCJmaW5nZXJwcmludCI6IjRjYjQwYjhmNzI0YjMzMjU2NTdlZmY0YTk5NDE4ZmQxZmJhOGFkNzJiNTgwYWU4ZGVmZWJiYzY2YjNhMDA3NjIifQ
     - --socket=/run/rc/rc-kube.sock
     - --state-dir=/home/agent/.rc/processes
     - --health-listen=:18080
@@ -87,13 +87,19 @@ spec:
   - name: home
     persistentVolumeClaim:
       claimName: workspace-golden-home
-  - hostPath:
-      path: /var/lib/rc/hot-mounts/team-a/00000000-0000-0000-0000-000000000001/visible
-      type: DirectoryOrCreate
+  - csi:
+      driver: hotmounts.workspaces.rc.ayaka.io
+      volumeAttributes:
+        gid: "1000"
+        role: workspace
+        uid: "1000"
     name: hot-worktrees
-  - hostPath:
-      path: /var/lib/rc/hot-mounts/team-a/00000000-0000-0000-0000-000000000001/roots
-      type: DirectoryOrCreate
+  - csi:
+      driver: hotmounts.workspaces.rc.ayaka.io
+      volumeAttributes:
+        gid: "1000"
+        role: roots
+        uid: "1000"
     name: hot-worktree-roots
   - emptyDir:
       medium: Memory

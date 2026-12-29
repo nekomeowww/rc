@@ -212,6 +212,14 @@ func (ws *Workspace) SyncDocker(ctx context.Context, kube client.Client) error {
 		podCfg.EphemeralStorage = &defaultSize
 	}
 
+	// Retained and adopted claims can predate the current runtime selection.
+	if podCfg.BlockVolume {
+		err := validateDockerVolumeMode(rtPlan, corev1.PersistentVolumeBlock)
+		if err != nil {
+			return err
+		}
+	}
+
 	resolved.Docker = podCfg
 
 	return nil

@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.66.0](https://github.com/nekomeowww/rc/compare/v0.65.3...v0.66.0) (2026-12-29)
+
+
+### Features
+
+* **docs:** add the VitePress docs and landing site ([#701](https://github.com/nekomeowww/rc/issues/701)) ([643458c](https://github.com/nekomeowww/rc/commit/643458ca4f3407456363f4554cef3e24f74aaf81))
+* **refdoc:** generate the CRD, CLI, Helm values, and metadata reference pages ([#699](https://github.com/nekomeowww/rc/issues/699)) ([c299b3a](https://github.com/nekomeowww/rc/commit/c299b3a04facaa5e779d3e53565a250c26fbcbdb))
+
+
+### Bug Fixes
+
+* **crddoc:** include array item constraints in CRD reference tables ([#704](https://github.com/nekomeowww/rc/issues/704)) ([114fa34](https://github.com/nekomeowww/rc/commit/114fa3495ebf8a5f61ee676a22ff4540a0bf05b1))
+* **gateway:** enforce SPIFFE TLS handshake timeout ([#692](https://github.com/nekomeowww/rc/issues/692)) ([c38399c](https://github.com/nekomeowww/rc/commit/c38399ca8543d663197ccd2bd92206ca3a9e866c))
+* **gateway:** key gRPC auth cache by full protobuf request ([#691](https://github.com/nekomeowww/rc/issues/691)) ([6493cbc](https://github.com/nekomeowww/rc/commit/6493cbcca29f1d8d94ea701cf031822b251cb7f3))
+* **gateway:** use HTTP/1.1 ALPN for mTLS upgrade requests ([#690](https://github.com/nekomeowww/rc/issues/690)) ([8986213](https://github.com/nekomeowww/rc/commit/8986213888e9fa46d8514bba6ae7f20a066b8957))
+
 ## [0.65.3](https://github.com/nekomeowww/rc/compare/v0.65.2...v0.65.3) (2026-12-28)
 
 

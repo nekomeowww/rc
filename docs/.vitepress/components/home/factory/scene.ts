@@ -199,6 +199,9 @@ const shotSeconds = 0.9
 /** Seconds after a connection starts that the block it leads to starts: when its line is nearly there. */
 const leadSeconds = ghostLead + partSeconds * 0.55
 
+/** How far blocks out of focus fade toward the floor while a lane is hovered or a kind is highlighted. */
+const outOfFocusFade = 0.74
+
 /* Camera. */
 
 /** Camera direction: the classic 2:1 isometric view. */
@@ -588,10 +591,11 @@ export function createFactory(canvas: HTMLCanvasElement, options: FactoryOptions
     // Others fade toward the floor while a lane is hovered or a kind is highlighted.
     let fade = 0
     if (highlighted)
-      fade = highlighted.has(entity.kind) ? 0 : 0.62
+      fade = highlighted.has(entity.kind) ? 0 : outOfFocusFade
     else if (hovered && hovered.entity.lane !== null && entity.lane !== null && entity.lane !== hovered.entity.lane)
-      fade = 0.62
-    build.fade.value += (fade - build.fade.value) * 0.18
+      fade = outOfFocusFade
+    // Without motion a frame is drawn only on change, so the fade lands at once instead of easing.
+    build.fade.value = options.still ? fade : build.fade.value + (fade - build.fade.value) * 0.18
 
     if (block.shadow) {
       const grown = clamp01((build.time.value - ghostLead) / partSeconds)

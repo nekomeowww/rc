@@ -7,6 +7,7 @@
     "dev": "vitepress dev",
     "build": "vitepress build",
     "preview": "vitepress preview",
+    "og:scenes": "node .vitepress/plugins/og-image/capture.ts",
     "typecheck": "vue-tsc --noEmit",
     "test": "vitest"
   },
@@ -33,8 +34,10 @@
     "@types/node": "catalog:",
     "@types/three": "catalog:docs",
     "@vue/tsconfig": "catalog:docs",
+    "allo-font": "catalog:docs",
     "oxc-minify": "catalog:docs",
     "subset-font": "catalog:docs",
+    "takumi-js": "catalog:docs",
     "typescript": "catalog:docs",
     "unocss": "catalog:docs",
     "unplugin-yaml": "catalog:docs",

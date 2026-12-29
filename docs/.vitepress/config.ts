@@ -16,6 +16,7 @@ import { repositoryLinks } from './markdown/repository-links.ts'
 import { glossaryTags } from './markdown/glossary.ts'
 import { tableFrames } from './markdown/tables.ts'
 import { cjkFont } from './plugins/cjk-font.ts'
+import { ogImage } from './plugins/og-image/index.ts'
 import { buildSidebar, firstLink } from './sidebar.ts'
 
 const repositoryURL = 'https://github.com/nekomeowww/rc'
@@ -23,6 +24,9 @@ const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url))
 const srcDir = fileURLToPath(new URL('../content/', import.meta.url))
 
 const themeMarkdown = themeMarkdownOptions()
+
+// A card per page, linked from its `og:image` only when the build knows where the site is served.
+const og = ogImage({ siteURL: process.env.DOCS_SITE_URL, srcDir })
 
 /** Navigation bar, edit link, and homepage button labels of one locale. */
 interface SiteLabels {
@@ -119,8 +123,6 @@ export default defineConfig<ThemeConfig>({
     ['link', { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' }],
     ['meta', { name: 'theme-color', content: '#0c0c0e' }],
     ['meta', { property: 'og:type', content: 'website' }],
-    ['meta', { property: 'og:title', content: 'rc · Persistent Kubernetes workspaces for coding agents' }],
-    ['meta', { property: 'og:description', content: 'Persistent, Kubernetes-native development workspaces and agent sandboxes.' }],
   ],
   markdown: {
     ...themeMarkdown,
@@ -137,6 +139,8 @@ export default defineConfig<ThemeConfig>({
     },
   },
   transformPageData,
+  transformHead: og.transformHead,
+  buildEnd: og.buildEnd,
   themeConfig: {
     logo: {
       light: '/rc-light.svg',

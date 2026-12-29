@@ -48,6 +48,10 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Build site
         run: pnpm --filter @rc-js/docs build
+        env:
+          # The site's custom domain, for the absolute `og:image` of each page. It lives in a
+          # repository variable because the domain is attached in the Cloudflare dashboard.
+          DOCS_SITE_URL: ${{ vars.DOCS_SITE_URL }}
       - name: Deploy site
         uses: cloudflare/wrangler-action@v4
         with:

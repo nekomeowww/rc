@@ -20,6 +20,7 @@ Some defaults depend on the operating system of the Pod. They are shown with the
 | Command | Description |
 | --- | --- |
 | [`rc-kube`](#rc-kube) | Supervise rc Workspace processes |
+| [`rc-kube carrier`](#rc-kube-carrier) | Hold the volumes of a hot-mount carrier Pod until rc-node releases it |
 | [`rc-kube completion`](#rc-kube-completion) | Generate the autocompletion script for the specified shell |
 | [`rc-kube completion bash`](#rc-kube-completion-bash) | Generate the autocompletion script for bash |
 | [`rc-kube completion fish`](#rc-kube-completion-fish) | Generate the autocompletion script for fish |
@@ -52,6 +53,7 @@ Some defaults depend on the operating system of the Pod. They are shown with the
 | [`rc-kube process start`](#rc-kube-process-start) | Start an idempotent process from a JSON request on stdin |
 | [`rc-kube process stop`](#rc-kube-process-stop) | stop one supervised process |
 | [`rc-kube process touch`](#rc-kube-process-touch) | Report work in progress, so idle suspension waits |
+| [`rc-kube revalidate-mount`](#rc-kube-revalidate-mount) | Read a detached hot-mount point so the sandbox drops its cached view |
 | [`rc-kube run`](#rc-kube-run) | Run the Modules of one container from the Pod Manifest |
 | [`rc-kube transcript`](#rc-kube-transcript) | Read a retained process transcript |
 
@@ -71,8 +73,22 @@ Supervise rc Workspace processes
 rc-kube [command]
 ```
 
-Subcommands: [`completion`](#rc-kube-completion), [`copy-from`](#rc-kube-copy-from), [`copy-to`](#rc-kube-copy-to), [`diagnostics`](#rc-kube-diagnostics), [`enva`](#rc-kube-enva), [`format-block`](#rc-kube-format-block), [`health`](#rc-kube-health), [`help`](#rc-kube-help), [`install`](#rc-kube-install), [`lifecycle`](#rc-kube-lifecycle), [`modules`](#rc-kube-modules), [`mount-block`](#rc-kube-mount-block), [`process`](#rc-kube-process), [`run`](#rc-kube-run), [`transcript`](#rc-kube-transcript)
+Subcommands: [`carrier`](#rc-kube-carrier), [`completion`](#rc-kube-completion), [`copy-from`](#rc-kube-copy-from), [`copy-to`](#rc-kube-copy-to), [`diagnostics`](#rc-kube-diagnostics), [`enva`](#rc-kube-enva), [`format-block`](#rc-kube-format-block), [`health`](#rc-kube-health), [`help`](#rc-kube-help), [`install`](#rc-kube-install), [`lifecycle`](#rc-kube-lifecycle), [`modules`](#rc-kube-modules), [`mount-block`](#rc-kube-mount-block), [`process`](#rc-kube-process), [`revalidate-mount`](#rc-kube-revalidate-mount), [`run`](#rc-kube-run), [`transcript`](#rc-kube-transcript)
 
+
+## rc-kube carrier {#rc-kube-carrier}
+
+Hold the volumes of a hot-mount carrier Pod until rc-node releases it
+
+```text
+rc-kube carrier [flags]
+```
+
+Flags:
+
+| Flag | Shorthand | Type | Default | Description |
+| --- | --- | --- | --- | --- |
+| `--release-file` | — | string | `/run/rc/hot-mount/release` | File whose existence after SIGTERM lets the carrier exit |
 
 ## rc-kube completion {#rc-kube-completion}
 
@@ -580,6 +596,20 @@ Flags:
 | Flag | Shorthand | Type | Default | Description |
 | --- | --- | --- | --- | --- |
 | `--socket` | — | string | `<endpoint>` | Local Unix socket or Windows named pipe |
+
+## rc-kube revalidate-mount {#rc-kube-revalidate-mount}
+
+Read a detached hot-mount point so the sandbox drops its cached view
+
+```text
+rc-kube revalidate-mount [flags]
+```
+
+Flags:
+
+| Flag | Shorthand | Type | Default | Description |
+| --- | --- | --- | --- | --- |
+| `--path` | — | string | — | Absolute path of the mount point to read |
 
 ## rc-kube run {#rc-kube-run}
 

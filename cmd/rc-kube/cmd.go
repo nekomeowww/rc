@@ -83,6 +83,8 @@ func NewCommand() *cobra.Command {
 		newFormatBlockCommand(),
 		newMountBlockCommand(),
 		newModulesCommand(),
+		newCarrierCommand(),
+		newRevalidateMountCommand(),
 	)
 
 	return root

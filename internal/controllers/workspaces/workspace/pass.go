@@ -239,6 +239,12 @@ func (a childAccess) Create(child client.Object) error {
 	return a.pass.Create(child)
 }
 
+func (a childAccess) ApplyPodMetadata(actual, desired *corev1.Pod) error {
+	_, err := a.pass.Apply(actual, desired)
+
+	return err
+}
+
 func (a childAccess) Delete(child client.Object) error {
 	return a.pass.Delete(child)
 }

@@ -12,6 +12,8 @@ definition:
         resizeBehavior:
           inPlace: {}
     storage:
+      hotMount:
+        supported: true
       lxcfs:
         supported: true
       volume:
@@ -40,7 +42,7 @@ resolution:
     definition:
       generation: 1
       name: new-pool
-    fingerprint: 9105d76cc000a0d5e8c0d0c56895e51d02acf40badeaecb46374beb183a0db3d
+    fingerprint: 70864f71c79a05fb0ce9ce94ebec5249ba1ec7c9743f68a0f457836bf8cc2c2c
 resourcePlan:
   resources: {}
 useBlockDocker: false

@@ -6,7 +6,7 @@
 This reference lists all Kubernetes labels and annotations owned by `rc`.
 Keys under `rc.ayaka.io/` and `*.rc.ayaka.io/` are reserved for `rc` controllers and tooling.
 
-Total registered keys: **60** (**28** labels, **32** annotations) across **6** domains.
+Total registered keys: **56** (**26** labels, **30** annotations) across **6** domains.
 
 ## Configs Labels {#configs-labels}
 
@@ -245,20 +245,6 @@ Records the numeric WorkspaceEnvironment revision number on an immutable revisio
 
 Marks carrier Pods that reference hot-mounted Worktree PVCs so kubelet stages them for rc-node (ADR 0018).
 
-### `workspaces.rc.ayaka.io/hot-mount-cleanup` {#workspaces-rc-ayaka-io-hot-mount-cleanup}
-
-- **Applies to:** `Pod` · **Stage:** Alpha · **Internal-only:** Yes
-- **Values:** `true`
-
-Marks cleanup Pods that unmount orphaned hot-mount directories on a node.
-
-### `workspaces.rc.ayaka.io/hot-mount-helper` {#workspaces-rc-ayaka-io-hot-mount-helper}
-
-- **Applies to:** `Pod` · **Stage:** Alpha · **Internal-only:** Yes
-- **Values:** `true`
-
-Marks privileged helper Pods that bind-mount dynamic Worktrees into a running Workspace Pod.
-
 ### `workspaces.rc.ayaka.io/volume-role` {#workspaces-rc-ayaka-io-volume-role}
 
 - **Applies to:** `PersistentVolumeClaim` · **Stage:** Alpha · **Internal-only:** No
@@ -329,18 +315,6 @@ Records the desired runtime topology hash on a WorkspaceEnvironment draft editor
 - **Applies to:** `Pod`, `ConfigMap` · **Stage:** Alpha · **Internal-only:** Yes
 
 Records the canonical EnvSpec digest on a WorkspaceEnvironment build Pod and its builder ConfigMap.
-
-### `workspaces.rc.ayaka.io/hot-mount-runtime-uid` {#workspaces-rc-ayaka-io-hot-mount-runtime-uid}
-
-- **Applies to:** `Pod` · **Stage:** Alpha · **Internal-only:** Yes
-
-Records the target Workspace runtime Pod UID on a hot-mount helper Pod.
-
-### `workspaces.rc.ayaka.io/hot-mount-signature` {#workspaces-rc-ayaka-io-hot-mount-signature}
-
-- **Applies to:** `Pod` · **Stage:** Alpha · **Internal-only:** Yes
-
-Records the mount specification signature on a hot-mount helper Pod.
 
 ### `workspaces.rc.ayaka.io/hot-mounts` {#workspaces-rc-ayaka-io-hot-mounts}
 

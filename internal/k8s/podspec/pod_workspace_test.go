@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
+	"github.com/nekomeowww/rc/internal/common/hotmount"
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
 	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
@@ -47,6 +48,16 @@ func TestValidateWorkspacePodIntent(t *testing.T) {
 			})
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "hostUsers")
+		})
+
+		t.Run("rejects the hot-mount bus on "+string(osName), func(t *testing.T) {
+			t.Parallel()
+
+			err := validateWorkspacePodIntent(osName, WorkspacePodIntent{
+				HotMountBus: true,
+			})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "hot Worktree mounts")
 		})
 
 		t.Run("rejects PodResourceClaims on "+string(osName), func(t *testing.T) {
@@ -504,5 +515,62 @@ func TestWorkspacePod(t *testing.T) {
 
 			assert.Equal(t, ptr.To(int64(podmanifest.TerminationGracePeriod.Seconds())), pod.Spec.TerminationGracePeriodSeconds, "%s Workspace Pod", osName)
 		}
+	})
+	t.Run("mounts the hot-mount bus as inline CSI volumes owned by the runtime user", func(t *testing.T) {
+		t.Parallel()
+
+		runtime, err := Resolve(Target{OS: corev1.Linux})
+		require.NoError(t, err)
+
+		intent := testRCKubeIntent()
+		intent.HotMountBus = true
+
+		pod, err := runtime.WorkspacePod(intent)
+		require.NoError(t, err)
+
+		for _, want := range []struct {
+			volume, role, mountPath string
+		}{
+			{
+				volume:    hotmount.WorkspaceVolume,
+				role:      hotmount.RoleWorkspace,
+				mountPath: hotmount.WorkspaceMountPath,
+			},
+			{
+				volume:    hotmount.RootsVolume,
+				role:      hotmount.RoleRoots,
+				mountPath: hotmount.RootsMountPath,
+			},
+		} {
+			volume, found := lo.Find(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == want.volume })
+			require.True(t, found, want.volume)
+			require.NotNil(t, volume.CSI, want.volume)
+			assert.Equal(t, hotmount.DriverName, volume.CSI.Driver)
+			assert.Equal(t, map[string]string{
+				hotmount.AttributeRole: want.role,
+				hotmount.AttributeUID:  "1000",
+				hotmount.AttributeGID:  "1000",
+			}, volume.CSI.VolumeAttributes)
+			assert.Nil(t, volume.HostPath)
+
+			mount, found := lo.Find(pod.Spec.Containers[0].VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == want.volume })
+			require.True(t, found, want.volume)
+			assert.Equal(t, want.mountPath, mount.MountPath)
+			assert.Equal(t, ptr.To(corev1.MountPropagationHostToContainer), mount.MountPropagation)
+		}
+	})
+
+	t.Run("adds no bus and no hostPath without hot mounts", func(t *testing.T) {
+		t.Parallel()
+
+		runtime, err := Resolve(Target{OS: corev1.Linux})
+		require.NoError(t, err)
+
+		pod, err := runtime.WorkspacePod(testRCKubeIntent())
+		require.NoError(t, err)
+
+		assert.False(t, slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool {
+			return v.CSI != nil || v.HostPath != nil
+		}))
 	})
 }

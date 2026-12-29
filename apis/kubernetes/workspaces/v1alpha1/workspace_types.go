@@ -94,7 +94,7 @@ const (
 	// Workspace's WorkspaceExecs to stop and be removed.
 	WorkspaceReasonWaitingForExecutions = "WaitingForExecutions"
 	// WorkspaceReasonWaitingForHotMounts means deletion waits for Worktree
-	// hot-mount helper or cleanup Pods to finish.
+	// hot-mount carrier Pods to stop.
 	WorkspaceReasonWaitingForHotMounts = "WaitingForHotMounts"
 	// WorkspaceReasonWaitingForPods means deletion waits for the runtime Pod.
 	WorkspaceReasonWaitingForPods = "WaitingForPods"

@@ -284,17 +284,17 @@ A Worktree mount added to or removed from a running Linux Workspace Pod
 without replacing the Pod. Worktrees declared when the Workspace is created
 are static Pod volumes instead.
 
-The terms below are **proposed** ([ADR 0018](adr/0018-hot-mount-worktrees-through-a-node-plugin.md)):
+Hot Mounts follow [ADR 0018](adr/0018-hot-mount-worktrees-through-a-node-plugin.md):
 
 - **Hot-Mount Bus**: the inline CSI volumes of `rc-node` in the Workspace
   Pod that receive Hot Mounts.
 - **Carrier Pod**: an unprivileged Pod on the Workspace Pod's node that
-  references the hot-mounted PVCs so kubelet stages them. It replaces the
+  references the hot-mounted PVCs so kubelet stages them. It replaced the
   per-mount helper Pod.
-- **rc-node**: the privileged node plugin that attaches and detaches Hot
-  Mounts.
+- **rc-node** (**proposed**, no binary in the code yet): the privileged node
+  plugin that attaches and detaches Hot Mounts.
 
-*Avoid*: hot-mount helper (the per-mount privileged Pod being replaced).
+*Avoid*: hot-mount helper (the per-mount privileged Pod that Carrier Pods replaced).
 
 ### Workspace Exec
 

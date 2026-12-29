@@ -57,12 +57,14 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/common/hotmount"
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
 	environmentctrl "github.com/nekomeowww/rc/internal/controllers/workspaces/environment"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
 	"github.com/nekomeowww/rc/internal/metrics"
+	"github.com/nekomeowww/rc/internal/models/carrierpods"
 	"github.com/nekomeowww/rc/internal/models/homepvcs"
 	"github.com/nekomeowww/rc/internal/models/runtimepods"
 	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
@@ -586,11 +588,14 @@ func TestReconcileWorkspace(t *testing.T) {
 		requirements.NotNil(ready)
 		assertions.Equal(workspaceobj.ReasonWorktreeInUse, ready.Reason, "surface the conflict as a condition")
 		assertions.Contains(ready.Message, "Workspace/another")
-		// Once a helper writes the Worktree, losing its writer unmounts it at once.
+		// Once a carrier holds the Worktree for a hot mount, losing its writer
+		// stops the runtime at once and removes the carrier after it.
 		requirements.NoError(kubeClient.Get(ctx, client.ObjectKeyFromObject(worktree), worktree))
-		helper := &corev1.Pod{
-			Name: "lost-writer-helper", Namespace: ws.Namespace,
-			Labels: map[string]string{archiveobj.WorkspaceManagedByLabel: ws.Name, workspaceobj.HotMountHelperLabel: workspaceobj.HotMountLabelValue}, Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "lost-source", PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: worktree.Status.VolumeClaimName}}}}}
+		helper := carrierpods.New(ws, pod, carrierpods.Inputs{
+			Name:   workspaceobj.HotMountCarrierName(ws.Name, []string{worktree.Status.VolumeClaimName}),
+			Claims: []string{worktree.Status.VolumeClaimName},
+			Image:  testRunnerImage,
+		})
 		requirements.NoError(controllerutil.SetControllerReference(ws, helper, scheme))
 		requirements.NoError(kubeClient.Create(ctx, helper))
 
@@ -878,12 +883,13 @@ func TestAdmissionRejection(t *testing.T) {
 		require.NoError(t, fixture.client.Get(fixture.ctx, home, new(corev1.PersistentVolumeClaim)))
 	})
 
-	t.Run("reports a rejected hot-mount helper Pod", func(t *testing.T) {
+	t.Run("reports a rejected hot-mount carrier Pod", func(t *testing.T) {
 		t.Parallel()
 		fixture := newAdmissionFixture(t, true)
 		runtimePod := &corev1.Pod{
 			Name: fixture.workspace.Name, Namespace: fixture.workspace.Namespace, UID: types.UID("runtime-uid"),
-			Spec: corev1.PodSpec{NodeName: "admission-node"},
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(fixture.workspace, workspacesv1alpha1.GroupVersion.WithKind("Workspace"))},
+			Spec:            corev1.PodSpec{NodeName: "admission-node"},
 			Status: corev1.PodStatus{
 				Phase:      corev1.PodRunning,
 				Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
@@ -895,12 +901,17 @@ func TestAdmissionRejection(t *testing.T) {
 
 		mount := workspaceobj.HotWorktreeMount{Name: mountName, Worktree: mountName, Path: mountName, ClaimName: mountName}
 
-		err := fixture.reconciler.hotMounter.Sync(fixture.ctx, newTestChildAccess(t, fixture.reconciler, fixture.workspace), fixture.reconciler.kube().LiveReader(), fixture.workspace, runtimePod, []workspaceobj.HotWorktreeMount{mount}, false, testRunnerImage)
+		err := fixture.reconciler.hotMounter.Sync(fixture.ctx, newTestChildAccess(t, fixture.reconciler, fixture.workspace), fixture.reconciler.kube().Client(), workspace.HotMountTarget{
+			Workspace:    fixture.workspace,
+			RuntimePod:   runtimePod,
+			Planned:      []workspaceobj.HotWorktreeMount{mount},
+			CarrierImage: testRunnerImage,
+		})
 
 		rej, ok := asRejection(err)
 		require.True(t, ok)
 		assert.Equal(t, workspacesv1alpha1.WorkspaceReasonAdmissionRejected, rej.Reason)
-		assert.Contains(t, rej.Message, "Hot Worktree mount rejected Pod was rejected by the API server")
+		assert.Contains(t, rej.Message, "Hot-mount carrier Pod "+workspaceobj.HotMountCarrierName(fixture.workspace.Name, []string{mountName})+" was rejected by the API server")
 		assert.Contains(t, rej.Message, "privileged")
 	})
 
@@ -2196,9 +2207,10 @@ func TestWorkspaceCallBudget(t *testing.T) {
 		}
 		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ws)}
 
-		// Pass 1 creates the runtime Pod, passes 2 and 3 each create one hot-mount
-		// helper Pod, and pass 4 publishes Ready=True. Every Pod becomes Ready
-		// on a node after each pass.
+		// Pass 1 creates the runtime Pod, pass 2 writes the hot mounts and
+		// creates their carrier, and pass 3 publishes Ready=True. Every Pod
+		// becomes Ready on a node after each pass, and rc-node attaches every
+		// desired hot mount.
 		for range 4 {
 			_, err := reconciler.Reconcile(ctx, req)
 			require.NoError(t, err)
@@ -2218,6 +2230,18 @@ func TestWorkspaceCallBudget(t *testing.T) {
 						Status: corev1.ConditionTrue,
 					},
 				}
+
+				desired, err := hotmount.Decode(pod.Annotations[hotmount.DesiredAnnotation])
+				require.NoError(t, err)
+
+				for _, mount := range desired.Mounts {
+					pod.Status.Conditions = append(pod.Status.Conditions, corev1.PodCondition{
+						Type:   corev1.PodConditionType(mount.ConditionType()),
+						Status: corev1.ConditionTrue,
+						Reason: hotmount.ReasonAttached,
+					})
+				}
+
 				require.NoError(t, base.Status().Update(ctx, pod))
 			}
 		}

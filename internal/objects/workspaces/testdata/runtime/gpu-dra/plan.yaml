@@ -12,6 +12,8 @@ definition:
         resizeBehavior:
           inPlace: {}
     storage:
+      hotMount:
+        supported: true
       lxcfs:
         supported: true
       volume:
@@ -35,7 +37,7 @@ resolution:
     features:
     - mode: HostDevice
       name: gpu
-    fingerprint: ccc925d0f7d1a58142edb8baa73e2b6ddc4b2804a95381f5775c9ec7a4b741fe
+    fingerprint: e8b6466e3b3fcbeec7f0c9be00df41b79b6a3e260b6226ca7a19a9cf42c3da5c
 resourcePlan:
   claimsHash: a4252abb9d6186e4ba9017593aaf34397f2533627e249015f7d1a9456af5c8c4
   containerClaims:

@@ -65,26 +65,24 @@ Setting `Workspace.spec.docker.enabled: true` attaches a `dockerd` sidecar to th
 
 To route Docker-enabled <TechLinux /> Workspaces onto a safe runtime automatically when `runtimeClassName` is omitted, set `docker.runtimeClass` (for example to a Kata <KubernetesRuntimeClass />).
 
-## Privileged hot-mount helper {#privileged-hot-mount-helper}
+## Hot-mount node plugin {#hot-mount-node-plugin}
 
-On <TechLinux />, rc can hot-mount a <RcWorktree /> into a running <RcWorkspace /> without replacing its <KubernetesPod />. The runtime Pod mounts a host directory under `/workspace` with `HostToContainer` propagation; for each hot-mounted Worktree, the controller schedules a helper Pod on the same <KubernetesNode>node</KubernetesNode> that mounts the Worktree <KubernetesPVC /> and bind-mounts it into that directory ([Workspace runtime design](../../../../../design/workspace-runtime.md)).
+On <TechLinux />, rc can hot-mount a <RcWorktree /> into a running <RcWorkspace /> without replacing its <KubernetesPod /> ([ADR 0018](../../../../../adr/0018-hot-mount-worktrees-through-a-node-plugin.md), [Workspace runtime design](../../../../../design/workspace-runtime.md)). The privileged part runs outside the Workspace <KubernetesNamespace>namespace</KubernetesNamespace>:
 
-Helper Pod properties ([`internal/objects/workspaces/hot_mount.go`](../../../../../../internal/objects/workspaces/hot_mount.go)):
+| Part | Where it runs | Privilege |
+| --- | --- | --- |
+| Hot-mount bus | Two inline CSI volumes of the `hotmounts.workspaces.rc.ayaka.io` driver on the Workspace Pod, at `/workspace` and `/mnt/rc/worktrees` with `HostToContainer` propagation | None; no `hostPath` |
+| Carrier Pod | Workspace namespace, on the Workspace Pod's <KubernetesNode>node</KubernetesNode> | Pod Security `restricted` |
+| `rc-node` | DaemonSet in the rc system namespace | Privileged; it mounts and unmounts Worktrees in the bus |
 
-- Runs in the Workspace <KubernetesNamespace>namespace</KubernetesNamespace> as root with `privileged: true` and `allowPrivilegeEscalation: true`.
-- Uses the `Unconfined` seccomp profile.
-- Mounts `hostPath` directories under `/var/lib/rc/hot-mounts/<namespace>/<workspace UID>` with `Bidirectional` mount propagation.
+Carrier Pod properties ([`internal/models/carrierpods/carrierpods.go`](../../../../../../internal/models/carrierpods/carrierpods.go)):
+
+- References the hot-mounted Worktree <KubernetesPVC>PVCs</KubernetesPVC> so kubelet stages them on the node. It does not mount them in its own container.
+- Runs as a non-root user with `allowPrivilegeEscalation: false`, every capability dropped, a read-only root filesystem, and the `RuntimeDefault` seccomp profile.
 - Mounts no <KubernetesServiceAccount /> token.
-- Uses the Workspace's <RcRunnerImage>runner image</RcRunnerImage>.
+- Uses the rc-kube image.
 
-If a helper exits before unmounting, the controller launches a privileged cleanup Pod with the same host paths to tear down stale mounts.
-
-**Operational trade-off:** Hot mounts attach and detach Worktrees without restarting Workspace processes, at two security costs:
-
-- The Workspace namespace must allow privileged Pods with `hostPath` volumes (`baseline` and `restricted` Pod Security admission reject them).
-- Any principal allowed to create Pods in that namespace can also launch privileged Pods—including processes inside a Workspace running under the default `rc-workspace` Role.
-
-Weigh this risk before running untrusted agents in a namespace permitting privileged Pods. Worktrees declared at Workspace creation mount directly in the Pod spec and require no helper Pod.
+The Workspace namespace no longer needs privileged Pods or `hostPath` volumes for hot mounts, so it can enforce the `restricted` Pod Security level when no other feature needs more. Other features can still need it, for example [LXCFS](../../deploy/features/lxcfs.md) or Docker on some runtimes. A RuntimeDefinition can turn hot mounts off with `storage.hotMount.supported: false`; Worktree mounts then become static Pod volumes, and a mount change replaces the runtime Pod.
 
 ## Block volume sidecar {#block-volume-sidecar}
 

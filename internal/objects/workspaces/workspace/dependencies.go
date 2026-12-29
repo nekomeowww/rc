@@ -65,7 +65,7 @@ func (ws *Workspace) ResolveDependencies(ctx context.Context, kube client.Reader
 	initializerNames := make(set.Set[string])
 	worktreeRootMountIndexes := make(map[string]int)
 	hotWorktreeNames := make(set.Set[string])
-	runnerImage := resolved.ManagerConfig.HotMountImage
+	runnerImage := resolved.ManagerConfig.WorktreeInitializerImage
 
 	for _, mount := range raw.Spec.Mounts {
 		entry, err := resolveMount(ctx, kube, raw.Namespace, mount, resolved.Runtime, runnerImage)
@@ -253,6 +253,13 @@ func captureWorktreeMount(ctx context.Context, kube client.Reader, namespace str
 
 	resolved.WorktreeMounts = append(resolved.WorktreeMounts, captured)
 	if resolved.Runtime.OS() != corev1.Linux {
+		return false, nil
+	}
+
+	if !resolved.HotMountsEnabled() {
+		// The runtime cannot receive hot mounts, so the Worktree is a static
+		// Pod volume, and a mount change replaces the Pod.
+		resolved.StaticWorktreeMounts = append(resolved.StaticWorktreeMounts, mount)
 		return false, nil
 	}
 

@@ -172,9 +172,20 @@ spec:
                         type: object
                     type: object
                   storage:
-                    description: StorageCapability groups PersistentVolume and LXCFS
+                    description: |-
+                      StorageCapability groups PersistentVolume, LXCFS, and Worktree hot-mount
                       capabilities.
                     properties:
+                      hotMount:
+                        description: |-
+                          HotMount reports whether the runtime can receive Worktree hot mounts
+                          from the rc node plugin while its processes keep running (ADR 0018).
+                          When it is not supported, Worktree mounts are static Pod volumes, and
+                          a mount change replaces the Pod.
+                        properties:
+                          supported:
+                            type: boolean
+                        type: object
                       lxcfs:
                         description: ToggleCapability represents an optional boolean
                           capability toggle.

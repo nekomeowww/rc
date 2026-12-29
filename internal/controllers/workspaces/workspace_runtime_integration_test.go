@@ -30,9 +30,11 @@ import (
 	configsv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/configs/v1alpha1"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/common/hotmount"
 	workspacectrl "github.com/nekomeowww/rc/internal/controllers/workspaces/workspace"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
+	"github.com/nekomeowww/rc/internal/models/carrierpods"
 	"github.com/nekomeowww/rc/internal/models/workspaceexecs"
 	workspaceobj "github.com/nekomeowww/rc/internal/objects/workspaces"
 )
@@ -213,6 +215,16 @@ var _ = Describe("Injected rc-kube", func() {
 
 		Expect(rcKubeImageRef).To(Equal(testRCKubeImage))
 
+		busDrivers := make([]string, 0, 2)
+
+		for _, v := range stored.Spec.Volumes {
+			if v.CSI != nil {
+				busDrivers = append(busDrivers, v.CSI.Driver)
+			}
+		}
+
+		Expect(busDrivers).To(Equal([]string{hotmount.DriverName, hotmount.DriverName}), "the API server accepts the inline CSI hot-mount bus")
+
 		platform, err := podspec.FromPod(stored)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(platform.ProcessTarget(namespace.Name, stored.Name, workspaceobj.RuntimeContainerName).Executable).To(Equal(podspec.RCKubeExecutable))
@@ -224,6 +236,45 @@ var _ = Describe("Injected rc-kube", func() {
 		editor, err := environmentEditorPod(environment, "injected-draft-1")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Create(ctx, editor)).To(Succeed(), "the API server accepts the editor Pod")
+	})
+})
+
+var _ = Describe("Worktree hot-mount carriers", func() {
+	It("passes the restricted Pod Security level", func() {
+		namespace := &corev1.Namespace{
+			GenerateName: "hot-mount-",
+			Labels: map[string]string{
+				"pod-security.kubernetes.io/enforce": "restricted",
+			},
+		}
+		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
+
+		workspace := &workspacesv1alpha1.Workspace{Name: "carrier", Namespace: namespace.Name, UID: "workspace-uid"}
+		runtimePod := &corev1.Pod{
+			Name:      "carrier",
+			Namespace: namespace.Name,
+			UID:       "runtime-pod-uid",
+			Spec:      corev1.PodSpec{NodeName: "node-a"},
+		}
+		claims := []string{
+			"worktree-a",
+			"worktree-b",
+		}
+		carrier := carrierpods.New(workspace, runtimePod, carrierpods.Inputs{
+			Name:   workspaceobj.HotMountCarrierName(workspace.Name, claims),
+			Claims: claims,
+			Image:  testRCKubeImage,
+		})
+
+		Expect(k8sClient.Create(ctx, carrier)).To(Succeed(), "Pod Security admission accepts the carrier in a restricted namespace")
+
+		withCapability := carrier.DeepCopy()
+		withCapability.ResourceVersion = ""
+		withCapability.Name += "-cap"
+		withCapability.Spec.Containers[0].SecurityContext.Capabilities.Add = []corev1.Capability{"SYS_ADMIN"}
+		err := k8sClient.Create(ctx, withCapability)
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "the namespace enforces the restricted level: %v", err)
 	})
 })
 

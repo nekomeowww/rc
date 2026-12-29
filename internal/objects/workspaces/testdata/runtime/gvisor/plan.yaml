@@ -12,6 +12,8 @@ definition:
         resizeBehavior:
           rebuild: {}
     storage:
+      hotMount:
+        supported: true
       lxcfs:
         supported: false
       volume:
@@ -31,7 +33,7 @@ placement:
 resolution:
   action: Create
   runtime:
-    fingerprint: e19b9139d3977b2aa84a1a0e2f13cdeeafa87547484e4b934c338cbe72eca3fb
+    fingerprint: 4cb40b8f724b3325657eff4a99418fd1fba8ad72b580ae8defebbc66b3a00762
 resourcePlan:
   resources: {}
 runtimeClassName: gvisor

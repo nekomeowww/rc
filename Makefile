@@ -173,6 +173,12 @@ setup-csi-hostpath: ## Install the non-production CSI hostpath driver in a Kind 
 	@driver_tmp="$$(mktemp -d)"; \
 	trap 'rm -rf "$$driver_tmp"' EXIT; \
 	$(KIND) get kubeconfig --name "$(KIND_CLUSTER)" > "$$driver_tmp/kubeconfig"; \
+	ready="$$(KUBECONFIG="$$driver_tmp/kubeconfig" $(KUBECTL) get statefulset csi-hostpathplugin -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)"; \
+	if KUBECONFIG="$$driver_tmp/kubeconfig" $(KUBECTL) get storageclass "$(CSI_HOSTPATH_STORAGE_CLASS)" >/dev/null 2>&1 \
+		&& [ "$${ready:-0}" -ge 1 ]; then \
+		echo "CSI hostpath driver '$(CSI_HOSTPATH_STORAGE_CLASS)' is already ready. Skipping installation."; \
+		exit 0; \
+	fi; \
 	git -c advice.detachedHead=false clone --quiet --depth 1 --single-branch \
 		--branch "$(CSI_HOSTPATH_VERSION)" \
 		https://github.com/kubernetes-csi/csi-driver-host-path.git "$$driver_tmp/csi-driver-host-path"; \
@@ -197,6 +203,11 @@ setup-kwok: ## Install the kwok controller and its fast Node and Pod stages into
 	@kwok_tmp="$$(mktemp -d)"; \
 	trap 'rm -rf "$$kwok_tmp"' EXIT; \
 	$(KIND) get kubeconfig --name "$(KIND_CLUSTER)" > "$$kwok_tmp/kubeconfig"; \
+	ready="$$(KUBECONFIG="$$kwok_tmp/kubeconfig" $(KUBECTL) get deployment kwok-controller -n kube-system -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)"; \
+	if [ "$${ready:-0}" -ge 1 ]; then \
+		echo "kwok-controller is already ready in '$(KIND_CLUSTER)'. Skipping installation."; \
+		exit 0; \
+	fi; \
 	KUBECONFIG="$$kwok_tmp/kubeconfig" $(KUBECTL) apply \
 		-f "https://github.com/kubernetes-sigs/kwok/releases/download/$(KWOK_VERSION)/kwok.yaml"; \
 	KUBECONFIG="$$kwok_tmp/kubeconfig" $(KUBECTL) apply \
@@ -216,7 +227,7 @@ test-e2e-run: setup-test-e2e ## Run the e2e tests without re-running codegen/vet
 	$(KIND) get kubeconfig --name "$(KIND_CLUSTER)" > "$$e2e_tmp/kubeconfig"; \
 	KUBECONFIG="$$e2e_tmp/kubeconfig" KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) \
 		go run github.com/onsi/ginkgo/v2/ginkgo --procs=$(E2E_PROCS) --tags=e2e -v --timeout=45m ./test/e2e/
-	@if [ "$${E2E_SKIP_CLEANUP:-}" != "1" ] && [ "$${E2E_SKIP_CLEANUP:-}" != "true" ]; then \
+	@if [ "$${E2E_SKIP_CLEANUP:-}" != "1" ] && [ "$${E2E_SKIP_CLEANUP:-}" != "true" ] && [ "$${E2E_KEEP_CLUSTER:-}" != "1" ] && [ "$${E2E_KEEP_CLUSTER:-}" != "true" ]; then \
 		$(MAKE) cleanup-test-e2e; \
 	fi
 
@@ -235,7 +246,7 @@ test-e2e-kwok-run: setup-test-e2e-kwok ## Run the controller e2e tests on kwok f
 	$(KIND) get kubeconfig --name "$(KWOK_KIND_CLUSTER)" > "$$e2e_tmp/kubeconfig"; \
 	KUBECONFIG="$$e2e_tmp/kubeconfig" KIND=$(KIND) KIND_CLUSTER=$(KWOK_KIND_CLUSTER) \
 		go run github.com/onsi/ginkgo/v2/ginkgo --procs=$(E2E_PROCS) --tags=e2e_kwok -v --timeout=30m ./test/e2e/kwok/
-	@if [ "$${E2E_SKIP_CLEANUP:-}" != "1" ] && [ "$${E2E_SKIP_CLEANUP:-}" != "true" ]; then \
+	@if [ "$${E2E_SKIP_CLEANUP:-}" != "1" ] && [ "$${E2E_SKIP_CLEANUP:-}" != "true" ] && [ "$${E2E_KEEP_CLUSTER:-}" != "1" ] && [ "$${E2E_KEEP_CLUSTER:-}" != "true" ]; then \
 		$(MAKE) cleanup-test-e2e-kwok; \
 	fi
 
@@ -271,7 +282,7 @@ bench-e2e-kwok: setup-bench-e2e-kwok ## Run the Workspace lifecycle benchmark on
 	KUBECONFIG="$$e2e_tmp/kubeconfig" KIND="$$(command -v $(KIND))" KIND_CLUSTER=$(BENCH_KWOK_KIND_CLUSTER) \
 		RC_BENCH=1 BENCH_OUTPUT_DIR="$(BENCH_OUTPUT_DIR)/kwok" BENCH_AUDIT_NODE="$(BENCH_KWOK_KIND_CLUSTER)-control-plane" \
 		go run github.com/onsi/ginkgo/v2/ginkgo --procs=1 --tags=e2e_kwok --label-filter=bench -v --timeout=60m ./test/e2e/kwok/
-	@if [ "$${E2E_SKIP_CLEANUP:-}" != "1" ] && [ "$${E2E_SKIP_CLEANUP:-}" != "true" ]; then \
+	@if [ "$${E2E_SKIP_CLEANUP:-}" != "1" ] && [ "$${E2E_SKIP_CLEANUP:-}" != "true" ] && [ "$${E2E_KEEP_CLUSTER:-}" != "1" ] && [ "$${E2E_KEEP_CLUSTER:-}" != "true" ]; then \
 		$(MAKE) cleanup-kind KIND_CLUSTER="$(BENCH_KWOK_KIND_CLUSTER)"; \
 	fi
 
@@ -289,7 +300,7 @@ bench-e2e-kind: setup-bench-e2e-kind ## Run the Workspace lifecycle benchmark wi
 	KUBECONFIG="$$e2e_tmp/kubeconfig" KIND="$$(command -v $(KIND))" KIND_CLUSTER=$(BENCH_KIND_CLUSTER) \
 		RC_BENCH=1 CERT_MANAGER_INSTALL_SKIP=true BENCH_OUTPUT_DIR="$(BENCH_OUTPUT_DIR)/kind" BENCH_AUDIT_NODE="$(BENCH_KIND_CLUSTER)-control-plane" \
 		go run github.com/onsi/ginkgo/v2/ginkgo --procs=1 --tags=e2e --label-filter=bench -v --timeout=90m ./test/e2e/
-	@if [ "$${E2E_SKIP_CLEANUP:-}" != "1" ] && [ "$${E2E_SKIP_CLEANUP:-}" != "true" ]; then \
+	@if [ "$${E2E_SKIP_CLEANUP:-}" != "1" ] && [ "$${E2E_SKIP_CLEANUP:-}" != "true" ] && [ "$${E2E_KEEP_CLUSTER:-}" != "1" ] && [ "$${E2E_KEEP_CLUSTER:-}" != "true" ]; then \
 		$(MAKE) cleanup-kind KIND_CLUSTER="$(BENCH_KIND_CLUSTER)"; \
 	fi
 

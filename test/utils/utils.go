@@ -148,14 +148,35 @@ func IsCertManagerCRDsInstalled() bool {
 	return false
 }
 
+// EnvEnabled reports whether the named environment variable is set to "1" or
+// "true".
+func EnvEnabled(name string) bool {
+	v := os.Getenv(name)
+
+	return v == "1" || v == "true"
+}
+
 // LoadImageToKindClusterWithName loads a local docker image to the kind cluster
 func LoadImageToKindClusterWithName(name string) error {
+	return LoadImagesToKindCluster(name)
+}
+
+// LoadImagesToKindCluster loads one or more local container images into the
+// Kind cluster in a single "kind load docker-image" invocation.
+func LoadImagesToKindCluster(images ...string) error {
+	if len(images) == 0 {
+		return nil
+	}
+
 	cluster := defaultKindCluster
 	if v, ok := os.LookupEnv("KIND_CLUSTER"); ok {
 		cluster = v
 	}
 
-	kindOptions := []string{"load", "docker-image", name, "--name", cluster}
+	kindOptions := make([]string, 0, len(images)+4)
+	kindOptions = append(kindOptions, "load", "docker-image")
+	kindOptions = append(kindOptions, images...)
+	kindOptions = append(kindOptions, "--name", cluster)
 
 	kindBinary := defaultKindBinary
 	if v, ok := os.LookupEnv("KIND"); ok {
@@ -284,9 +305,13 @@ func DeployManager(managerImage, runnerImage, rcKubeImage string) error {
 		return err
 	}
 
-	_, err = Run(exec.Command("make", "manifests", "kustomize"))
+	kustomize := filepath.Join(dir, "bin", "kustomize")
+	_, err = os.Stat(kustomize)
 	if err != nil {
-		return err
+		_, err = Run(exec.Command("make", "kustomize"))
+		if err != nil {
+			return err
+		}
 	}
 
 	staging, err := os.MkdirTemp("", "rc-e2e-config-")
@@ -303,7 +328,6 @@ func DeployManager(managerImage, runnerImage, rcKubeImage string) error {
 		return fmt.Errorf("failed to copy config: %w", err)
 	}
 
-	kustomize := filepath.Join(dir, "bin", "kustomize")
 	edit := exec.Command(kustomize, "edit", "set", "image",
 		"controller="+managerImage,
 		"runner="+runnerImage,

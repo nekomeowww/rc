@@ -24,7 +24,6 @@ package kwok
 
 import (
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -69,11 +68,25 @@ func TestKwok(t *testing.T) {
 }
 
 func skipCleanup() bool {
-	return os.Getenv("E2E_SKIP_CLEANUP") == "1" || os.Getenv("E2E_SKIP_CLEANUP") == "true"
+	return utils.EnvEnabled("E2E_SKIP_CLEANUP")
+}
+
+func keepCluster() bool {
+	return utils.EnvEnabled("E2E_KEEP_CLUSTER")
+}
+
+func cleanupTestWorkspaces() {
+	for _, ns := range []string{workspaceNamespace, quotaNamespace} {
+		By("deleting any existing Workspaces in " + ns)
+		_, _ = utils.Kubectl("delete", "workspaces", "--all", "-n", ns, "--ignore-not-found", "--timeout=3m")
+		_, _ = utils.Kubectl("delete", "ns", ns, "--ignore-not-found", "--timeout=3m")
+	}
+
+	_, _ = utils.Kubectl("delete", "priorityclass", priorityClass, "--ignore-not-found")
 }
 
 var _ = SynchronizedBeforeSuite(func() []byte {
-	skipBuild := os.Getenv("E2E_SKIP_IMAGE_BUILD") == "1" || os.Getenv("E2E_SKIP_IMAGE_BUILD") == "true"
+	skipBuild := utils.EnvEnabled("E2E_SKIP_IMAGE_BUILD")
 
 	if !skipBuild {
 		By("building the manager image")
@@ -83,7 +96,7 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 	}
 
 	By("loading the manager image on Kind")
-	Expect(utils.LoadImageToKindClusterWithName(managerImage)).To(Succeed())
+	Expect(utils.LoadImagesToKindCluster(managerImage)).To(Succeed())
 
 	By("checking that kwok is installed")
 	_, err := utils.Kubectl("rollout", "status", "deployment/kwok-controller", "-n", "kube-system", "--timeout=2m")
@@ -109,6 +122,10 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 		"--timeout=3m")
 	Expect(err).NotTo(HaveOccurred(), "Controller-manager did not become available")
 
+	// Ensure a reused Kind cluster starts with clean test namespaces even after
+	// E2E_SKIP_CLEANUP=1 or an interrupted run.
+	cleanupTestWorkspaces()
+
 	By("creating the Workspace namespaces")
 	Expect(utils.CreateNamespace(workspaceNamespace)).To(Succeed())
 	Expect(utils.CreateNamespace(quotaNamespace)).To(Succeed())
@@ -122,12 +139,12 @@ var _ = SynchronizedAfterSuite(func() {}, func() {
 		return
 	}
 
-	for _, ns := range []string{workspaceNamespace, quotaNamespace} {
-		By("deleting the Workspaces in " + ns)
-		_, _ = utils.Kubectl("delete", "workspaces", "--all", "-n", ns, "--timeout=3m")
-		_, _ = utils.Kubectl("delete", "ns", ns, "--ignore-not-found", "--timeout=3m")
+	cleanupTestWorkspaces()
+
+	if keepCluster() {
+		_, _ = fmt.Fprintf(GinkgoWriter, "Keeping manager, CRDs, and kwok node on the Kind cluster (E2E_KEEP_CLUSTER)\n")
+		return
 	}
-	_, _ = utils.Kubectl("delete", "priorityclass", priorityClass, "--ignore-not-found")
 
 	By("undeploying the controller-manager")
 	_, _ = utils.Run(exec.Command("make", "undeploy", "ignore-not-found=true"))

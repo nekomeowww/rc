@@ -61,47 +61,59 @@ func TestE2E(t *testing.T) {
 }
 
 func skipCleanup() bool {
-	return os.Getenv("E2E_SKIP_CLEANUP") == "1" || os.Getenv("E2E_SKIP_CLEANUP") == "true"
+	return utils.EnvEnabled("E2E_SKIP_CLEANUP")
+}
+
+func keepCluster() bool {
+	return utils.EnvEnabled("E2E_KEEP_CLUSTER")
+}
+
+// cleanupTestWorkspaces removes Workspace test namespaces and PriorityClass
+// left behind by a previous run (for example after E2E_SKIP_CLEANUP=1 or an
+// interrupted run) while the manager is running to clear finalizers.
+func cleanupTestWorkspaces() {
+	for _, ns := range []string{workspaceNamespace, quotaNamespace} {
+		By("deleting any existing Workspaces in " + ns)
+		_, _ = utils.Kubectl("delete", "workspaceexecs", "--all", "-n", ns, "--ignore-not-found", "--timeout=2m")
+		_, _ = utils.Kubectl("delete", "workspaces", "--all", "-n", ns, "--ignore-not-found", "--timeout=3m")
+		_, _ = utils.Kubectl("delete", "ns", ns, "--ignore-not-found", "--timeout=3m")
+	}
+
+	_, _ = utils.Kubectl("delete", "priorityclass", runtimePriorityClass, "--ignore-not-found")
 }
 
 var _ = SynchronizedBeforeSuite(func() []byte {
-	skipBuild := os.Getenv("E2E_SKIP_IMAGE_BUILD") == "1" || os.Getenv("E2E_SKIP_IMAGE_BUILD") == "true"
+	skipBuild := utils.EnvEnabled("E2E_SKIP_IMAGE_BUILD")
 
 	if !skipBuild {
-		By("building the manager and rc-kube images")
+		By("building the manager, rc-kube, and e2e runner images in parallel")
 		cmd := exec.Command(
 			"make",
+			"-j3",
 			"docker-build-controller",
 			"docker-build-rc-kube",
+			"docker-build-e2e-runner",
 			fmt.Sprintf("IMG=%s", managerImage),
 			fmt.Sprintf("RC_KUBE_IMG=%s", rcKubeImage),
+			fmt.Sprintf("E2E_RUNNER_IMG=%s", runnerImage),
 		)
 		_, err := utils.Run(cmd)
-		ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to build the manager and rc-kube images")
+		ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to build the manager, rc-kube, and e2e runner images")
 	}
 
 	// TODO(user): If you want to change the e2e test vendor from Kind,
-	// ensure the image is built and available, then remove the following block.
-	By("loading the manager and rc-kube images on Kind")
-	err := utils.LoadImageToKindClusterWithName(managerImage)
-	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to load the manager image into Kind")
-	err = utils.LoadImageToKindClusterWithName(rcKubeImage)
-	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to load the rc-kube image into Kind")
-
-	if !skipBuild {
-		By("building the e2e runner image")
-		cmd := exec.Command("make", "docker-build-e2e-runner", fmt.Sprintf("E2E_RUNNER_IMG=%s", runnerImage))
-		_, err = utils.Run(cmd)
-		ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to build the e2e runner image")
-	}
-
-	By("loading the e2e runner image on Kind")
-	err = utils.LoadImageToKindClusterWithName(runnerImage)
-	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to load the e2e runner image into Kind")
+	// ensure the images are built and available, then remove the following block.
+	By("loading the manager, rc-kube, and e2e runner images on Kind")
+	err := utils.LoadImagesToKindCluster(managerImage, rcKubeImage, runnerImage)
+	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to load the e2e images into Kind")
 
 	configureKubectlKubeRC()
 	setupCertManager()
 	deployManager()
+
+	// Ensure a reused Kind cluster starts with clean test namespaces even after
+	// E2E_SKIP_CLEANUP=1 or an interrupted run.
+	cleanupTestWorkspaces()
 
 	By("creating the Workspace namespaces")
 	ExpectWithOffset(1, utils.CreateNamespace(workspaceNamespace)).To(Succeed())
@@ -118,13 +130,12 @@ var _ = SynchronizedAfterSuite(func() {}, func() {
 		return
 	}
 
-	for _, ns := range []string{workspaceNamespace, quotaNamespace} {
-		By("deleting the Workspaces in " + ns)
-		_, _ = utils.Kubectl("delete", "workspaceexecs", "--all", "-n", ns, "--timeout=2m")
-		_, _ = utils.Kubectl("delete", "workspaces", "--all", "-n", ns, "--timeout=3m")
-		_, _ = utils.Kubectl("delete", "ns", ns, "--ignore-not-found", "--timeout=3m")
+	cleanupTestWorkspaces()
+
+	if keepCluster() {
+		_, _ = fmt.Fprintf(GinkgoWriter, "Keeping manager, CRDs, and CertManager on the Kind cluster (E2E_KEEP_CLUSTER)\n")
+		return
 	}
-	_, _ = utils.Kubectl("delete", "priorityclass", runtimePriorityClass, "--ignore-not-found")
 
 	undeployManager()
 	teardownCertManager()

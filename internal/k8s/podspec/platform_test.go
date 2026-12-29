@@ -538,9 +538,10 @@ func TestPrepareHomeMounts(t *testing.T) {
 		prepare := pod.Spec.InitContainers[0]
 		assert.Equal(t, testRunnerImage, prepare.Image)
 		assert.Equal(t, []string{
-			"mkdir",
-			"-p",
-			"--",
+			"sh",
+			"-ceu",
+			`mkdir -p -- "$@"; for d in "$@"; do case "$d" in /home/agent/.ssh|/home/agent/.ssh/*|/home/agent/.gnupg|/home/agent/.gnupg/*) chmod 0700 -- "$d" ;; esac; done`,
+			"prepare-home-mounts",
 			"/home/agent/.codex",
 			"/home/agent/.config/tool",
 			"/home/agent/.ssh",

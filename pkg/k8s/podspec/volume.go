@@ -151,15 +151,23 @@ func ConfigMap(name, cmName string, opts ...ConfigMapOption) VolumeDecl {
 	}
 }
 
+// SecretFileMode is the canonical read-only permission mode for Kubernetes
+// Secret and sensitive Projected volumes read by non-root Pods with a matching
+// FSGroup: owner and fsGroup can read; other users have zero access.
+const SecretFileMode int32 = 0o440
+
 // Secret declares a Secret-backed Volume. A positive mode sets DefaultMode;
-// zero leaves Kubernetes' default mode in place.
+// zero defaults to SecretFileMode (0440) rather than Kubernetes' world-readable
+// 0644 default.
 func Secret(name, secretName string, mode int32, items ...corev1.KeyToPath) VolumeDecl {
-	src := &corev1.SecretVolumeSource{
-		SecretName: secretName,
+	if mode <= 0 {
+		mode = SecretFileMode
 	}
-	if mode > 0 {
-		m := mode
-		src.DefaultMode = &m
+
+	m := mode
+	src := &corev1.SecretVolumeSource{
+		SecretName:  secretName,
+		DefaultMode: &m,
 	}
 
 	if len(items) > 0 {
@@ -213,18 +221,31 @@ func Image(name, ref string, pullPolicy corev1.PullPolicy) VolumeDecl {
 
 // Projected declares a Projected Volume combining multiple volume projections.
 func Projected(name string, sources ...corev1.VolumeProjection) VolumeDecl {
+	return ProjectedWithMode(name, 0, sources...)
+}
+
+// ProjectedWithMode declares a Projected Volume with an optional DefaultMode.
+// A positive mode sets DefaultMode (use SecretFileMode for volumes containing
+// Secrets or PodCertificates).
+func ProjectedWithMode(name string, mode int32, sources ...corev1.VolumeProjection) VolumeDecl {
 	cloned := make([]corev1.VolumeProjection, 0, len(sources))
 	for i := range sources {
 		cloned = append(cloned, *sources[i].DeepCopy())
+	}
+
+	src := &corev1.ProjectedVolumeSource{
+		Sources: cloned,
+	}
+	if mode > 0 {
+		m := mode
+		src.DefaultMode = &m
 	}
 
 	return VolumeDecl{
 		volume: corev1.Volume{
 			Name: name,
 			VolumeSource: corev1.VolumeSource{
-				Projected: &corev1.ProjectedVolumeSource{
-					Sources: cloned,
-				},
+				Projected: src,
 			},
 		},
 	}

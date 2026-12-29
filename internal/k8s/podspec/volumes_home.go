@@ -95,9 +95,26 @@ func homeMountParentDirs(homeDir string, mounts []corev1.VolumeMount) []string {
 }
 
 func (runtime Runtime) prepareHomeMounts(image string, dirs []string, homeMount corev1.VolumeMount) corev1.Container {
-	command := make([]string, 0, len(dirs)+3)
-	command = append(command, "mkdir", "-p", "--")
-	command = append(command, dirs...)
+	cleanHome := path.Clean(runtime.layout.home)
+	sensitive := make([]string, 0, len(dirs))
+
+	for _, dir := range dirs {
+		if isSensitiveHomeDir(cleanHome, dir) {
+			sensitive = append(sensitive, dir)
+		}
+	}
+
+	var command []string
+	if len(sensitive) == 0 {
+		command = make([]string, 0, len(dirs)+3)
+		command = append(command, "mkdir", "-p", "--")
+		command = append(command, dirs...)
+	} else {
+		script := `mkdir -p -- "$@"; for d in "$@"; do case "$d" in ` + cleanHome + `/.ssh|` + cleanHome + `/.ssh/*|` + cleanHome + `/.gnupg|` + cleanHome + `/.gnupg/*) chmod 0700 -- "$d" ;; esac; done`
+		command = make([]string, 0, len(dirs)+4)
+		command = append(command, "sh", "-ceu", script, "prepare-home-mounts")
+		command = append(command, dirs...)
+	}
 
 	return corev1.Container{
 		Name:    PrepareHomeMountsContainerName,
@@ -108,4 +125,17 @@ func (runtime Runtime) prepareHomeMounts(image string, dirs []string, homeMount 
 		},
 		SecurityContext: ContainerSecurityContext(runtime.os),
 	}
+}
+
+func isSensitiveHomeDir(cleanHome, dir string) bool {
+	for _, base := range []string{
+		path.Join(cleanHome, ".ssh"),
+		path.Join(cleanHome, ".gnupg"),
+	} {
+		if dir == base || strings.HasPrefix(dir, base+"/") {
+			return true
+		}
+	}
+
+	return false
 }

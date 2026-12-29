@@ -471,25 +471,67 @@ func writeUserFiles(opts Options, files []envspec.InlineFile) error {
 			return fmt.Errorf("write %s: %w", fileSpec.Path, err)
 		}
 
-		_, err = os.Lstat(val)
-		if err == nil && !fileSpec.Overwrite {
-			continue
+		info, err := os.Lstat(val)
+		if err == nil {
+			if !fileSpec.Overwrite {
+				continue
+			}
+
+			if info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("write %s: target must not be a symbolic link", fileSpec.Path)
+			}
 		}
 		// Validate checked that the mode parses.
 		mode, _ := strconv.ParseUint(cmp.Or(fileSpec.Mode, envspec.DefaultInlineFileMode), 8, 32)
+		fileMode := fs.FileMode(mode)
 
-		err = os.MkdirAll(filepath.Dir(val), 0o755)
+		dirMode := fs.FileMode(0o755)
+		if fileMode&0o077 == 0 {
+			dirMode = 0o700
+		}
+
+		err = os.MkdirAll(filepath.Dir(val), dirMode)
 		if err != nil {
 			return fmt.Errorf("write %s: %w", fileSpec.Path, err)
 		}
 
-		err = os.WriteFile(val, []byte(fileSpec.Content), fs.FileMode(mode))
+		// Write atomically via a temp file whose mode is set before writing
+		// content, avoiding a world-readable window when tightening an
+		// existing file's permissions.
+		tmp, err := os.CreateTemp(filepath.Dir(val), ".enva-file-*")
 		if err != nil {
 			return fmt.Errorf("write %s: %w", fileSpec.Path, err)
 		}
-		// WriteFile keeps the mode of a file it overwrites.
-		err = os.Chmod(val, fs.FileMode(mode))
+
+		tmpName := tmp.Name()
+
+		err = tmp.Chmod(fileMode)
 		if err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+
+			return fmt.Errorf("write %s: %w", fileSpec.Path, err)
+		}
+
+		_, err = tmp.WriteString(fileSpec.Content)
+		if err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+
+			return fmt.Errorf("write %s: %w", fileSpec.Path, err)
+		}
+
+		err = tmp.Close()
+		if err != nil {
+			_ = os.Remove(tmpName)
+
+			return fmt.Errorf("write %s: %w", fileSpec.Path, err)
+		}
+
+		err = os.Rename(tmpName, val)
+		if err != nil {
+			_ = os.Remove(tmpName)
+
 			return fmt.Errorf("write %s: %w", fileSpec.Path, err)
 		}
 	}

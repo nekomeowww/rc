@@ -3,11 +3,14 @@ package podspec
 import (
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	credwire "github.com/nekomeowww/rc/internal/common/credentials"
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
 	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
@@ -137,7 +140,23 @@ type WorkspacePodIntent struct {
 	// DevicesMountPath() so kubelet hot-syncs attached Device manifests and
 	// scoped tokens without restarting the Workspace Pod.
 	DevicesSecretName string
+	// CredentialsSourcesVolume holds the consolidated read-only Projected
+	// Secret volume for Linux Workspace-level credential staging.
+	CredentialsSourcesVolume *corev1.Volume
+	// CredentialsConfigMapName names the ConfigMap containing the non-secret
+	// StagingManifest (file targets & SSHPrivateKey.Config fragments).
+	CredentialsConfigMapName string
 }
+
+const (
+	// StageCredentialsContainerName materializes staged Workspace credentials
+	// into memory-backed tmpfs with UID-1000 0600 permissions before lifecycle
+	// Initializers run.
+	StageCredentialsContainerName = "stage-credentials"
+
+	credentialsConfigVolumeName = "workspace-credentials-config"
+	credentialsStagedVolumeName = "rc-credentials"
+)
 
 func (runtime Runtime) workspaceBaseVolumes(intent WorkspacePodIntent) ([]corev1.Volume, []corev1.VolumeMount, bool, error) {
 	volumes := make([]corev1.Volume, 0, len(intent.AdditionalVolumes)+4)
@@ -236,7 +255,80 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		}
 	}
 
-	mounts := make([]corev1.VolumeMount, 0, len(intent.AdditionalMounts)+len(additionalBlockMounts)+5)
+	var (
+		hasStagedCredentials bool
+		credRuntimeMounts    []corev1.VolumeMount
+		credSharedMount      corev1.VolumeMount
+		credManifestPath     string
+	)
+
+	if runtime.os == corev1.Linux && intent.CredentialsConfigMapName != "" {
+		hasStagedCredentials = true
+		credManifestPath = path.Join(credwire.ConfigMountPath, credwire.ManifestFileName)
+
+		stagedSize := resource.MustParse("4Mi")
+		volumes = append(volumes,
+			corev1.Volume{
+				Name: credentialsConfigVolumeName,
+				ConfigMap: &corev1.ConfigMapVolumeSource{
+					Name: intent.CredentialsConfigMapName,
+				},
+			},
+			corev1.Volume{
+				Name: credentialsStagedVolumeName,
+				EmptyDir: &corev1.EmptyDirVolumeSource{
+					Medium:    corev1.StorageMediumMemory,
+					SizeLimit: &stagedSize,
+				},
+			},
+		)
+
+		stageMounts := []corev1.VolumeMount{
+			homeMount,
+			{Name: credentialsConfigVolumeName, MountPath: credwire.ConfigMountPath, ReadOnly: true},
+			{Name: credentialsStagedVolumeName, MountPath: credwire.StagedMountPath},
+		}
+		stageMounts = append(stageMounts, rcKubeMounts...)
+
+		credRuntimeMounts = append(credRuntimeMounts,
+			corev1.VolumeMount{Name: credentialsConfigVolumeName, MountPath: credwire.ConfigMountPath, ReadOnly: true},
+			corev1.VolumeMount{Name: credentialsStagedVolumeName, MountPath: credwire.StagedMountPath},
+		)
+
+		if intent.CredentialsSourcesVolume != nil {
+			volumes = append(volumes, *intent.CredentialsSourcesVolume.DeepCopy())
+			srcMount := corev1.VolumeMount{
+				Name:      intent.CredentialsSourcesVolume.Name,
+				MountPath: credwire.SourcesMountPath,
+				ReadOnly:  true,
+			}
+			stageMounts = append(stageMounts, srcMount)
+			credRuntimeMounts = append(credRuntimeMounts, srcMount)
+		}
+
+		// Dedicated read-only mount for Initializers and the docker sidecar so
+		// credential symlinks resolve without exposing /run/rc/rc-kube.sock or
+		// raw Secret source directories.
+		credSharedMount = corev1.VolumeMount{
+			Name:      credentialsStagedVolumeName,
+			MountPath: credwire.StagedMountPath,
+			ReadOnly:  true,
+		}
+
+		initContainers = append(initContainers, corev1.Container{
+			Name:  StageCredentialsContainerName,
+			Image: intent.Image,
+			Command: cliargs.New(runtime.layout.executable, credwire.StageSubcommand).
+				String(credwire.ManifestFlag, credManifestPath).
+				String(credwire.StagedDirFlag, credwire.StagedMountPath).
+				String(credwire.HomeFlag, runtime.layout.home).
+				Strings(),
+			VolumeMounts:    stageMounts,
+			SecurityContext: ContainerSecurityContext(runtime.os),
+		})
+	}
+
+	mounts := make([]corev1.VolumeMount, 0, len(intent.AdditionalMounts)+len(additionalBlockMounts)+8)
 	if usesHomeVolume {
 		mounts = append(mounts, homeMount)
 	}
@@ -252,6 +344,10 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	mounts = append(mounts, slices.Clone(intent.AdditionalMounts)...)
 	mounts = append(mounts, additionalBlockMounts...)
 	dockerSharedMounts := slices.Clone(mounts)
+	if hasStagedCredentials {
+		dockerSharedMounts = append(dockerSharedMounts, credSharedMount)
+	}
+
 	mounts = append(mounts, lxcfsMounts...)
 	if !runtime.IsHyperVVM() {
 		mounts = append(mounts, corev1.VolumeMount{Name: runtimeVolumeName, MountPath: runtime.MountPath(runtime.layout.run)})
@@ -289,11 +385,16 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 			return nil, fmt.Errorf("encode Workspace initializer %s: %w", initializer.Name, err)
 		}
 
+		initMounts := slices.Clone(mounts)
+		if hasStagedCredentials {
+			initMounts = append(initMounts, credSharedMount)
+		}
+
 		initContainers = append(initContainers, corev1.Container{
 			Name: initializer.Name, Image: initializer.Image,
 			Command:      runtime.lifecycleCommandLine(encoded, hideKubernetesEnvironment),
 			Env:          slices.Clone(dockerEnv),
-			VolumeMounts: slices.Clone(mounts), SecurityContext: ContainerSecurityContext(runtime.os),
+			VolumeMounts: initMounts, SecurityContext: ContainerSecurityContext(runtime.os),
 		})
 	}
 
@@ -320,7 +421,9 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		StringIf(runtime.os == corev1.Linux, healthListenFlag, fmt.Sprintf(":%d", HealthPort)).
 		BoolIf(hideKubernetesEnvironment, processwire.HideKubernetesEnvironmentFlag).
 		StringIf(intent.TranscriptScope != "", transcriptScopeFlag, intent.TranscriptScope).
-		StringIf(intent.ActivationFile != "", processwire.ActivationFileFlag, intent.ActivationFile)
+		StringIf(intent.ActivationFile != "", processwire.ActivationFileFlag, intent.ActivationFile).
+		StringIf(hasStagedCredentials, credwire.ManifestFlag, credManifestPath).
+		StringIf(hasStagedCredentials, credwire.StagedDirFlag, credwire.StagedMountPath)
 
 	if len(intent.Services) > 0 {
 		encoded, err := processwire.EncodeServices(intent.Services)
@@ -337,6 +440,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 	devVolumes, devMounts := runtime.devicesPodWiring(intent.DevicesSecretName)
 	volumes = append(volumes, devVolumes...)
 	mounts = append(mounts, devMounts...)
+	mounts = append(mounts, credRuntimeMounts...)
 
 	runtimeEnv := append(slices.Clone(intent.ServiceEnvironment), intent.AdditionalEnv...)
 	runtimeEnv = append(runtimeEnv, dockerEnv...)

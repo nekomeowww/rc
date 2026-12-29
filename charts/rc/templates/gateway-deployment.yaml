@@ -114,6 +114,7 @@ spec:
         {{- else if eq .Values.dataPlaneGateway.spiffe.mode "podCertificate" }}
         - name: spiffe-workload-api
           projected:
+            defaultMode: 0440
             sources:
               - podCertificate:
                   signerName: {{ required "dataPlaneGateway.spiffe.podCertificateSigner is required when spiffe.mode is podCertificate" .Values.dataPlaneGateway.spiffe.podCertificateSigner }}

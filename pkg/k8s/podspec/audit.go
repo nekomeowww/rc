@@ -17,6 +17,7 @@ limitations under the License.
 package podspec
 
 import (
+	"fmt"
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
@@ -41,10 +42,16 @@ type AuditSummary struct {
 	// SecretMounts maps container name to the sorted, deduplicated Secret names
 	// mounted into that container (via Secret or Projected volumes).
 	SecretMounts map[string][]string
+	// PermissionIssues lists volume/securityContext permission anti-patterns
+	// detected in the PodSpec: world-readable Secret/PodCertificate volumes,
+	// non-root Pods mounting restricted Secrets or writable PVCs without
+	// FSGroup, or PersistentVolumeClaimVolumeSource.ReadOnly == true.
+	PermissionIssues []string
 }
 
 // Audit inspects podSpec and returns a summary of privileged containers,
-// HostPath volumes, and per-container Secret volume mounts.
+// HostPath volumes, per-container Secret volume mounts, and volume permission
+// issues.
 func Audit(podSpec corev1.PodSpec) AuditSummary {
 	summary := AuditSummary{
 		SecretMounts: make(map[string][]string),
@@ -66,7 +73,103 @@ func Audit(podSpec corev1.PodSpec) AuditSummary {
 		}
 	}
 
+	summary.PermissionIssues = auditPermissions(podSpec, allContainers)
+
 	return summary
+}
+
+func auditPermissions(podSpec corev1.PodSpec, containers []corev1.Container) []string {
+	var issues []string
+
+	hasFSGroup := podSpec.SecurityContext != nil && podSpec.SecurityContext.FSGroup != nil
+	nonRootPod := isNonRootPod(podSpec, containers)
+
+	writablePVCs := make(map[string]bool)
+	for _, c := range containers {
+		for _, m := range c.VolumeMounts {
+			if !m.ReadOnly {
+				writablePVCs[m.Name] = true
+			}
+		}
+	}
+
+	for _, vol := range podSpec.Volumes {
+		if vol.Secret != nil {
+			issues = append(issues, auditSensitiveMode(vol.Name, vol.Secret.DefaultMode, nonRootPod, hasFSGroup)...)
+		}
+
+		if vol.Projected != nil && projectedContainsSensitive(vol.Projected) {
+			issues = append(issues, auditSensitiveMode(vol.Name, vol.Projected.DefaultMode, nonRootPod, hasFSGroup)...)
+		}
+
+		if vol.PersistentVolumeClaim != nil {
+			if vol.PersistentVolumeClaim.ReadOnly {
+				issues = append(issues, fmt.Sprintf("volume %q sets PersistentVolumeClaim.ReadOnly=true; enforce read-only on VolumeMount instead", vol.Name))
+			}
+
+			if nonRootPod && !hasFSGroup && writablePVCs[vol.Name] {
+				issues = append(issues, fmt.Sprintf("volume %q mounts writable PVC into non-root Pod without PodSecurityContext.FSGroup", vol.Name))
+			}
+		}
+	}
+
+	return issues
+}
+
+func projectedContainsSensitive(projected *corev1.ProjectedVolumeSource) bool {
+	for _, src := range projected.Sources {
+		if src.Secret != nil || src.PodCertificate != nil {
+			return true
+		}
+	}
+
+	return false
+}
+
+func auditSensitiveMode(volumeName string, defaultMode *int32, nonRootPod, hasFSGroup bool) []string {
+	var issues []string
+
+	if defaultMode == nil {
+		issues = append(issues, fmt.Sprintf("volume %q omits DefaultMode (defaults to world-readable 0644)", volumeName))
+		return issues
+	}
+
+	mode := *defaultMode
+	if mode&0o007 != 0 {
+		issues = append(issues, fmt.Sprintf("volume %q has world-accessible DefaultMode %04o", volumeName, mode))
+	}
+
+	if nonRootPod && !hasFSGroup && mode&0o004 == 0 {
+		issues = append(issues, fmt.Sprintf("volume %q uses restricted DefaultMode %04o in non-root Pod without PodSecurityContext.FSGroup", volumeName, mode))
+	}
+
+	return issues
+}
+
+func isNonRootPod(podSpec corev1.PodSpec, containers []corev1.Container) bool {
+	if podSpec.SecurityContext != nil {
+		if podSpec.SecurityContext.RunAsNonRoot != nil && *podSpec.SecurityContext.RunAsNonRoot {
+			return true
+		}
+
+		if podSpec.SecurityContext.RunAsUser != nil && *podSpec.SecurityContext.RunAsUser > 0 {
+			return true
+		}
+	}
+
+	for _, c := range containers {
+		if c.SecurityContext != nil {
+			if c.SecurityContext.RunAsNonRoot != nil && *c.SecurityContext.RunAsNonRoot {
+				return true
+			}
+
+			if c.SecurityContext.RunAsUser != nil && *c.SecurityContext.RunAsUser > 0 {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 func indexAuditVolumes(volumes []corev1.Volume) (map[string]*HostPathAudit, map[string][]string) {

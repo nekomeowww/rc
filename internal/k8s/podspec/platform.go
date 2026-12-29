@@ -210,6 +210,9 @@ func injectsRCKube(pod *corev1.Pod) bool {
 // OS returns the validated Kubernetes Pod OS.
 func (runtime Runtime) OS() corev1.OSName { return runtime.os }
 
+// HomeDirectory returns the native home directory path of the runtime.
+func (runtime Runtime) HomeDirectory() string { return runtime.layout.home }
+
 // IsHyperVVM reports whether this Windows runtime targets a Hyper-V Virtual
 // Kubelet node backed by per-Pod differencing VHDX virtual machines (ADR 0015).
 func (runtime Runtime) IsHyperVVM() bool {

@@ -106,7 +106,7 @@ func BuildPod(
 	pauseWhenReady bool,
 ) (*corev1.Pod, error) {
 	stateVol := podspec.PVC(stateVolumeName, pvcName)
-	internalTokenVol := podspec.Secret(internalTokenVolumeName, internalTokenSecretName, 0)
+	internalTokenVol := podspec.Secret(internalTokenVolumeName, internalTokenSecretName, podspec.SecretFileMode)
 
 	attachments := make([]podspec.Attachment, 0, 4+len(plan.Assets))
 	attachments = append(attachments,
@@ -115,7 +115,7 @@ func BuildPod(
 	)
 
 	if accessTokenSecretName != "" {
-		accessTokenVol := podspec.Secret(accessTokenVolumeName, accessTokenSecretName, 0)
+		accessTokenVol := podspec.Secret(accessTokenVolumeName, accessTokenSecretName, podspec.SecretFileMode)
 		attachments = append(attachments, accessTokenVol.Mount(accessTokenMountPath, podspec.ReadOnly()))
 	}
 
@@ -266,6 +266,10 @@ func BuildPod(
 			})
 		}
 
+		if podSC := devicePodSecurityContext(plan); podSC != nil {
+			podSpec.SecurityContext(podSC)
+		}
+
 		podSpec.Container(DeviceRuntimeContainerName, plan.Image, func(container *podspec.Container) {
 			if encodedManifest != "" {
 				container.Command(RcKubeMountPath+"/rc-kube", podmanifest.RunSubcommand)
@@ -276,7 +280,7 @@ func BuildPod(
 			}
 
 			container.Ports(ports...)
-			container.Env(env...)
+			container.Env(appendDeviceDriverEnv(env, plan)...)
 			if len(plan.EnvFrom) > 0 {
 				container.EnvFrom(plan.EnvFrom...)
 			}
@@ -284,16 +288,8 @@ func BuildPod(
 			container.Attach(attachments...)
 			container.Resources(plan.PodPlan.Resources)
 
-			if plan.Driver.X86Sim != nil && ptr.Deref(plan.Driver.X86Sim.NonRoot, true) {
-				container.SecurityContext(&corev1.SecurityContext{
-					RunAsNonRoot:             ptr.To(true),
-					AllowPrivilegeEscalation: ptr.To(false),
-					Capabilities: &corev1.Capabilities{
-						Drop: []corev1.Capability{
-							"ALL",
-						},
-					},
-				})
+			if containerSC := deviceContainerSecurityContext(plan); containerSC != nil {
+				container.SecurityContext(containerSC)
 			}
 		})
 
@@ -313,6 +309,57 @@ func BuildPod(
 	plan.PodPlan.ApplyToPod(pod, DeviceRuntimeContainerName)
 
 	return pod, nil
+}
+
+func appendDeviceDriverEnv(env []corev1.EnvVar, plan *RuntimePlan) []corev1.EnvVar {
+	if plan.Driver.X86Sim != nil && !ptr.Deref(plan.Driver.X86Sim.NonRoot, true) {
+		return append(env, corev1.EnvVar{Name: "X86SIM_DARLING_MODE", Value: ""})
+	}
+
+	return env
+}
+
+func devicePodSecurityContext(plan *RuntimePlan) *corev1.PodSecurityContext {
+	if plan.Driver.X86Sim == nil || !ptr.Deref(plan.Driver.X86Sim.NonRoot, true) {
+		return nil
+	}
+
+	fsGroupChangePolicy := corev1.FSGroupChangeOnRootMismatch
+
+	return &corev1.PodSecurityContext{
+		RunAsNonRoot:        ptr.To(true),
+		RunAsUser:           ptr.To[int64](1000),
+		RunAsGroup:          ptr.To[int64](1000),
+		FSGroup:             ptr.To[int64](1000),
+		FSGroupChangePolicy: &fsGroupChangePolicy,
+		SeccompProfile: &corev1.SeccompProfile{
+			Type: corev1.SeccompProfileTypeRuntimeDefault,
+		},
+	}
+}
+
+func deviceContainerSecurityContext(plan *RuntimePlan) *corev1.SecurityContext {
+	if plan.Driver.X86Sim == nil {
+		return nil
+	}
+
+	if ptr.Deref(plan.Driver.X86Sim.NonRoot, true) {
+		return &corev1.SecurityContext{
+			RunAsNonRoot:             ptr.To(true),
+			AllowPrivilegeEscalation: ptr.To(false),
+			Capabilities: &corev1.Capabilities{
+				Drop: []corev1.Capability{
+					"ALL",
+				},
+			},
+		}
+	}
+
+	return &corev1.SecurityContext{
+		RunAsNonRoot: ptr.To(false),
+		RunAsUser:    ptr.To[int64](0),
+		RunAsGroup:   ptr.To[int64](0),
+	}
 }
 
 // runsDeviceModule reports whether the Device Pod of cfg runs rc-kube run

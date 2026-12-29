@@ -35,7 +35,9 @@ import (
 
 	"go.etcd.io/bbolt"
 
+	"github.com/nekomeowww/rc/internal/common/credentials"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
+	rckubecreds "github.com/nekomeowww/rc/internal/rckube/credentials"
 	"github.com/nekomeowww/rc/internal/rckube/osprocess"
 	"golang.org/x/exp/collection/set"
 )
@@ -203,6 +205,24 @@ func WithRoots(home, workspace, runtimeRoot string) Option {
 		supervisor.homeDir = home
 		supervisor.workspaceDir = workspace
 		supervisor.runtimeRoot = runtimeRoot
+	}
+}
+
+// WithWorkspaceAliases registers Workspace-level credential symlinks under a
+// permanent owner so per-process WorkspaceExec --credential sessions never
+// remove them when exiting.
+func WithWorkspaceAliases(links []rckubecreds.MaterializedLink) Option {
+	return func(supervisor *Supervisor) {
+		for _, link := range links {
+			if link.Link == "" || link.Target == "" {
+				continue
+			}
+
+			supervisor.aliases[link.Link] = &credentialAlias{
+				target: link.Target,
+				owners: set.Of(credentials.WorkspaceAliasOwner),
+			}
+		}
 	}
 }
 

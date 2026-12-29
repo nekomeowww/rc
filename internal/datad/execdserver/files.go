@@ -349,6 +349,16 @@ func (s *Server) handleUploadFiles(c *echo.Context) (echox.Response, error) {
 				return nil, apierrors.Internal(err.Error()).WithCode(codeUploadFailed)
 			}
 
+			// OpenFile preserves existing permission bits on overwrite and
+			// applies the process umask on create; enforce the requested mode.
+			chmodErr := out.Chmod(mode)
+			if chmodErr != nil {
+				_ = out.Close()
+				_ = part.Close()
+
+				return nil, apierrors.Internal(chmodErr.Error()).WithCode(codeUploadFailed)
+			}
+
 			_, copyErr := io.Copy(out, part)
 			if copyErr != nil {
 				_ = out.Close()

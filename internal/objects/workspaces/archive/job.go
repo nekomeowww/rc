@@ -136,6 +136,12 @@ func (kopiaJobBackend) buildPushJob(spec JobSpec) *batchv1.Job {
 		Args:            args,
 		Env:             resolved.envFor(pushTarget, layout.homeDir, layout.markerPath, false),
 		Resources:       resolved.resources,
+		SecurityContext: &corev1.SecurityContext{
+			AllowPrivilegeEscalation: new(false),
+			Capabilities: &corev1.Capabilities{
+				Drop: []corev1.Capability{"ALL"},
+			},
+		},
 		EnvFrom: []corev1.EnvFromSource{
 			{
 				SecretRef: &corev1.SecretEnvSource{
@@ -161,6 +167,11 @@ func (kopiaJobBackend) buildPushJob(spec JobSpec) *batchv1.Job {
 		archiveTolerations(spec.Placement.Tolerations),
 		spec.Placement,
 		func(p *k8spodspec.Pod) {
+			p.SecurityContext(&corev1.PodSecurityContext{
+				SeccompProfile: &corev1.SeccompProfile{
+					Type: corev1.SeccompProfileTypeRuntimeDefault,
+				},
+			})
 			p.InitContainers(layout.initContainers...)
 			p.Containers(k8spodspec.FromContainer(container, layout.volumes...))
 		},

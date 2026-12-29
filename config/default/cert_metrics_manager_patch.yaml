@@ -20,6 +20,7 @@
     name: metrics-certs
     secret:
       secretName: metrics-server-cert
+      defaultMode: 0440
       optional: false
       items:
         - key: ca.crt

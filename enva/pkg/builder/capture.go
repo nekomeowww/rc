@@ -31,6 +31,15 @@ func captureLayer(opts fslayer.Options, before *fslayer.Snapshot, outputDir, nam
 		return fslayer.Stats{}, fmt.Errorf("create layer file: %w", err)
 	}
 
+	// Ensure the non-root publish stage can read the layer tarball even if
+	// the user's build image sets a restrictive umask (such as 0077).
+	chmodErr := f.Chmod(0o644)
+	if chmodErr != nil {
+		_ = f.Close()
+
+		return fslayer.Stats{}, fmt.Errorf("chmod layer file: %w", chmodErr)
+	}
+
 	stats, err := fslayer.WriteLayer(f, after, fslayer.Diff(before, after))
 
 	return stats, errors.Join(err, f.Close())

@@ -60,7 +60,7 @@ func (runtime Runtime) darwinWorkspacePod(intent WorkspacePodIntent, rendered re
 		String(stateDirectoryFlag, stateDirectory).
 		Strings())
 
-	startup := "set -eu\nmkdir -p " + shellescape.Quote(runtime.layout.run) + " " + shellescape.Quote(stateDirectory) + "\n"
+	startup := "set -eu\nmkdir -p -m 0700 " + shellescape.Quote(runtime.layout.run) + " " + shellescape.Quote(stateDirectory) + "\nchmod 0700 " + shellescape.Quote(runtime.layout.run) + " " + shellescape.Quote(stateDirectory) + "\n"
 	if len(actions) > 0 {
 		startup += shellescape.QuoteCommand(runtime.lifecycleCommandLine(encoded, false)) + "\n"
 	}

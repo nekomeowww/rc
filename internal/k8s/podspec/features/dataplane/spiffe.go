@@ -10,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
+	"github.com/nekomeowww/rc/pkg/k8s/podspec"
 	"github.com/nekomeowww/rc/pkg/pki/zerotrust/providerspiffe"
 )
 
@@ -44,6 +45,7 @@ func podCertificateVolume(intent Intent) (corev1.Volume, error) {
 	return corev1.Volume{
 		Name: volumeName,
 		Projected: &corev1.ProjectedVolumeSource{
+			DefaultMode: ptr.To(podspec.SecretFileMode),
 			Sources: []corev1.VolumeProjection{
 				{
 					PodCertificate: &corev1.PodCertificateProjection{

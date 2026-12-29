@@ -35,6 +35,7 @@ import (
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	credwire "github.com/nekomeowww/rc/internal/common/credentials"
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
 	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	processwire "github.com/nekomeowww/rc/internal/common/process"
@@ -115,23 +116,26 @@ type ResolvedWorkspace struct {
 	// scheduling deadlocks. PinnedCloneNodeSource records the
 	// WorkspaceEnvironment name that established PinnedCloneNode for conflict
 	// diagnostics.
-	PinnedCloneNode       string
-	PinnedCloneNodeSource string
-	HotMounts             []HotWorktreeMount
-	StaticWorktreeMounts  []workspacesv1alpha1.WorkspaceMount
-	Outdated              bool
-	ServiceAccount        string
-	AutomountSAToken      bool
-	WriteClaims           []WorkspaceWriteClaim
-	WorktreeMounts        []*repositoriesv1alpha1.Worktree
-	Initializers          []WorkspaceInitializer
-	BeforeStop            []lifecycle.Action
-	Services              []processwire.Service
-	ServiceEnvironment    []corev1.EnvVar
-	CredentialMounts      []corev1.VolumeMount
-	CredentialEnvironment []corev1.EnvVar
-	HomeHostPath          string
-	podLevelResources     bool
+	PinnedCloneNode         string
+	PinnedCloneNodeSource   string
+	HotMounts               []HotWorktreeMount
+	StaticWorktreeMounts    []workspacesv1alpha1.WorkspaceMount
+	Outdated                bool
+	ServiceAccount          string
+	AutomountSAToken        bool
+	WriteClaims             []WorkspaceWriteClaim
+	WorktreeMounts          []*repositoriesv1alpha1.Worktree
+	Initializers            []WorkspaceInitializer
+	BeforeStop              []lifecycle.Action
+	Services                []processwire.Service
+	ServiceEnvironment      []corev1.EnvVar
+	CredentialMounts        []corev1.VolumeMount
+	CredentialEnvironment   []corev1.EnvVar
+	CredentialStaging       *credwire.StagingManifest
+	CredentialSources       []StagedSecretProjection
+	CredentialSourcesVolume *corev1.Volume
+	HomeHostPath            string
+	podLevelResources       bool
 	// LXCFSDir is the controller LXCFS directory for a Linux runtime, and
 	// empty for other operating systems or when LXCFS is disabled.
 	LXCFSDir string
@@ -420,6 +424,11 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 		devicesSecretName = deviceobj.WorkspaceDevicesSecretName(workspace.Name)
 	}
 
+	credentialsConfigMapName := ""
+	if resolved.CredentialStaging != nil {
+		credentialsConfigMapName = CredentialsConfigMapName(workspace)
+	}
+
 	pod, err := platform.WorkspacePod(podspec.WorkspacePodIntent{
 		Metadata: metav1.ObjectMeta{
 			Name:        workspace.Name,
@@ -453,11 +462,13 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 		GPUClaim:           resolved.GPUPlan.DesiredTemplate != nil,
 		// The home of a Workspace that received its Home environment as an
 		// image starts empty, not as a clone.
-		SeedHome:              resolved.materialization == workspacesv1alpha1.EnvironmentMaterializationImage,
-		HomeBlockVolume:       resolved.HomeBlockVolume,
-		AdditionalBlockMounts: resolved.BlockMounts,
-		ActivationFile:        resolved.activationFile,
-		DevicesSecretName:     devicesSecretName,
+		SeedHome:                 resolved.materialization == workspacesv1alpha1.EnvironmentMaterializationImage,
+		HomeBlockVolume:          resolved.HomeBlockVolume,
+		AdditionalBlockMounts:    resolved.BlockMounts,
+		ActivationFile:           resolved.activationFile,
+		DevicesSecretName:        devicesSecretName,
+		CredentialsSourcesVolume: resolved.CredentialSourcesVolume,
+		CredentialsConfigMapName: credentialsConfigMapName,
 	})
 	if err != nil {
 		return nil, err
@@ -470,6 +481,12 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 	ApplyWorkspacePodMetadata(pod, workspace.Spec.PodMetadata)
 
 	return pod, nil
+}
+
+// CredentialsConfigMapName names the ConfigMap holding the non-secret
+// credentials staging manifest for workspace.
+func CredentialsConfigMapName(workspace *workspacesv1alpha1.Workspace) string {
+	return k8sutils.FormatDNS1123WithSuffix(workspace.Name, "-credentials")
 }
 
 // ComputePlanFingerprint returns the fingerprint of the Workspace inputs of
@@ -576,8 +593,10 @@ func ComputePlanFingerprint(workspace *workspacesv1alpha1.Workspace, resolved *R
 		PrefixEnvironments []workspacesv1alpha1.PinnedEnvironment             `json:",omitempty"`
 		// CredentialMounts and CredentialEnvironment are omitted when empty,
 		// so Workspaces without projected credentials keep their fingerprint.
-		CredentialMounts      []corev1.VolumeMount `json:",omitempty"`
-		CredentialEnvironment []corev1.EnvVar      `json:",omitempty"`
+		CredentialMounts      []corev1.VolumeMount      `json:",omitempty"`
+		CredentialEnvironment []corev1.EnvVar           `json:",omitempty"`
+		CredentialStaging     *credwire.StagingManifest `json:",omitempty"`
+		CredentialSources     []StagedSecretProjection  `json:",omitempty"`
 	}{
 		RendererVersion: runtimedefinition.RendererVersion, OS: resolved.Runtime.OS(),
 		Image: resolved.Image, ImagePullPolicy: workspace.Spec.ImagePullPolicy,
@@ -603,6 +622,8 @@ func ComputePlanFingerprint(workspace *workspacesv1alpha1.Workspace, resolved *R
 		}),
 		CredentialMounts:      resolved.CredentialMounts,
 		CredentialEnvironment: resolved.CredentialEnvironment,
+		CredentialStaging:     resolved.CredentialStaging,
+		CredentialSources:     resolved.CredentialSources,
 	}
 	data, err := json.Marshal(inputs) //nolint:musttag // the fingerprint keeps its Go field names
 	if err != nil {

@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
+	k8spodspec "github.com/nekomeowww/rc/pkg/k8s/podspec"
 	"golang.org/x/exp/collection/set"
 
 	corev1 "k8s.io/api/core/v1"
@@ -144,7 +145,8 @@ func (ws *Workspace) ResolveDependencies(ctx context.Context, kube client.Reader
 		}
 
 		volumeName := fmt.Sprintf("secret-%d", index)
-		resolved.Volumes = append(resolved.Volumes, corev1.Volume{Name: volumeName, Secret: &corev1.SecretVolumeSource{SecretName: ref.Name}})
+		secretMode := k8spodspec.SecretFileMode
+		resolved.Volumes = append(resolved.Volumes, corev1.Volume{Name: volumeName, Secret: &corev1.SecretVolumeSource{SecretName: ref.Name, DefaultMode: &secretMode}})
 		resolved.VolumeMounts = append(resolved.VolumeMounts, corev1.VolumeMount{Name: volumeName, MountPath: resolved.Runtime.SecretMountPath(ref.Name), ReadOnly: true})
 	}
 
@@ -309,7 +311,9 @@ func resolveMount(ctx context.Context, kube client.Reader, namespace string, mou
 			return entry, conditions.Block(workspaceobj.ReasonRepositoryNotReady, "Mounted Repository "+repository.Name+" is not ready")
 		}
 
-		entry.volume.PersistentVolumeClaim = &corev1.PersistentVolumeClaimVolumeSource{ClaimName: repository.Status.VolumeClaimName, ReadOnly: true}
+		// NOTICE: keep PVC.ReadOnly=false and enforce read-only on VolumeMount
+		// so XFS block devices are not superblock-poisoned RO on the node.
+		entry.volume.PersistentVolumeClaim = &corev1.PersistentVolumeClaimVolumeSource{ClaimName: repository.Status.VolumeClaimName, ReadOnly: false}
 		entry.volumeMount.ReadOnly = true
 
 		return entry, nil
@@ -337,7 +341,9 @@ func resolveWorktreeMount(ctx context.Context, kube client.Reader, namespace str
 		return entry, conditions.Block(workspaceobj.ReasonWorktreeNotReady, "Mounted Worktree "+worktree.Name+" is not ready")
 	}
 
-	entry.volume.PersistentVolumeClaim = &corev1.PersistentVolumeClaimVolumeSource{ClaimName: worktree.Status.VolumeClaimName, ReadOnly: mount.ReadOnly}
+	// NOTICE: keep PVC.ReadOnly=false and enforce read-only on VolumeMount
+	// so XFS block devices are not superblock-poisoned RO on the node.
+	entry.volume.PersistentVolumeClaim = &corev1.PersistentVolumeClaimVolumeSource{ClaimName: worktree.Status.VolumeClaimName, ReadOnly: false}
 
 	if cleanWorktreePath := path.Clean(worktree.Status.WorktreePath); cleanWorktreePath != repositoryRootMountPath {
 		entry.volumeMount.SubPath = strings.TrimPrefix(cleanWorktreePath, repositoryRootMountPath+"/")

@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -376,6 +377,46 @@ func TestHotMounterSync(t *testing.T) {
 		f.releaseCarriers()
 		assert.Nil(t, f.sync(nil, false))
 		assert.Empty(t, f.carriers())
+	})
+
+	// ROOT CAUSE:
+	//
+	// Sync returned any error from syncCarriers before it wrote the desired
+	// annotation, so while a new carrier could not be created (no image, an
+	// admission rejection) a removed mount was never marked Detach and stayed
+	// mounted until an unrelated carrier was admitted.
+	//
+	// Sync now writes the annotation before it returns a carrier error.
+	// rc-node waits for a carrier that does not run yet, so a mount never
+	// moves to a carrier that is missing.
+	t.Run("detaches a removed mount while a new carrier cannot be created", func(t *testing.T) {
+		t.Parallel()
+
+		f := newHotMountFixture(t, testClaim("old", corev1.ReadWriteOnce), testClaim("new", corev1.ReadWriteOnce))
+		first := []workspaceobj.HotWorktreeMount{testHotMount("old")}
+
+		require.NotNil(t, f.sync(first, false), "the carrier Pod is still starting")
+		f.startCarriers(true)
+		f.report(hotmount.ReasonAttached, "", "old")
+		require.Nil(t, f.sync(first, false))
+
+		pass, err := reconcilex.NewPass(t.Context(), f.kube, f.ws)
+		require.NoError(t, err)
+
+		err = f.mounter.Sync(t.Context(), passChildren{pass}, f.client, HotMountTarget{
+			Workspace:  f.ws,
+			RuntimePod: f.runtimePod(),
+			Planned:    []workspaceobj.HotWorktreeMount{testHotMount("new")},
+		})
+		blocked, ok := conditions.AsBlockedError(err)
+		require.True(t, ok, "unexpected error: %v", err)
+		assert.Equal(t, workspaceobj.ReasonHotMountFailed, blocked.Reason, "the missing carrier image is reported")
+
+		desired := f.desired()
+		old, found := lo.Find(desired.Mounts, func(mount hotmount.Mount) bool { return mount.Name == "old" })
+		require.True(t, found)
+		assert.True(t, old.Detach, "the removed mount is detached without waiting for the new carrier")
+		assert.True(t, f.carrier("old").DeletionTimestamp.IsZero(), "the carrier that holds the mount stays")
 	})
 
 	t.Run("replaces a changed mount after the old one is released", func(t *testing.T) {

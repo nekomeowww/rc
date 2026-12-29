@@ -150,12 +150,17 @@ func (m *HotMounter) Sync(ctx context.Context, access ChildAccess, kube client.R
 		CarrierVolume: carrierpods.VolumeName,
 	})
 
-	pendingCarrier, err := m.syncCarriers(access, ws, runtimePod, carriers, plan.Carriers, target.CarrierImage)
-	if err != nil {
-		return err
+	pendingCarrier, carrierErr := m.syncCarriers(access, ws, runtimePod, carriers, plan.Carriers, target.CarrierImage)
+
+	// The annotation is written even when a carrier could not be created, so
+	// a removed mount detaches without waiting for it. rc-node waits for a
+	// carrier that does not run yet, and keeps a mount on the carrier that
+	// holds it until then.
+	err = applyDesiredMounts(access, runtimePod, plan.Desired)
+	if carrierErr != nil {
+		return carrierErr
 	}
 
-	err = applyDesiredMounts(access, runtimePod, plan.Desired)
 	if err != nil {
 		return err
 	}

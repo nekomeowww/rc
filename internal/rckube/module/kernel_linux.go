@@ -113,10 +113,12 @@ func (systemKernel) KVMAPIVersion(path string) (int, error) {
 	return version, nil
 }
 
-// CreateUserNamespace runs this executable with "help" in a new user
-// namespace that maps the caller's uid and gid to root. Only starting the
-// child decides: once it runs, clone(CLONE_NEWUSER) and the ID maps
-// succeeded, whatever its exit status. Reading
+// CreateUserNamespace starts this executable in a new user namespace that
+// maps the caller's uid and gid to root, and kills it right away. Only
+// starting the child decides: once exec succeeds, clone(CLONE_NEWUSER) and
+// the ID maps succeeded. The child is killed instead of left to run, because
+// whatever this executable is (a test binary runs its whole suite whatever
+// its arguments) it must not run its own probes again. Reading
 // /proc/sys/user/max_user_namespaces is not enough: seccomp, AppArmor, and
 // SELinux policies can refuse clone(CLONE_NEWUSER) even when the sysctl
 // allows it (user_namespaces(7)).
@@ -146,12 +148,17 @@ func (systemKernel) CreateUserNamespace(ctx context.Context) error {
 		GidMappingsEnableSetgroups: false,
 	}
 
-	err = cmd.Run()
-	if _, exited := errors.AsType[*exec.ExitError](err); err == nil || exited {
-		return nil
+	err = cmd.Start()
+	if err != nil {
+		return denied(fmt.Errorf("start a process in a new user namespace: %w", err))
 	}
 
-	return denied(fmt.Errorf("start a process in a new user namespace: %w", err))
+	// NOTICE: the exit status is the SIGKILL sent here, so it carries no
+	// answer; only the error from Start above does.
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+
+	return nil
 }
 
 // denied wraps err with ErrDenied when the kernel refused the operation.

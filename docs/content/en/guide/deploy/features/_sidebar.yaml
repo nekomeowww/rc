@@ -4,3 +4,4 @@ order:
   - docker
   - kvm
   - lxcfs
+  - hot-mounts

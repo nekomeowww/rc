@@ -129,7 +129,7 @@ const wizard = {
 - **节点与存储盘点：** 确认<KubernetesNode>节点</KubernetesNode>可用的 <KubernetesRuntimeClass />（`kubectl get runtimeclass`），以及支持 `volumeMode: Block` 的 <KubernetesStorageClass />。
 
 ::: tip 相关指南
-- **运行时与集群能力：** [选择运行时](runtimes/README.md)、[GPU](features/gpu.md)、[Docker（DinD）](features/docker.md)、[LXCFS](features/lxcfs.md)、[设备与运行时](targets/devices.md)。
+- **运行时与集群能力：** [选择运行时](runtimes/README.md)、[GPU](features/gpu.md)、[Docker（DinD）](features/docker.md)、[LXCFS](features/lxcfs.md)、[Worktree 热挂载](features/hot-mounts.md)、[设备与运行时](targets/devices.md)。
 - **日常运维：** [运维](../operate/README.md)、[存储卷](../operate/storage-volumes.md)、[存储归档](../operate/storage-archive.md)、[预热池](../operate/warm-pools.md)、[镜像仓库与升级](../operate/registries-and-upgrades.md)。
 :::
 

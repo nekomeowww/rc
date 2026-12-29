@@ -29,6 +29,18 @@ describe('describePage', () => {
       .toBe('See the guide, run rcctl doctor, and read this.')
   })
 
+  // ROOT CAUSE:
+  //
+  // A page that starts with a `<script setup>` block, such as the concepts page, gave its
+  // imports as the description: the opening tag line was skipped like any component line,
+  // and the code lines after it read as the first paragraph.
+  //
+  // Script and style blocks are now removed before the paragraph is looked for.
+  it('skips a script setup block and a style block before the heading', () => {
+    const markdown = '<script setup lang="ts">\nimport type { Labels } from \'./types\'\n\nconst labels = { total: \'x\' }\n</script>\n\n<style scoped>\n.map { color: red }\n</style>\n\n# Concepts\n\nThe body.\n'
+    expect(describePage(markdown, 'en')).toBe('The body.')
+  })
+
   it('returns an empty string when a fence or table comes first', () => {
     expect(describePage('# Q\n\n```sh\nrcctl\n```\n', 'en')).toBe('')
     expect(describePage('# Q\n\n| a | b |\n', 'en')).toBe('')

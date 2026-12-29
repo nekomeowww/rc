@@ -20,7 +20,10 @@ const glossaryTag = /<((?:Rc|Kubernetes|Tech)\w*)\b[^>]*?(?:\/>|>(.*?)<\/\1>)/g
  * paragraph before its first fence or table.
  */
 export function describePage(markdown: string, locale: Locale): string {
-  const body = markdown.replace(/^---\n[\s\S]*?\n---\n/, '')
+  const body = markdown
+    .replace(/^---\n[\s\S]*?\n---\n/, '')
+    // Vue blocks of a page (`<script setup>`, `<style>`) hold code, not prose.
+    .replace(/^<(script|style)\b[^>]*>[\s\S]*?^<\/\1>/gm, '')
   const lines: string[] = []
   for (const line of body.split('\n')) {
     const text = line.trim()

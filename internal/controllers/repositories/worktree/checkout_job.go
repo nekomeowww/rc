@@ -46,7 +46,7 @@ const (
 )
 
 // NOTICE: a finished bootstrap Job is kept for three days for inspection,
-// then Kubernetes deletes it. CheckoutReady stays True without it.
+// then Kubernetes deletes it. Both success and failure survive deletion.
 const bootstrapJobTTLSeconds = int32(3 * 24 * 60 * 60)
 
 // CheckoutPhase owns CheckoutReady: the Git checkout in the child volume.
@@ -114,6 +114,12 @@ func (p *CheckoutPhase) Act(req *pass) (reconcilex.Observation, error) {
 	if job == nil {
 		if deferred {
 			return observeWorkspaceCheckout(req)
+		}
+
+		// TTL cleanup must not retry a failed Job. Deferred Worktrees
+		// above can still recover when the Workspace retries checkout.
+		if resultRecorded(req.recordedCheckout) {
+			return reconcilex.Observation{}, nil
 		}
 
 		return p.startBootstrap(req)
@@ -227,7 +233,8 @@ func expireBootstrapJob(req *pass) (reconcilex.Observation, error) {
 // resultRecorded reports a CheckoutReady condition, as read at the start of
 // the pass, that holds the bootstrap Job's final result.
 func resultRecorded(condition *metav1.Condition) bool {
-	return condition != nil && (condition.Status == metav1.ConditionTrue || condition.Reason == string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed))
+	return condition != nil && (condition.Status == metav1.ConditionTrue ||
+		(condition.Status == metav1.ConditionFalse && condition.Reason == string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed)))
 }
 
 // observeWorkspaceCheckout reads the checkout result of a Temporary

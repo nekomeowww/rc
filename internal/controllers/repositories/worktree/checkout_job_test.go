@@ -26,6 +26,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -37,6 +38,7 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repotest"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -129,16 +131,45 @@ func TestCheckoutReady(t *testing.T) {
 // Record the result first, expire the Job only on a later pass, and keep
 // publishing status while the TTL write fails.
 // Reference: https://github.com/nekomeowww/rc/issues/35
+//
+// Act also treated a missing Job as a new checkout after TTL cleanup,
+// replacing BootstrapFailed with Initializing. Both final Job outcomes
+// must survive deletion.
+// Reference: https://github.com/nekomeowww/rc/pull/633
 func TestWorktreeBootstrapJobRetention(t *testing.T) {
 	t.Parallel()
 
+	const backoffLimitMessage = "Job has reached the specified backoff limit"
+
 	for _, tt := range []struct {
-		name    string
-		outcome batchv1.JobConditionType
-		reason  string
+		name                string
+		outcome             batchv1.JobConditionType
+		jobMessage          string
+		wantStatus          metav1.ConditionStatus
+		reason              string
+		wantReadyMessage    string
+		wantCheckoutReason  string
+		wantCheckoutMessage string
 	}{
-		{name: "preserves a successful checkout", outcome: batchv1.JobComplete, reason: "WorktreeReady"},
-		{name: "preserves a failed checkout", outcome: batchv1.JobFailed, reason: string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed)},
+		{
+			name:                "preserves a successful checkout",
+			outcome:             batchv1.JobComplete,
+			wantStatus:          metav1.ConditionTrue,
+			reason:              reasonWorktreeReady,
+			wantReadyMessage:    "",
+			wantCheckoutReason:  reasonCheckoutReady,
+			wantCheckoutMessage: "Child volume and isolated Git checkout are ready",
+		},
+		{
+			name:                "preserves a failed checkout",
+			outcome:             batchv1.JobFailed,
+			jobMessage:          backoffLimitMessage,
+			wantStatus:          metav1.ConditionFalse,
+			reason:              string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed),
+			wantReadyMessage:    backoffLimitMessage,
+			wantCheckoutReason:  string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed),
+			wantCheckoutMessage: backoffLimitMessage,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -162,7 +193,7 @@ func TestWorktreeBootstrapJobRetention(t *testing.T) {
 			job := new(batchv1.Job)
 			require.NoError(t, c.Get(ctx, jobKey, job))
 			assert.Nil(t, job.Spec.TTLSecondsAfterFinished)
-			job.Status.Conditions = []batchv1.JobCondition{{Type: tt.outcome, Status: corev1.ConditionTrue}}
+			job.Status.Conditions = []batchv1.JobCondition{{Type: tt.outcome, Status: corev1.ConditionTrue, Message: tt.jobMessage}}
 			require.NoError(t, c.Status().Update(ctx, job))
 
 			statusFailure := errors.New("interrupted status write")
@@ -217,7 +248,9 @@ func TestWorktreeBootstrapJobRetention(t *testing.T) {
 			require.NoError(t, c.Get(ctx, req.NamespacedName, worktree))
 			ready = meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
 			require.NotNil(t, ready)
+			assert.Equal(t, tt.wantStatus, ready.Status)
 			assert.Equal(t, tt.reason, ready.Reason)
+			assert.Equal(t, tt.wantReadyMessage, ready.Message)
 			assert.True(t, meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionInUse))
 
 			require.NoError(t, c.Delete(ctx, pod))
@@ -231,8 +264,84 @@ func TestWorktreeBootstrapJobRetention(t *testing.T) {
 			require.NoError(t, c.Get(ctx, jobKey, job))
 			require.NotNil(t, job.Spec.TTLSecondsAfterFinished)
 			assert.Equal(t, int32(3*24*60*60), *job.Spec.TTLSecondsAfterFinished)
+
+			// Kubernetes deletes the finished bootstrap Job once its TTL expires.
+			// Both CheckoutReady=True and BootstrapFailed are durable outcomes and
+			// must not trigger a replacement Job or overwrite the recorded status.
+			require.NoError(t, c.Delete(ctx, job))
+			_, err = newReconciler(t, c, c).Reconcile(ctx, req)
+			require.NoError(t, err)
+			assert.True(t, apierrors.IsNotFound(c.Get(ctx, jobKey, new(batchv1.Job))), "expired bootstrap Job must not be recreated")
+			require.NoError(t, c.Get(ctx, req.NamespacedName, worktree))
+			checkout := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionCheckoutReady)
+			require.NotNil(t, checkout)
+			assert.Equal(t, tt.wantStatus, checkout.Status)
+			assert.Equal(t, tt.wantCheckoutReason, checkout.Reason)
+			assert.Equal(t, tt.wantCheckoutMessage, checkout.Message)
+
+			ready = meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
+			require.NotNil(t, ready)
+			assert.Equal(t, tt.wantStatus, ready.Status)
+			assert.Equal(t, tt.reason, ready.Reason)
+			assert.Equal(t, tt.wantReadyMessage, ready.Message)
 		})
 	}
+}
+
+func TestDeferredCheckoutRetry(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	_, worktree, claim := ownershipStorage(t)
+	worktree.Status.Conditions = nil
+	require.True(t, worktreeobj.Deferred(worktree))
+	containerName := worktreeobj.ContainerName(worktree.Namespace, worktree.Name, worktree.UID)
+	pod := &corev1.Pod{
+		Name:      ownershipWorkspaceName,
+		Namespace: worktree.Namespace,
+		Spec: corev1.PodSpec{
+			InitContainers: []corev1.Container{{Name: containerName, Image: "busybox"}},
+			Containers:     []corev1.Container{{Name: "runtime", Image: "busybox"}},
+			Volumes: []corev1.Volume{{
+				Name:                  "worktree",
+				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.Name},
+			}},
+		},
+		Status: corev1.PodStatus{
+			InitContainerStatuses: []corev1.ContainerStatus{{
+				Name:  containerName,
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1}},
+			}},
+		},
+	}
+	c := indexedFake(ownershipScheme(t)).WithStatusSubresource(worktree, claim, pod).WithObjects(worktree, claim, pod).Build()
+	r := newReconciler(t, c, c)
+	jobKey := client.ObjectKey{Namespace: worktree.Namespace, Name: repoobj.WorktreeBootstrapJobName(worktree)}
+
+	reconcileWorktree(t, r, worktree)
+	current := currentWorktree(t, c, worktree)
+	checkout := conditionOf(t, current, repositoriesv1alpha1.WorktreeConditionCheckoutReady)
+	ready := conditionOf(t, current, repositoriesv1alpha1.WorktreeConditionReady)
+	assert.Equal(t, metav1.ConditionFalse, checkout.Status)
+	assert.Equal(t, string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed), checkout.Reason)
+	assert.Equal(t, metav1.ConditionFalse, ready.Status)
+	assert.Equal(t, string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed), ready.Reason)
+	assert.True(t, apierrors.IsNotFound(c.Get(ctx, jobKey, new(batchv1.Job))))
+
+	// The Workspace runtime can retry a failed init container.
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(pod), pod))
+	pod.Status.InitContainerStatuses[0].State.Terminated.ExitCode = 0
+	require.NoError(t, c.Status().Update(ctx, pod))
+
+	reconcileWorktree(t, r, worktree)
+	current = currentWorktree(t, c, worktree)
+	checkout = conditionOf(t, current, repositoriesv1alpha1.WorktreeConditionCheckoutReady)
+	ready = conditionOf(t, current, repositoriesv1alpha1.WorktreeConditionReady)
+	assert.Equal(t, metav1.ConditionTrue, checkout.Status)
+	assert.Equal(t, reasonCheckoutReady, checkout.Reason)
+	assert.Equal(t, metav1.ConditionTrue, ready.Status)
+	assert.Equal(t, reasonWorktreeReady, ready.Reason)
+	assert.True(t, apierrors.IsNotFound(c.Get(ctx, jobKey, new(batchv1.Job))))
 }
 
 func TestWindowsDeferredBootstrapWaitsForRuntimeReadiness(t *testing.T) {

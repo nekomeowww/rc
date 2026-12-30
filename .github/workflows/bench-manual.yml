@@ -34,9 +34,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+
       - name: Capture profiles separately from timings
         run: bash hack/bench/profile.sh
 
@@ -54,10 +56,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+
       - name: Verify five cold Kopia round trips
         run: |
           echo '## Kopia on local S3, 64 MiB per snapshot' >> "$GITHUB_STEP_SUMMARY"
           bash hack/bench-archive.sh | tee archive.md >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -81,14 +85,17 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+
       - name: Install Kind with kubeadm v1beta4 support
         run: |
           mkdir -p bin
           go install sigs.k8s.io/kind@v0.32.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
       - name: Run audited lifecycle suite
         run: make "bench-e2e-$SUITE"
 
@@ -97,6 +104,7 @@ jobs:
         run: |
           go build -o bin/rcctl ./cmd/rcctl
           go run ./test/bench/command | tee bin/bench/kind/commands.md >> "$GITHUB_STEP_SUMMARY"
+
       - name: Delete the isolated cluster
         if: always()
         run: kind delete cluster --name "rc-bench-$SUITE"
@@ -107,6 +115,7 @@ jobs:
           if [[ -f "bin/bench/$SUITE/results.md" ]]; then
             cat "bin/bench/$SUITE/results.md" >> "$GITHUB_STEP_SUMMARY"
           fi
+
       - uses: actions/upload-artifact@v7
         if: always()
         with:

@@ -34,10 +34,12 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: hack/bench
+
       - uses: actions/download-artifact@v8
         with:
           name: go-benchmarks
           path: results
+
       - name: Publish main timing charts to S3 or R2
         continue-on-error: true
         env:

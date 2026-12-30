@@ -29,16 +29,19 @@ jobs:
           path: head
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+
       - uses: actions/checkout@v7
         if: github.event_name == 'pull_request'
         with:
           path: base
           ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
+
       - uses: actions/setup-go@v7
         with:
           go-version-file: head/go.mod
           cache-dependency-path: head/go.sum
+
       - name: Select benchmark tools
         run: |
           # An older PR can inherit this workflow from main without its tooling.
@@ -47,6 +50,7 @@ jobs:
             tools="base"
           fi
           echo "BENCH_TOOLS=$tools" >> "$GITHUB_ENV"
+
       - name: Test report calculations
         run: cd "$BENCH_TOOLS" && go test ./test/bench/...
 
@@ -61,6 +65,7 @@ jobs:
           fi
           echo "url=$url" >> "$GITHUB_OUTPUT"
           echo "CB_DATA_URL=$url" >> "$GITHUB_ENV"
+
       - name: Fetch daily baselines
         if: github.event_name == 'pull_request' || github.event_name == 'schedule'
         continue-on-error: true
@@ -72,12 +77,14 @@ jobs:
         run: |
           bash "$BENCH_TOOLS/hack/bench/compare.sh"
           cat results/report.md >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/upload-artifact@v7
         if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
         with:
           name: main-daily
           path: results/daily.json
           retention-days: 14
+
       - uses: actions/upload-artifact@v7
         if: always()
         with:

@@ -56,6 +56,7 @@ Flags:
 | `--docker-runtime-class` | — | string | — | VM-isolated RuntimeClass forced onto Workspaces with spec.docker.enabled=true (for example kata-runtime). Empty disables spec.docker unless --docker-allow-unsafe-default-runtime is set. |
 | `--docker-storage-class` | — | string | — | StorageClass for /var/lib/docker volumes (used for ephemeral Generic Ephemeral Volumes and as default for spec.docker.volume). Empty falls back to guest tmpfs for ephemeral storage. |
 | `--docker-storage-volume-mode` | — | string | `filesystem` | VolumeMode for ephemeral /var/lib/docker Generic Ephemeral Volumes: 'filesystem' or 'block' (recommended for Kata overlay2). |
+| `--enable-hot-mounts` | — | bool | `false` | Add the hot-mount bus of rc-node to Linux Workspace Pods whose runtime supports Worktree hot mounts. Enable it only when rc-node runs on every node that runs Linux Workspaces; otherwise Worktree mounts are static Pod volumes. |
 | `--enable-http2` | — | bool | `false` | If set, HTTP/2 will be enabled for the metrics and webhook servers |
 | `--enable-pod-level-resources` | — | bool | `false` | Place Linux Workspace CPU and memory requests/limits on pod.spec.resources (KEP-2837, K8s 1.34+) so runtime and DinD sidecar containers share one elastic cgroup pool instead of static splitting. |
 | `--env-tools-image` | — | string | `ghcr.io/nekomeowww/rc/env-tools:latest` | The image that provides pixi, proto, and a CA bundle under /opt/rc/env-tools to Linux WorkspaceEnvironment build Pods. Empty selects the default, the official image of this controller version. |

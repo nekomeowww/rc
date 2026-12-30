@@ -240,8 +240,6 @@ func normalizeWorkspaceReason(reason string) string {
 		return metrics.WorkspaceReasonMounting
 	case workspaceobj.ReasonUnmounting:
 		return metrics.WorkspaceReasonUnmounting
-	case workspaceobj.ReasonHotMountCleanup:
-		return metrics.WorkspaceReasonHotMountCleanup
 	case workspaceobj.ReasonHotMountFailed:
 		return metrics.WorkspaceReasonHotMountFailed
 	case string(workspacesv1alpha1.WorkspaceReasonActiveProcesses):

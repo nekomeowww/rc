@@ -211,7 +211,7 @@ func (r *WorkspaceReconciler) workspaceController(kube *reconcilex.Kube) (*recon
 		// recorded, whatever the dependencies report.
 		{
 			Name:    recoverTerminalRuntime,
-			Handler: may.May(NewRecoverTerminalRuntimePhase()(NewRecoverTerminalRuntimePhaseParams{HotMounter: r.hotMounter})),
+			Handler: may.May(NewRecoverTerminalRuntimePhase()(NewRecoverTerminalRuntimePhaseParams{})),
 		},
 		// Adopts a warm pool Pod before provisioning a new Home PVC. It
 		// writes no status field: the Observe steps of StorageReady and

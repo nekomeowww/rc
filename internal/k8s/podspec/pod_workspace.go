@@ -62,13 +62,15 @@ type Initializer struct {
 
 // WorkspacePodIntent describes a complete long-lived Workspace runtime.
 type WorkspacePodIntent struct {
-	Metadata                metav1.ObjectMeta
-	Image, HomeClaim        string
-	ImagePullPolicy         corev1.PullPolicy
-	ImagePullSecrets        []corev1.LocalObjectReference
-	HomeHostPath            string
-	TranscriptScope         string
-	HotMountRoot            string
+	Metadata         metav1.ObjectMeta
+	Image, HomeClaim string
+	ImagePullPolicy  corev1.PullPolicy
+	ImagePullSecrets []corev1.LocalObjectReference
+	HomeHostPath     string
+	TranscriptScope  string
+	// HotMountBus adds the two inline CSI volumes of the rc node plugin that
+	// receive Worktree hot mounts (ADR 0018). Linux only.
+	HotMountBus             bool
 	ServiceAccount          string
 	AutomountToken          bool
 	Resources               corev1.ResourceRequirements
@@ -158,7 +160,7 @@ const (
 	credentialsStagedVolumeName = "rc-credentials"
 )
 
-func (runtime Runtime) workspaceBaseVolumes(intent WorkspacePodIntent) ([]corev1.Volume, []corev1.VolumeMount, bool, error) {
+func (runtime Runtime) workspaceBaseVolumes(intent WorkspacePodIntent) ([]corev1.Volume, []corev1.VolumeMount, bool) {
 	volumes := make([]corev1.Volume, 0, len(intent.AdditionalVolumes)+4)
 
 	usesHomeVolume := !runtime.IsHyperVVM() || intent.HomeClaim != ""
@@ -169,16 +171,8 @@ func (runtime Runtime) workspaceBaseVolumes(intent WorkspacePodIntent) ([]corev1
 		})
 	}
 
-	if intent.HotMountRoot != "" {
-		if runtime.os != corev1.Linux {
-			return nil, nil, false, errors.New("hot Worktree mounts require a Linux runtime")
-		}
-
-		kind := corev1.HostPathDirectoryOrCreate
-		volumes = append(volumes,
-			corev1.Volume{Name: "hot-worktrees", HostPath: &corev1.HostPathVolumeSource{Path: intent.HotMountRoot + "/visible", Type: &kind}},
-			corev1.Volume{Name: "hot-worktree-roots", HostPath: &corev1.HostPathVolumeSource{Path: intent.HotMountRoot + "/roots", Type: &kind}},
-		)
+	if intent.HotMountBus {
+		volumes = append(volumes, hotMountBusVolumes()...)
 	}
 
 	lxcfsVolumeList, lxcfsMounts := lxcfsVolumes(intent.LXCFSDir)
@@ -192,7 +186,7 @@ func (runtime Runtime) workspaceBaseVolumes(intent WorkspacePodIntent) ([]corev1
 		})
 	}
 
-	return volumes, lxcfsMounts, usesHomeVolume, nil
+	return volumes, lxcfsMounts, usesHomeVolume
 }
 
 // WorkspacePod compiles a final Pod without post-construction platform rewrites.
@@ -211,10 +205,7 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		return runtime.darwinWorkspacePod(intent, rendered)
 	}
 
-	volumes, lxcfsMounts, usesHomeVolume, err := runtime.workspaceBaseVolumes(intent)
-	if err != nil {
-		return nil, err
-	}
+	volumes, lxcfsMounts, usesHomeVolume := runtime.workspaceBaseVolumes(intent)
 
 	var (
 		initContainers        []corev1.Container
@@ -333,12 +324,8 @@ func (runtime Runtime) WorkspacePod(intent WorkspacePodIntent) (*corev1.Pod, err
 		mounts = append(mounts, homeMount)
 	}
 
-	if intent.HotMountRoot != "" {
-		propagation := corev1.MountPropagationHostToContainer
-		mounts = append(mounts,
-			corev1.VolumeMount{Name: "hot-worktrees", MountPath: runtime.MountPath("/workspace"), MountPropagation: &propagation},
-			corev1.VolumeMount{Name: "hot-worktree-roots", MountPath: runtime.MountPath("/mnt/rc/worktrees"), MountPropagation: &propagation},
-		)
+	if intent.HotMountBus {
+		mounts = append(mounts, runtime.hotMountBusMounts()...)
 	}
 
 	mounts = append(mounts, slices.Clone(intent.AdditionalMounts)...)
@@ -544,6 +531,10 @@ func validateWorkspacePodIntent(osName corev1.OSName, intent WorkspacePodIntent)
 
 	if intent.HomeBlockVolume {
 		return errors.New("block-mode home volumes require a Linux runtime")
+	}
+
+	if intent.HotMountBus {
+		return errors.New("hot Worktree mounts require a Linux runtime")
 	}
 
 	if len(intent.AdditionalBlockMounts) > 0 {

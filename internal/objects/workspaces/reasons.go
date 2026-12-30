@@ -31,7 +31,6 @@ const (
 	ReasonMounting          = "Mounting"
 	ReasonUnmounting        = "Unmounting"
 	ReasonHotMountFailed    = "HotMountFailed"
-	ReasonHotMountCleanup   = "HotMountCleanup"
 	ReasonHotMountConflict  = "HotMountConflict"
 	ReasonHotUnmountBlocked = "HotUnmountBlocked"
 	ReasonDuplicateHotMount = "DuplicateHotMount"

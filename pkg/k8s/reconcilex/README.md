@@ -527,7 +527,7 @@ a write from an `Observe` step does not compile; `checkWritable` sees only the
 `Pass` write methods. Writes through `Client()` bypass the expectations of the
 Reconciler, so a helper that must read its own creates or adoptions back takes
 a small interface that the phase implements with the pass. The Workspace warm
-pool claim (`WarmPoolAccess`) and the hot-mount helper and cleanup Pods
+pool claim (`WarmPoolAccess`) and the hot-mount carrier Pods
 (`ChildAccess`) work this way. The other Workspace writes still use the raw
 client, and each carries a `NOTICE:` that says why a stale cache cannot make it
 create twice or delete the wrong object, or a `REVIEW:` where it can.

@@ -1105,19 +1105,19 @@ func TestWorkspaceReadinessTransientReasons(t *testing.T) {
 
 // ROOT CAUSE:
 //
-// workspaceReadinessTransient (now workspaces.ReadinessTransient) omitted HotMountCleanup, so `rcctl workspace unmount`
-// aborted with "runtime failed" as soon as the controller entered the transitional
-// HotMountCleanup phase while detaching a hot-mounted volume.
+// workspaceReadinessTransient (now workspaces.ReadinessTransient) omitted the
+// reason of a detaching hot mount, so `rcctl workspace unmount` aborted with
+// "runtime failed" as soon as the controller entered that transitional phase.
 //
-// Treating HotMountCleanup as transient keeps waitWorkspaceGenerationReady polling
+// Treating Unmounting as transient keeps waitWorkspaceGenerationReady polling
 // until the Workspace transitions back to Ready=True.
 func TestWaitWorkspaceGenerationReady(t *testing.T) {
 	t.Parallel()
 
-	t.Run("treats HotMountCleanup as transient and waits until Ready", func(t *testing.T) {
+	t.Run("treats Unmounting as transient and waits until Ready", func(t *testing.T) {
 		t.Parallel()
 
-		assert.True(t, workspaceclient.ReadinessTransient("HotMountCleanup"), "expected HotMountCleanup to be transient")
+		assert.True(t, workspaceclient.ReadinessTransient("Unmounting"), "expected Unmounting to be transient")
 
 		scheme := runtime.NewScheme()
 		require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
@@ -1134,7 +1134,7 @@ func TestWaitWorkspaceGenerationReady(t *testing.T) {
 						Type:               workspacesv1alpha1.WorkspaceConditionReady,
 						Status:             metav1.ConditionFalse,
 						ObservedGeneration: 2,
-						Reason:             "HotMountCleanup",
+						Reason:             "Unmounting",
 						Message:            "detaching hot-mounted volume",
 					},
 				},
@@ -1151,7 +1151,7 @@ func TestWaitWorkspaceGenerationReady(t *testing.T) {
 
 		select {
 		case err := <-done:
-			require.FailNowf(t, "unexpected early exit", "waitWorkspaceGenerationReady failed during transient HotMountCleanup: %v", err)
+			require.FailNowf(t, "unexpected early exit", "waitWorkspaceGenerationReady failed during transient Unmounting: %v", err)
 		default:
 		}
 

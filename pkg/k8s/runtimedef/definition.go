@@ -97,6 +97,11 @@ func (d *Definition) LXCFSSupported() bool {
 	return d != nil && d.Capabilities != nil && d.Capabilities.Storage != nil && d.Capabilities.Storage.LXCFS.IsSupported()
 }
 
+// HotMountSupported reports whether Worktree hot mounts are supported.
+func (d *Definition) HotMountSupported() bool {
+	return d != nil && d.Capabilities != nil && d.Capabilities.Storage != nil && d.Capabilities.Storage.HotMount.IsSupported()
+}
+
 // ApplyOverride returns a deep-copied Definition with all configured fields from
 // override applied on top of d. Setting a oneof union replaces that entire union.
 func (d *Definition) ApplyOverride(override Definition) Definition {
@@ -158,6 +163,10 @@ func (c *StorageCapability) applyOverride(src *StorageCapability) {
 
 	if src.LXCFS != nil && src.LXCFS.Supported != nil {
 		c.LXCFS = src.LXCFS.DeepCopy()
+	}
+
+	if src.HotMount != nil && src.HotMount.Supported != nil {
+		c.HotMount = src.HotMount.DeepCopy()
 	}
 }
 

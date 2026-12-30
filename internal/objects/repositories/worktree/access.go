@@ -93,8 +93,8 @@ func (g MountAccess) Store(key client.ObjectKey, uid types.UID) holdset.Annotati
 	}
 }
 
-// Admit records holder before owner creates any runtime, hot-mount helper or
-// Job that uses the Worktree. The captured UID, generation and claim prevent a
+// Admit records holder before owner creates any runtime, hot-mount carrier,
+// or Job that uses the Worktree. The captured UID, generation and claim prevent a
 // stale observation from admitting against changed storage; a DELETE or Close
 // racing this patch changes resourceVersion, so the retry observes the fence.
 // A refused result still reports Held when holder already holds its mode.

@@ -660,6 +660,8 @@ defaults:
 						Runtime: managerconfig.RuntimeConfig{
 							RCKubeImage:       testRCKubeImage,
 							PodLevelResources: new(false),
+							// The warm Pods of the fixture have the bus.
+							HotMounts: new(true),
 						},
 					}, cfg, "rv-1")
 					check.NoError(err)

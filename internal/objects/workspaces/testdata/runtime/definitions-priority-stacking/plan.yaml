@@ -12,6 +12,8 @@ definition:
         resizeBehavior:
           inPlace: {}
     storage:
+      hotMount:
+        supported: true
       lxcfs:
         supported: true
       volume:
@@ -47,7 +49,7 @@ resolution:
   runtime:
     definition:
       name: aa-high-priority
-    fingerprint: 1726f3f09ef07187be91dffefb2c862ff363f0429a925c3a049bee54db7bf639
+    fingerprint: 8f20b89bcc14cf7e13e51a484da2d89f1eda6cc691b835118f1ad7020456364f
 resourcePlan:
   resources: {}
 useBlockDocker: false

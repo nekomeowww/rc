@@ -45,6 +45,9 @@ func buildManagerConfigStore(mutate ...func(*managerconfig.ManagerConfig)) (*man
 	overlay := managerconfig.ManagerConfig{
 		Runtime: managerconfig.RuntimeConfig{
 			RunnerImage: DefaultRunnerImage,
+			// The Helm chart turns hot mounts on together with rc-node, its
+			// default, so tests run that way unless a mutation turns them off.
+			HotMounts: new(true),
 		},
 	}
 

@@ -11,6 +11,8 @@ data:
       rcKubeImage: ghcr.io/nekomeowww/rc/rc-kube:0.52.2
       envToolsImage: ghcr.io/nekomeowww/rc/env-tools:0.52.2
       podLevelResources: true
+      # Turn on only when rc-node runs on every node that runs Linux Workspaces.
+      hotMounts: true
       # Omit lxcfsDir on clusters that only run Kata or gVisor nodes.
       lxcfsDir: /var/lib/lxcfs
     lifecycle:

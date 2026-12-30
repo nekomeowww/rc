@@ -67,7 +67,6 @@ var transientReasons = []string{
 	workspaceobj.ReasonStopping,
 	workspaceobj.ReasonMounting,
 	workspaceobj.ReasonUnmounting,
-	workspaceobj.ReasonHotMountCleanup,
 	workspaceobj.ReasonWorktreeNotReady,
 	workspaceobj.ReasonRepositoryNotReady,
 	workspaceobj.ReasonEnvironmentNotReady,

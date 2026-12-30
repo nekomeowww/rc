@@ -1,4 +1,5 @@
 runtime:
+  hotMounts: true
   runnerImage: registry.example.com/rc/runner:golden
   rcKubeImage: registry.example.com/rc/rc-kube:golden
   envToolsImage: registry.example.com/rc/env-tools:golden

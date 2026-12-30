@@ -25,6 +25,7 @@ var fieldsRuntimeConfig = struct {
 	RCKubeImage         cfv.Field[RuntimeConfig, string]
 	EnvToolsImage       cfv.Field[RuntimeConfig, string]
 	PodLevelResources   cfv.Field[RuntimeConfig, bool]
+	HotMounts           cfv.Field[RuntimeConfig, bool]
 }{
 	RunnerImage:         cfvalutils.NonEmpty("runnerImage", func(c RuntimeConfig) string { return c.RunnerImage }),
 	WindowsRunnerImage:  cfvalutils.NonEmpty("windowsRunnerImage", func(c RuntimeConfig) string { return c.WindowsRunnerImage }),
@@ -34,6 +35,7 @@ var fieldsRuntimeConfig = struct {
 	RCKubeImage:         cfvalutils.NonEmpty("rcKubeImage", func(c RuntimeConfig) string { return c.RCKubeImage }),
 	EnvToolsImage:       cfvalutils.NonEmpty("envToolsImage", func(c RuntimeConfig) string { return c.EnvToolsImage }),
 	PodLevelResources:   cfvalutils.Optional("podLevelResources", func(c RuntimeConfig) *bool { return c.PodLevelResources }),
+	HotMounts:           cfvalutils.Optional("hotMounts", func(c RuntimeConfig) *bool { return c.HotMounts }),
 }
 
 func resolveRuntimeConfig[S any](layers cfval.Resolver[S, RuntimeConfig]) RuntimeConfig {
@@ -47,6 +49,7 @@ func resolveRuntimeConfig[S any](layers cfval.Resolver[S, RuntimeConfig]) Runtim
 		RCKubeImage:         layers.Resolve(fields.RCKubeImage).ToValue(),
 		EnvToolsImage:       layers.Resolve(fields.EnvToolsImage).ToValue(),
 		PodLevelResources:   layers.Resolve(fields.PodLevelResources).ToPtr(),
+		HotMounts:           layers.Resolve(fields.HotMounts).ToPtr(),
 	}
 }
 
@@ -54,6 +57,9 @@ func cloneRuntimeConfig(in RuntimeConfig) RuntimeConfig {
 	out := in
 	if in.PodLevelResources != nil {
 		out.PodLevelResources = new(*in.PodLevelResources)
+	}
+	if in.HotMounts != nil {
+		out.HotMounts = new(*in.HotMounts)
 	}
 
 	return out

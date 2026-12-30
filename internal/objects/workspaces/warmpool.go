@@ -188,6 +188,12 @@ func (cfg ReconciledManagerConfig) WarmRuntimeHash(rtPlan *PlannedRuntimeDefinit
 		DockerBlock       bool
 		DockerLazy        bool
 		DockerMirror      string
+		// HotMountsOff says the runtime supports hot mounts but the manager
+		// config switch runtime.hotMounts is off. A warm Pod keeps the bus it was created with, so a
+		// flip recycles idle warm Pods instead of handing a Workspace a Pod
+		// whose bus disagrees with its plan. It is omitted when the switch
+		// is on, so turning it on keeps the key of existing warm Pods.
+		HotMountsOff bool `json:"hotMountsOff,omitempty"`
 	}{
 		RCKubeImage:       cfg.RCKubeImage().ToValue(),
 		Placement:         rtPlan.Placement,
@@ -196,6 +202,7 @@ func (cfg ReconciledManagerConfig) WarmRuntimeHash(rtPlan *PlannedRuntimeDefinit
 		LXCFSDir:          lxcfsDir,
 		Fingerprint:       rtPlan.Resolution.Plan.Fingerprint,
 		DockerEnabled:     dockerEnabled,
+		HotMountsOff:      rtPlan.Definition.HotMountSupported() && !rtPlan.UseHotMounts,
 	}
 
 	if dockerEnabled {

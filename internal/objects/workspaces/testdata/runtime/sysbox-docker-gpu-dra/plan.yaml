@@ -12,6 +12,8 @@ definition:
         resizeBehavior:
           rebuild: {}
     storage:
+      hotMount:
+        supported: true
       lxcfs:
         supported: false
       volume:
@@ -43,7 +45,7 @@ resolution:
       name: docker
     - mode: HostDevice
       name: gpu
-    fingerprint: c4817fd15b3af2b9b31d5404533825cf47f0ef1f77243c790019f99e411915da
+    fingerprint: 6fe05b1fcd3c2fb85e645a55c324c4896683760b16241353ce9c0d9a8f4d16bd
 resourcePlan:
   claimsHash: a4252abb9d6186e4ba9017593aaf34397f2533627e249015f7d1a9456af5c8c4
   containerClaims:

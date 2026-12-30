@@ -38,6 +38,8 @@ type runtimePreset struct {
 //     https://github.com/kata-containers/kata-containers/blob/3.16.0/docs/how-to/how-to-use-k8s-with-kata-containers.md
 //   - gVisor nvproxy GPU support:
 //     https://github.com/google/gvisor/blob/release-20250407.0/g3doc/user_guide/gpu.md
+//   - Worktree hot mounts on runc, Sysbox, gVisor, and Kata (HotMount):
+//     docs/adr/0018-hot-mount-worktrees-through-a-node-plugin.md, "Runtimes"
 var defaultRuntimePresets = []runtimePreset{
 	{
 		prefixes: []string{"sysbox"},
@@ -57,8 +59,9 @@ var defaultRuntimePresets = []runtimePreset{
 						Memory: &ResourceResizeCapability{ResizeBehavior: NewResourceResizeBehaviorRebuild()},
 					},
 					Storage: &StorageCapability{
-						Volume: NewStorageVolumeCapability(corev1.PersistentVolumeFilesystem),
-						LXCFS:  NewToggleCapability(false),
+						Volume:   NewStorageVolumeCapability(corev1.PersistentVolumeFilesystem),
+						LXCFS:    NewToggleCapability(false),
+						HotMount: NewToggleCapability(true),
 					},
 				},
 			}
@@ -79,8 +82,9 @@ var defaultRuntimePresets = []runtimePreset{
 						Memory: &ResourceResizeCapability{ResizeBehavior: NewResourceResizeBehaviorRebuild()},
 					},
 					Storage: &StorageCapability{
-						Volume: NewStorageVolumeCapability(corev1.PersistentVolumeFilesystem, corev1.PersistentVolumeBlock),
-						LXCFS:  NewToggleCapability(false),
+						Volume:   NewStorageVolumeCapability(corev1.PersistentVolumeFilesystem, corev1.PersistentVolumeBlock),
+						LXCFS:    NewToggleCapability(false),
+						HotMount: NewToggleCapability(true),
 					},
 				},
 			}
@@ -101,8 +105,9 @@ var defaultRuntimePresets = []runtimePreset{
 						Memory: &ResourceResizeCapability{ResizeBehavior: NewResourceResizeBehaviorRebuild()},
 					},
 					Storage: &StorageCapability{
-						Volume: NewStorageVolumeCapability(corev1.PersistentVolumeFilesystem),
-						LXCFS:  NewToggleCapability(false),
+						Volume:   NewStorageVolumeCapability(corev1.PersistentVolumeFilesystem),
+						LXCFS:    NewToggleCapability(false),
+						HotMount: NewToggleCapability(true),
 					},
 				},
 			}
@@ -134,8 +139,9 @@ func ResolveDefault(runtimeClassName string) Definition {
 				Memory: &ResourceResizeCapability{ResizeBehavior: NewResourceResizeBehaviorInPlace()},
 			},
 			Storage: &StorageCapability{
-				Volume: NewStorageVolumeCapability(corev1.PersistentVolumeFilesystem, corev1.PersistentVolumeBlock),
-				LXCFS:  NewToggleCapability(true),
+				Volume:   NewStorageVolumeCapability(corev1.PersistentVolumeFilesystem, corev1.PersistentVolumeBlock),
+				LXCFS:    NewToggleCapability(true),
+				HotMount: NewToggleCapability(true),
 			},
 		},
 	}

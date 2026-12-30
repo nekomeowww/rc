@@ -92,14 +92,6 @@ func (ws *Workspace) UsesHomePVC() bool {
 	return !ws.IsDarwin() && !ws.IsHyperVVM()
 }
 
-func (ws *Workspace) RunnerImage() string {
-	if ws.Plan == nil {
-		return ""
-	}
-
-	return ws.Plan.ManagerConfig.HotMountImage
-}
-
 func (ws *Workspace) HomeBound() bool {
 	return ws.Home != nil && homepvcs.IsBound(ws.Home)
 }

@@ -99,6 +99,10 @@ managerConfig:
       # Set to true on Kubernetes >= 1.35 with PodLevelResources enabled to let
       # runtime and sidecar containers share a single Pod-level cgroup budget.
       podLevelResources: false
+      # hotMounts defaults to rcNode.enabled. Set it only when rc-node is
+      # deployed another way (true) or to keep static Worktree mounts while
+      # rc-node runs (false).
+      # hotMounts: true
     lifecycle:
       workspaceStartTimeout: 1h
       temporaryWorkspaceStartTimeout: 15m
@@ -327,8 +331,14 @@ dataPlaneGateway:
 # hotmounts.workspaces.rc.ayaka.io CSI driver with kubelet and mounts
 # Worktrees into running Linux Workspace Pods. It needs Linux 5.12 or later
 # on the nodes, and the cluster must allow inline CSI volumes of the driver.
+# rc-node must run on every node that runs Linux Workspaces: a Workspace Pod
+# scheduled to a node without rc-node stays in ContainerCreating, because
+# kubelet cannot set up its hot-mount bus.
 rcNode:
-  # Render the rc-node DaemonSet, its CSIDriver object, and its RBAC.
+  # Render the rc-node DaemonSet, its CSIDriver object, and its RBAC. It also
+  # sets managerConfig.config.runtime.hotMounts unless the values set it, so
+  # with false Workspace Pods get no hot-mount bus and Worktree mounts are
+  # static Pod volumes.
   enabled: true
   image:
     # Full image reference. rc-node ships in the rc-kube image, so empty uses

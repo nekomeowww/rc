@@ -55,9 +55,12 @@ type runtimeDefinitionInput struct {
 	GPU          managerconfig.GPUConfig
 	// DataPlane is the manager config of the Data Plane. Its signer selects
 	// the dataPlane Feature mode when DataPlaneEnabled is set.
-	DataPlane          managerconfig.DataPlaneConfig
-	HomeVolume         homeVolumeInput
-	DataPlaneEnabled   bool
+	DataPlane        managerconfig.DataPlaneConfig
+	HomeVolume       homeVolumeInput
+	DataPlaneEnabled bool
+	// HotMounts is the manager config switch runtime.hotMounts: whether
+	// rc-node serves the hot-mount bus on the nodes.
+	HotMounts          bool
 	RuntimeDefinitions []configsv1alpha1.RuntimeDefinition
 	// Current is what the workload has now: whether it has a Pod and the
 	// Resolved Runtime it recorded. Warm pools leave it empty.
@@ -82,7 +85,8 @@ type PlannedRuntimeDefinition struct {
 	HostUsers  *bool
 	UseLXCFS   bool
 	// UseHotMounts says the runtime receives Worktree hot mounts through the
-	// rc node plugin bus (ADR 0018). Without it, Worktree mounts are static
+	// rc node plugin bus (ADR 0018): the runtime supports them and the
+	// manager config turns them on. Without it, Worktree mounts are static
 	// Pod volumes.
 	UseHotMounts   bool
 	HomeVolume     homeVolumePlan
@@ -126,7 +130,8 @@ func (plan *PlannedRuntimeDefinition) DecidedGPUMode() runtimedef.GPUMode {
 }
 
 // HotMountsEnabled reports whether the Workspace receives Worktree hot
-// mounts: it runs on Linux and its runtime supports them.
+// mounts: it runs on Linux, its runtime supports them, and the manager
+// config turns them on.
 func (resolved *ResolvedWorkspace) HotMountsEnabled() bool {
 	return resolved.Runtime.OS() == corev1.Linux && lo.FromPtr(resolved.RuntimeDef).UseHotMounts
 }
@@ -219,10 +224,16 @@ func ResolveRuntimePlan(in runtimeDefinitionInput) (*PlannedRuntimeDefinition, e
 		Placement:        placement,
 		HostUsers:        pod.HostUsers,
 		UseLXCFS:         def.LXCFSSupported(),
-		UseHotMounts:     def.HotMountSupported(),
-		HomeVolume:       home,
-		UseBlockDocker:   in.Docker != nil && in.Docker.UseBlockVolume() && def.SupportsVolumeMode(corev1.PersistentVolumeBlock) && runtimedef.DockerMode(dockerMode) != runtimedef.DockerModeUnprivileged,
-		DockerMode:       runtimedef.DockerMode(dockerMode),
+		// NOTICE: the switch is not part of the Resolved Runtime fingerprint,
+		// so turning it on or off does not replace running Pods. A Pod keeps
+		// the bus it was created with; a Workspace that mounts Worktrees
+		// still gets a new Workspace Plan fingerprint, because its mounts move
+		// between static Pod volumes and hot mounts, and is replaced under
+		// the update policy.
+		UseHotMounts:   in.HotMounts && def.HotMountSupported(),
+		HomeVolume:     home,
+		UseBlockDocker: in.Docker != nil && in.Docker.UseBlockVolume() && def.SupportsVolumeMode(corev1.PersistentVolumeBlock) && runtimedef.DockerMode(dockerMode) != runtimedef.DockerModeUnprivileged,
+		DockerMode:     runtimedef.DockerMode(dockerMode),
 	}, nil
 }
 
@@ -410,6 +421,7 @@ func (cfg ReconciledManagerConfig) RuntimeInput(defs []configsv1alpha1.RuntimeDe
 		RuntimeDefinitions: defs,
 		GPU:                cfg.Effective.GPU,
 		DataPlane:          cfg.Effective.DataPlane,
+		HotMounts:          cfg.HotMounts(),
 	}
 	if cfg.DockerEnabled().ToValue() {
 		in.Docker = &cfg.Docker

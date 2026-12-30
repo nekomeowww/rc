@@ -1,0 +1,7 @@
+# This patch turns on Worktree hot mounts (runtime.hotMounts), because this
+# overlay deploys rc-node (../rc-node), which serves the hot-mount bus on every
+# Linux node. Drop it together with ../rc-node: a Workspace Pod with the bus
+# stays in ContainerCreating on a node without rc-node.
+- op: add
+  path: /spec/template/spec/containers/0/args/-
+  value: --enable-hot-mounts

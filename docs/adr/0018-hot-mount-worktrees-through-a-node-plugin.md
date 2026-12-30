@@ -50,7 +50,12 @@ keeps that Pod and moves everything privileged out of the namespace.
 The CSI driver name is proposed as `hotmounts.rc.ayaka.io`, with
 `volumeLifecycleModes: [Ephemeral]` and `podInfoOnMount: true`. The bus is
 keyed by the Pod UID, not the Workspace UID, so every Linux Workspace Pod gets
-it, including WorkspaceWarmPool Pods.
+it, including WorkspaceWarmPool Pods, when its runtime supports hot mounts
+and the manager config switch `runtime.hotMounts` is on. kubelet cannot start
+a Pod with the bus on a node without `rc-node`, so the switch defaults to off
+and the Helm chart sets it from `rcNode.enabled`; `rc-node` must then run on
+every node that runs Linux Workspaces. With the switch off, Worktree mounts
+are static Pod volumes.
 
 ### The bus is a CSI volume, not an emptyDir
 
@@ -167,7 +172,8 @@ while the guest still uses it shuts the file system down uncleanly.
 ### Runtimes
 
 A new hot-mount capability in RuntimeDefinition presets records support, so an
-operator can turn hot mounts off:
+operator can turn hot mounts off for one runtime (`runtime.hotMounts` turns
+them off for the cluster):
 
 | Runtime | Hot mounts | Extra work in `rc-node` |
 | --- | --- | --- |

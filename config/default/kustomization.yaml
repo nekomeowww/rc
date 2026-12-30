@@ -42,6 +42,10 @@ patches:
 - path: manager_metrics_patch.yaml
   target:
     kind: Deployment
+# rc-node serves the hot-mount bus, so the manager may add it to Workspace Pods.
+- path: manager_hot_mounts_patch.yaml
+  target:
+    kind: Deployment
 
 # Uncomment the patches line if you enable Metrics and CertManager
 # [METRICS-WITH-CERTS] To enable metrics protected with certManager, uncomment the following line.

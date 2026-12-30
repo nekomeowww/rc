@@ -119,7 +119,15 @@ binary rule for `cmd/rc-node`.
 
 - `internal/k8s/podspec`: replace `HotMountRoot` and its `hostPath` volumes
   with the two bus volumes on every Linux Workspace Pod, including
-  WorkspaceWarmPool Pods.
+  WorkspaceWarmPool Pods, whose runtime supports hot mounts while the
+  manager config switch `runtime.hotMounts` (flag `--enable-hot-mounts`) is
+  on. The switch defaults to off, because kubelet cannot start a Pod with
+  the bus on a node without rc-node; the Helm chart sets it from
+  `rcNode.enabled`, and `config/default` turns it on next to `config/rc-node`.
+  With it off, Worktree mounts are static Pod volumes and `MountsReady` says
+  so. `WarmRuntimeHash` keys on it, so a flip recycles idle warm Pods; it is
+  not part of the Resolved Runtime fingerprint, so a flip does not replace
+  running Pods that mount no Worktree.
 - Carrier planning and Pod building replace the helper and cleanup Pods
   (`internal/objects/workspaces/hot_mount.go`, `internal/models/hotmountpods`).
   One carrier per Workspace for `ReadWriteOnce` and `ReadWriteMany` claims;

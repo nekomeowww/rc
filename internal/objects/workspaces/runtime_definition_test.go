@@ -386,6 +386,38 @@ func TestPlanRuntimeDefinition(t *testing.T) {
 		assert.Equal(t, map[string]string{"node-pool": "win"}, plan.Placement.NodeSelector)
 		require.Len(t, plan.Placement.Tolerations, 1)
 	})
+
+	// ROOT CAUSE:
+	//
+	// ResolveRuntimePlan set UseHotMounts from the runtime's HotMount
+	// capability alone, and every built-in preset declares it. So every Linux
+	// Workspace and warm Pod got the inline CSI volumes of the hot-mount bus,
+	// and on a cluster without rc-node kubelet could not find the CSI driver
+	// and left every Pod in ContainerCreating.
+	//
+	// The plan now also needs the manager config switch runtime.hotMounts,
+	// which the Helm chart turns on together with rc-node.
+	t.Run("uses hot mounts only when the manager config turns them on", func(t *testing.T) {
+		t.Parallel()
+
+		for _, runtimeClass := range []string{"", testSysboxRuntimeClass, sandboxClass, testKataRuntimeClass} {
+			in := runtimeDefinitionInput{
+				OS:          corev1.Linux,
+				EvalContext: managerconfig.EvalContext{RuntimeClass: runtimeClass},
+			}
+
+			off, err := PlanRuntimeDefinition(in)
+			require.NoError(t, err)
+			assert.True(t, off.Definition.HotMountSupported(), "the %q preset supports hot mounts", runtimeClass)
+			assert.False(t, off.UseHotMounts, "no bus without rc-node on %q", runtimeClass)
+
+			in.HotMounts = true
+			on, err := PlanRuntimeDefinition(in)
+			require.NoError(t, err)
+			assert.True(t, on.UseHotMounts, "the bus with rc-node on %q", runtimeClass)
+			assert.Equal(t, off.RuntimeFingerprint(), on.RuntimeFingerprint(), "the switch does not change the Resolved Runtime of %q", runtimeClass)
+		}
+	})
 }
 
 func TestPlanHomeVolume(t *testing.T) {

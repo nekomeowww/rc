@@ -93,6 +93,7 @@ func BuildExplicitOverlay(fs *pflag.FlagSet, opts Options) (managerconfig.Manage
 			RCKubeImage:         flag.value("rc-kube-image", opts.Runtime.RCKubeImage),
 			EnvToolsImage:       flag.value("env-tools-image", opts.Runtime.EnvToolsImage),
 			PodLevelResources:   flag.pointer("enable-pod-level-resources", opts.Runtime.PodLevelResources),
+			HotMounts:           flag.pointer("enable-hot-mounts", opts.Runtime.HotMounts),
 		},
 		GPU: managerconfig.GPUConfig{
 			Resource:       flag.value("gpu-resource", opts.GPU.Resource),

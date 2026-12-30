@@ -46,6 +46,7 @@
 | `runtime.rcKubeImage` | string | `ghcr.io/nekomeowww/rc/rc-kube:<release>`（开发构建为 `latest`） | `--rc-kube-image` | 通过 <KubernetesImageVolume /> 挂载以向 Linux Pod 注入 `rc-kube` 与 `tini` 的镜像。 |
 | `runtime.envToolsImage` | string | `ghcr.io/nekomeowww/rc/env-tools:<release>`（开发构建为 `latest`） | `--env-tools-image` | 挂载至 <RcWorkspaceEnvironment /> 构建 Pod 的工具镜像。 |
 | `runtime.podLevelResources` | bool | `false` | `--enable-pod-level-resources` | 在 Workspace Pod 上写入 Pod 级 `spec.resources`，使运行时与 sidecar 共享 Pod 资源配额（需 Kubernetes 支持 Pod 级资源）。 |
+| `runtime.hotMounts` | bool | `false`（Helm chart 按 `rcNode.enabled` 设置） | `--enable-hot-mounts` | 为运行时支持 Worktree 热挂载的 Linux Workspace Pod 加入 `rc-node` 的热挂载总线（[ADR 0018](../../../adr/0018-hot-mount-worktrees-through-a-node-plugin.md)）。只有当 `rc-node` 运行在每个运行 Linux Workspace 的节点上时才开启：没有 `rc-node` 的节点上，kubelet 无法启动带总线的 Pod。关闭时，Worktree 挂载为静态 Pod 卷。 |
 
 若节点未运行 LXCFS 却设置了 `lxcfsDir`，kubelet 会报 `FailedMount`；可通过 [`rollouts.lxcfsDir`](#rollouts) 按运行时关闭。
 

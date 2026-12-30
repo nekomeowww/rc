@@ -168,13 +168,14 @@ func TestStartupInputs(t *testing.T) {
 
 	fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
 	opts.AddFlags(fs)
-	require.NoError(t, fs.Parse([]string{"--enable-pod-level-resources=false", "--docker-lazy=false", "--needy-kvm-group=0"}))
+	require.NoError(t, fs.Parse([]string{"--enable-pod-level-resources=false", "--enable-hot-mounts", "--docker-lazy=false", "--needy-kvm-group=0"}))
 	flags, err := BuildExplicitOverlay(fs, opts)
 	require.NoError(t, err)
 
 	env := archiveEnvironment(archiveobj.Config{})
 	check := assert.New(t)
 	check.Equal(new(false), flags.Runtime.PodLevelResources)
+	check.Equal(new(true), flags.Runtime.HotMounts)
 	check.Equal(new(false), flags.Docker.Lazy)
 	check.Equal(new(int64(0)), flags.Needy.KVMGroup)
 	check.Nil(flags.Docker.DefaultStorage)

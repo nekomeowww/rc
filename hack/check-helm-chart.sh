@@ -79,6 +79,23 @@ expect "removes the default affinity with null" \
 expect "uses an explicit rc-node image" \
 	'image: "registry.example.com/rc/rc-kube:test"' 1 --set rcNode.image.reference=registry.example.com/rc/rc-kube:test
 
+# The manager adds the hot-mount bus to Workspace Pods only with
+# runtime.hotMounts, which follows rcNode.enabled unless the values set it.
+expect "turns hot mounts on with rc-node by default" \
+	'^      hotMounts: true$' 1
+expect "turns hot mounts off without rc-node" \
+	'^      hotMounts: false$' 1 --set rcNode.enabled=false
+expect "keeps an explicit hotMounts without rc-node" \
+	'^      hotMounts: true$' 1 --set rcNode.enabled=false --set managerConfig.config.runtime.hotMounts=true
+expect "keeps an explicit hotMounts with rc-node" \
+	'^      hotMounts: false$' 1 --set managerConfig.config.runtime.hotMounts=false
+expect "passes hot mounts as a flag without the ConfigMap" \
+	'^            - --enable-hot-mounts$' 1 --set managerConfig.enabled=false
+expect "passes no hot-mount flag with the ConfigMap" \
+	'--enable-hot-mounts' 0
+expect "passes no hot-mount flag without rc-node" \
+	'--enable-hot-mounts' 0 --set managerConfig.enabled=false --set rcNode.enabled=false
+
 if ((failures > 0)); then
 	echo "${failures} Helm chart check(s) failed" >&2
 	exit 1

@@ -950,6 +950,82 @@ func TestMountsPhase(t *testing.T) {
 		assert.Equal(t, reasonMounted, observed.Reason())
 	})
 
+	// ROOT CAUSE:
+	//
+	// Every Linux Workspace Pod got the hot-mount bus whenever its runtime
+	// supported hot mounts, so on a cluster without rc-node kubelet could not
+	// set up the bus and the Pod stayed in ContainerCreating.
+	//
+	// With runtime.hotMounts off, the Pod gets no bus, its Worktree mounts
+	// are static Pod volumes, and MountsReady says so.
+	t.Run("mounts Worktrees as static Pod volumes when hot mounts are off", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := t.Context()
+		scheme := newTestScheme(t)
+
+		worktree := &repositoriesv1alpha1.Worktree{
+			Name: "static-worktree", Namespace: testNamespace, UID: types.UID("static-worktree-uid"),
+			Status: repositoriesv1alpha1.WorktreeStatus{
+				VolumeClaimName: "static-worktree", WorktreePath: repositoryRootMountPath,
+				Conditions: []metav1.Condition{{Type: repositoriesv1alpha1.WorktreeConditionReady, Status: metav1.ConditionTrue, Reason: auditTestReadyReason}},
+			},
+		}
+		ws := &workspacesv1alpha1.Workspace{
+			Name: "static-workspace", Namespace: testNamespace, UID: types.UID("static-workspace-uid"),
+			Spec: workspacesv1alpha1.WorkspaceSpec{
+				Image:   testRunnerImage,
+				Storage: &workspacesv1alpha1.PersistentStorageSpec{StorageClassName: testStorageClass, Size: resource.MustParse("20Gi")},
+				Mounts: []workspacesv1alpha1.WorkspaceMount{{
+					Name: "static", Path: "static", WorktreeRef: &workspacesv1alpha1.LocalReference{Name: worktree.Name},
+				}},
+			},
+		}
+		home := &corev1.PersistentVolumeClaim{
+			Name: ws.Name, Namespace: ws.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: ws.UID, Controller: new(true)}},
+			Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
+		}
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).
+			WithStatusSubresource(ws, home, worktree, &corev1.Pod{}, &workspacesv1alpha1.WorkspaceExec{}).
+			WithObjects(ws, home, worktree).WithIndex(&workspacesv1alpha1.WorkspaceExec{}, executionTargetIndex, executionTargetNames).WithIndex(newWorktreeIndexObject(), worktreeHolderIndexName, worktreeHolderNames).WithIndex(newLeaseIndexObject(), repositoryHolderIndexName, repositoryHolderNames).Build()
+		store := newTestManagerConfigStore(t, func(cfg *managerconfig.ManagerConfig) {
+			cfg.Runtime.HotMounts = new(false)
+		})
+		reconciler := &WorkspaceReconciler{Client: kubeClient, APIReader: kubeClient, Scheme: scheme, Config: store}
+		key := client.ObjectKeyFromObject(ws)
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+
+		runtimePod := new(corev1.Pod)
+		require.NoError(t, kubeClient.Get(ctx, key, runtimePod))
+		assert.False(t, slices.ContainsFunc(runtimePod.Spec.Volumes, func(volume corev1.Volume) bool {
+			return volume.CSI != nil && volume.CSI.Driver == hotmount.DriverName
+		}), "no bus without rc-node")
+		assert.True(t, slices.ContainsFunc(runtimePod.Spec.Volumes, func(volume corev1.Volume) bool {
+			return volume.PersistentVolumeClaim != nil && volume.PersistentVolumeClaim.ClaimName == worktree.Status.VolumeClaimName
+		}), "the Worktree is a static Pod volume")
+		assert.Empty(t, runtimePod.Annotations[hotmount.DesiredAnnotation], "no desired hot mounts")
+
+		runtimePod.Spec.NodeName = auditTestNodeName
+		require.NoError(t, kubeClient.Update(ctx, runtimePod))
+		runtimePod.Status.Phase = corev1.PodRunning
+		runtimePod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+		require.NoError(t, kubeClient.Status().Update(ctx, runtimePod))
+
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.NoError(t, err)
+		require.NoError(t, kubeClient.Get(ctx, key, ws))
+		mounts := meta.FindStatusCondition(ws.Status.Conditions, workspacesv1alpha1.WorkspaceConditionMountsReady)
+		require.NotNil(t, mounts)
+		assert.Equal(t, metav1.ConditionTrue, mounts.Status)
+		assert.Equal(t, reasonMounted, mounts.Reason)
+		assert.Contains(t, mounts.Message, "runtime.hotMounts")
+
+		carriers := new(corev1.PodList)
+		require.NoError(t, kubeClient.List(ctx, carriers, client.InNamespace(ws.Namespace)))
+		assert.Len(t, carriers.Items, 1, "no carrier Pod next to the runtime Pod")
+	})
+
 	t.Run("waits for the plan before the Home is observed", func(t *testing.T) {
 		t.Parallel()
 

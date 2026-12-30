@@ -17,6 +17,7 @@ limitations under the License.
 package warmpoolctrl
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -32,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/common/hotmount"
 	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/internal/managerconfig"
@@ -235,5 +237,91 @@ defaults:
 		require.NoError(t, err)
 		assert.Equal(t, warmManifest, manifestArg(t, pod, podmanifest.RuntimeContainerName), "%s renders the warm Pod's manifest", name)
 		assert.Equal(t, warmManifest, manifestArg(t, pod, podspec.DockerContainerName), name)
+	}
+}
+
+// ROOT CAUSE:
+//
+// createReplica added the hot-mount bus whenever the pool's runtime
+// supported hot mounts, so on a cluster without rc-node every warm Pod
+// stayed in ContainerCreating, and WarmRuntimeHash did not tell a Pod with
+// the bus from one without it.
+//
+// The bus now follows the manager config switch runtime.hotMounts, and a
+// Workspace claims only a warm Pod made with the same switch.
+func TestCreateReplicaHotMountBus(t *testing.T) {
+	t.Parallel()
+
+	config := func(hotMounts bool) *managerconfig.Store {
+		store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, []byte(`
+runtime:
+  runnerImage: example.com/rc-runner:v1
+  rcKubeImage: example.com/rc-kube:v1
+  hotMounts: `+strconv.FormatBool(hotMounts)+`
+`), "rv-1")
+		require.NoError(t, err)
+
+		return store
+	}
+
+	for _, hotMounts := range []bool{true, false} {
+		t.Run("hotMounts "+strconv.FormatBool(hotMounts), func(t *testing.T) {
+			t.Parallel()
+
+			pool := &workspacesv1alpha1.WorkspaceWarmPool{
+				Name:       "pool-hot-mounts",
+				Namespace:  testNamespace,
+				UID:        "pool-hot-mounts-uid",
+				Generation: 1,
+				Spec: workspacesv1alpha1.WorkspaceWarmPoolSpec{
+					Replicas: 1,
+					Storage:  workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
+				},
+			}
+			scheme := workspacetest.NewScheme(t)
+			cli := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(pool).WithObjects(pool).Build()
+			reconciler := &WorkspaceWarmPoolReconciler{Client: cli, APIReader: cli, Scheme: scheme, Config: config(hotMounts)}
+
+			_, err := reconciler.Reconcile(t.Context(), ctrl.Request{Namespace: testNamespace, Name: pool.Name})
+			require.NoError(t, err)
+
+			pods := new(corev1.PodList)
+			require.NoError(t, cli.List(t.Context(), pods, client.InNamespace(testNamespace), client.MatchingLabels{warmpods.PoolNameLabel: pool.Name}))
+			require.Len(t, pods.Items, 1)
+
+			warmPod := &pods.Items[0]
+			assert.Equal(t, hotMounts, lo.ContainsBy(warmPod.Spec.Volumes, func(volume corev1.Volume) bool {
+				return volume.CSI != nil && volume.CSI.Driver == hotmount.DriverName
+			}), "the warm Pod has the bus only with hot mounts on")
+
+			ws := &workspacesv1alpha1.Workspace{
+				Name:      "ws",
+				Namespace: testNamespace,
+				UID:       "ws-uid",
+				Spec: workspacesv1alpha1.WorkspaceSpec{
+					Storage: &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("1Gi")},
+				},
+			}
+
+			for _, workspaceHotMounts := range []bool{true, false} {
+				target, err := config(workspaceHotMounts).ResolveForWorkspace(t.Context(), ws, nil)
+				require.NoError(t, err)
+
+				cfg := workspaceobj.ReconcileHomeConfig(target, archiveobj.Config{})
+				resolved, err := workspaceobj.PlanPlatform(ws, cfg)
+				require.NoError(t, err)
+				require.NoError(t, workspaceobj.PlanBlankWorkspace(ws, resolved))
+				require.NoError(t, resolved.ResolveRuntime(ws, nil, nil, false))
+
+				runtimeHash, err := cfg.WarmRuntimeHash(resolved.RuntimeDef)
+				require.NoError(t, err)
+				assert.Equal(
+					t,
+					hotMounts == workspaceHotMounts,
+					strings.HasPrefix(warmPod.Annotations[workspaceobj.WarmPoolTemplateHashAnnotation], runtimeHash+":"),
+					"a Workspace with hotMounts %t claims the warm Pod only when the switch matches", workspaceHotMounts,
+				)
+			}
+		})
 	}
 }

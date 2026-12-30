@@ -72,6 +72,12 @@ func (c *ResolvedHomeConfig) PodLevelResources() bool {
 	return ptr.Deref(c.Effective.Runtime.PodLevelResources, false)
 }
 
+// HotMounts reports whether Linux Workspace Pods may receive the hot-mount
+// bus, that is, whether rc-node serves its CSI driver on the nodes.
+func (c *ResolvedHomeConfig) HotMounts() bool {
+	return ptr.Deref(c.Effective.Runtime.HotMounts, false)
+}
+
 // RuntimeContext returns the same placement and target facts used for rollout matching.
 func (c *ResolvedHomeConfig) RuntimeContext() EvalContext {
 	ctx := c.context

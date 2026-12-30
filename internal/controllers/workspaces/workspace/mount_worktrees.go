@@ -27,7 +27,13 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
-const reasonMounted = "Mounted"
+const (
+	reasonMounted = "Mounted"
+	// messageStaticWorktreeMounts explains MountsReady of a Linux Workspace
+	// without the hot-mount bus, so an operator sees why a mount change
+	// replaces the Pod.
+	messageStaticWorktreeMounts = "Hot mounts are off for this runtime or in the manager config (runtime.hotMounts), so Worktree mounts are static Pod volumes"
+)
 
 // MountsPhase owns MountsReady: the Worktree hot mounts of a running
 // Linux runtime.
@@ -74,6 +80,12 @@ func (p *MountsPhase) Observe(state *workspaceState) (reconcilex.Observation, er
 	}
 
 	if !state.ws.Plan.HotMountsEnabled() {
+		// Without the bus, the Worktree mounts are static Pod volumes that
+		// kubelet sets up with the Pod, and a mount change replaces the Pod.
+		if hasLinuxWorktreeMounts(state) {
+			return reconcilex.Healthy(reasonMounted, messageStaticWorktreeMounts), nil
+		}
+
 		return reconcilex.Healthy(reasonMounted, "Workspace has no hot Worktree mounts"), nil
 	}
 
@@ -100,6 +112,10 @@ func (p *MountsPhase) Act(state *workspaceState) (reconcilex.Observation, error)
 	err := state.ws.SyncLinuxHotMounts(state, state.Kube().Client(), state.Kube().LiveReader(), p.hotMounter, childAccess{state.workspacePass}, state.active())
 	if err != nil {
 		return state.blocked(err)
+	}
+
+	if !state.ws.Plan.HotMountsEnabled() && hasLinuxWorktreeMounts(state) {
+		return reconcilex.Healthy(reasonMounted, messageStaticWorktreeMounts), nil
 	}
 
 	return reconcilex.Healthy(reasonMounted, "Worktree mounts are ready"), nil

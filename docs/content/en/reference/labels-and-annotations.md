@@ -6,7 +6,7 @@
 This reference lists all Kubernetes labels and annotations owned by `rc`.
 Keys under `rc.ayaka.io/` and `*.rc.ayaka.io/` are reserved for `rc` controllers and tooling.
 
-Total registered keys: **59** (**27** labels, **32** annotations) across **6** domains.
+Total registered keys: **61** (**28** labels, **33** annotations) across **6** domains.
 
 ## Configs Labels {#configs-labels}
 
@@ -244,6 +244,13 @@ Identifies the owning WorkspaceEnvironment on draft editor Pods, build Pods, rev
 
 Records the numeric WorkspaceEnvironment revision number on an immutable revision ConfigMap.
 
+### `workspaces.rc.ayaka.io/hot-mount-carrier` {#workspaces-rc-ayaka-io-hot-mount-carrier}
+
+- **Applies to:** `Pod` · **Stage:** Alpha · **Internal-only:** Yes
+- **Values:** `true`
+
+Marks carrier Pods that reference hot-mounted Worktree PVCs so kubelet stages them for rc-node (ADR 0018).
+
 ### `workspaces.rc.ayaka.io/hot-mount-cleanup` {#workspaces-rc-ayaka-io-hot-mount-cleanup}
 
 - **Applies to:** `Pod` · **Stage:** Alpha · **Internal-only:** Yes
@@ -340,6 +347,12 @@ Records the target Workspace runtime Pod UID on a hot-mount helper Pod.
 - **Applies to:** `Pod` · **Stage:** Alpha · **Internal-only:** Yes
 
 Records the mount specification signature on a hot-mount helper Pod.
+
+### `workspaces.rc.ayaka.io/hot-mounts` {#workspaces-rc-ayaka-io-hot-mounts}
+
+- **Applies to:** `Pod` · **Stage:** Alpha · **Internal-only:** Yes
+
+Records the desired Worktree hot mounts of a Workspace runtime Pod as JSON, which rc-node reads to attach and detach them (ADR 0018).
 
 ### `workspaces.rc.ayaka.io/plan-fingerprint` {#workspaces-rc-ayaka-io-plan-fingerprint}
 

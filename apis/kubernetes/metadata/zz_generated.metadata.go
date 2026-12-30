@@ -82,6 +82,9 @@ const (
 	// LabelEnvironmentRevision: Records the numeric WorkspaceEnvironment revision
 	// number on an immutable revision ConfigMap.
 	LabelEnvironmentRevision = "workspaces.rc.ayaka.io/environment-revision"
+	// LabelHotMountCarrier: Marks carrier Pods that reference hot-mounted Worktree
+	// PVCs so kubelet stages them for rc-node (ADR 0018).
+	LabelHotMountCarrier = "workspaces.rc.ayaka.io/hot-mount-carrier"
 	// LabelHotMountCleanup: Marks cleanup Pods that unmount orphaned hot-mount
 	// directories on a node.
 	LabelHotMountCleanup = "workspaces.rc.ayaka.io/hot-mount-cleanup"
@@ -178,6 +181,10 @@ const (
 	// AnnotationHotMountSignature: Records the mount specification signature on a
 	// hot-mount helper Pod.
 	AnnotationHotMountSignature = "workspaces.rc.ayaka.io/hot-mount-signature"
+	// AnnotationHotMounts: Records the desired Worktree hot mounts of a Workspace
+	// runtime Pod as JSON, which rc-node reads to attach and detach them (ADR
+	// 0018).
+	AnnotationHotMounts = "workspaces.rc.ayaka.io/hot-mounts"
 	// AnnotationWorkspacePlanFingerprint: Records the fingerprint of the Workspace
 	// inputs of the Workspace Plan a Workspace runtime Pod was created from. A Pod
 	// without it adopts the current plan.
@@ -404,6 +411,16 @@ var allLabels = []Instance{
 		Name:         LabelEnvironmentRevision,
 		Resources:    []string{"ConfigMap"},
 		Stage:        StageAlpha,
+	},
+	{
+		Description:  "Marks carrier Pods that reference hot-mounted Worktree PVCs so kubelet stages them for rc-node (ADR 0018).",
+		Group:        "workspaces",
+		InternalOnly: true,
+		Kind:         KindLabel,
+		Name:         LabelHotMountCarrier,
+		Resources:    []string{"Pod"},
+		Stage:        StageAlpha,
+		Values:       []string{"true"},
 	},
 	{
 		Description:  "Marks cleanup Pods that unmount orphaned hot-mount directories on a node.",
@@ -668,6 +685,15 @@ var allAnnotations = []Instance{
 		InternalOnly: true,
 		Kind:         KindAnnotation,
 		Name:         AnnotationHotMountSignature,
+		Resources:    []string{"Pod"},
+		Stage:        StageAlpha,
+	},
+	{
+		Description:  "Records the desired Worktree hot mounts of a Workspace runtime Pod as JSON, which rc-node reads to attach and detach them (ADR 0018).",
+		Group:        "workspaces",
+		InternalOnly: true,
+		Kind:         KindAnnotation,
+		Name:         AnnotationHotMounts,
 		Resources:    []string{"Pod"},
 		Stage:        StageAlpha,
 	},

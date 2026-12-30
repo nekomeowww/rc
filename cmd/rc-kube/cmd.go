@@ -84,6 +84,8 @@ func NewCommand() *cobra.Command {
 		newMountBlockCommand(),
 		newStageCredentialsCommand(),
 		newModulesCommand(),
+		newCarrierCommand(),
+		newRevalidateMountCommand(),
 	)
 
 	return root

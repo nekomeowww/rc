@@ -135,7 +135,7 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 
-	server := grpc.NewServer()
+	server := grpc.NewServer(grpc.UnaryInterceptor(logCalls(cfg.Log)))
 	csi.RegisterIdentityServer(server, identityServer{})
 	csi.RegisterNodeServer(server, &nodeServer{
 		nodeName: cfg.NodeName,

@@ -29,8 +29,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
+	"github.com/go-logr/logr"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -490,4 +493,40 @@ func isMountPoint(mounts mounter, target string) (bool, error) {
 	}
 
 	return slices.Contains(points, target), nil
+}
+
+// volumeRequest is a CSI request that names a volume and its target path.
+type volumeRequest interface {
+	GetVolumeId() string
+	GetTargetPath() string
+}
+
+// logCalls logs every CSI call kubelet makes: failures as errors, publishes
+// and unpublishes at the default level, and the frequent probes and
+// capability queries at V(4). It logs the method, volume ID, target path,
+// and result, never the request, so the secrets field of a publish request
+// cannot reach the log.
+//
+// Reference: https://github.com/kubernetes-csi/csi-driver-host-path/blob/bfacf5a315e76cbfe428bb2f1a2be8f3c97095f9/pkg/hostpath/server.go#L92-L115
+func logCalls(log logr.Logger) grpc.UnaryServerInterceptor {
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		start := time.Now()
+		resp, err := handler(ctx, req)
+
+		values := []any{"method", info.FullMethod, "code", status.Code(err).String(), "duration", time.Since(start)}
+		if v, ok := req.(volumeRequest); ok {
+			values = append(values, "volumeID", v.GetVolumeId(), "targetPath", v.GetTargetPath())
+		}
+
+		switch {
+		case err != nil:
+			log.Error(err, "CSI call failed", values...)
+		case strings.HasSuffix(info.FullMethod, "PublishVolume"):
+			log.Info("Served CSI call", values...)
+		default:
+			log.V(4).Info("Served CSI call", values...)
+		}
+
+		return resp, err
+	}
 }

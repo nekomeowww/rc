@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.67.0](https://github.com/nekomeowww/rc/compare/v0.66.3...v0.67.0) (2026-12-30)
+
+
+### Features
+
+* **chart:** deploy rc-node from the Helm chart and document hot mounts ([#752](https://github.com/nekomeowww/rc/issues/752)) ([32bfeda](https://github.com/nekomeowww/rc/commit/32bfedad98b00d7b58de9584df42f61b880c8327))
+* **rcnode:** add the rc-node hot-mount node plugin ([#750](https://github.com/nekomeowww/rc/issues/750)) ([a3e578b](https://github.com/nekomeowww/rc/commit/a3e578be4234d839bf0b65429954e302e0e5f10c))
+* **safemount:** add fd-based mount primitives for tenant-writable paths ([#749](https://github.com/nekomeowww/rc/issues/749)) ([50ac5d8](https://github.com/nekomeowww/rc/commit/50ac5d8e7bd38e375f5bf415dd35de2ed656b971))
+* **workspaces:** hot-mount Worktrees through carrier Pods and rc-node ([#751](https://github.com/nekomeowww/rc/issues/751)) ([4c2d2e9](https://github.com/nekomeowww/rc/commit/4c2d2e92f3695aac54373478f1730951b88e4779))
+
+
+### Bug Fixes
+
+* **docs:** point home footer guide link to get-started ([#739](https://github.com/nekomeowww/rc/issues/739)) ([4a35e07](https://github.com/nekomeowww/rc/commit/4a35e07b37ac9033f9dd61a18ed247db6c7de0a8))
+* **rckube:** stop the user namespace probe child right after it starts ([#748](https://github.com/nekomeowww/rc/issues/748)) ([a99aefe](https://github.com/nekomeowww/rc/commit/a99aefe0925b889e4b0cd9988a0d265007760066))
+
 ## [0.66.3](https://github.com/nekomeowww/rc/compare/v0.66.2...v0.66.3) (2026-12-30)
 
 

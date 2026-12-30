@@ -97,6 +97,7 @@ func TestSystemKernelCreateUserNamespace(t *testing.T) {
 	if errors.Is(err, ErrDenied) {
 		t.Skip("this kernel or sandbox refuses unprivileged user namespaces: " + err.Error())
 	}
+
 	require.NoError(t, err)
 
 	assert.NoFileExists(t, marker, "the probe child is stopped before it runs this executable")

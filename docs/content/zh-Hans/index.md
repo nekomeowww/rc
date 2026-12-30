@@ -184,7 +184,7 @@ footer:
   navLabel: 页脚
   links:
     - text: 指南
-      link: /zh-Hans/guide/
+      link: /zh-Hans/guide/get-started/
     - text: 配置
       link: /zh-Hans/configuration/
     - text: 安全

@@ -30,10 +30,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// holderCwd is the Holder.Kind of a process whose working directory is in
+// the file system.
+const holderCwd = "cwd"
+
+// holderComm is the command the holder test processes run.
+const holderComm = "sleep"
+
 func startSleep(t *testing.T, dir string, files ...*os.File) int {
 	t.Helper()
 
-	cmd := exec.Command("sleep", "60")
+	cmd := exec.Command(holderComm, "60")
 	cmd.Dir = dir
 	cmd.ExtraFiles = files
 	require.NoError(t, cmd.Start())
@@ -64,8 +71,8 @@ func TestFindHolders(t *testing.T) {
 		holders, err := FindHolders(deviceOf(t, mnt))
 		require.NoError(t, err)
 
-		assert.Contains(t, holders, Holder{PID: inside, Comm: "sleep", Kind: "cwd"})
-		assert.Contains(t, holders, Holder{PID: withFile, Comm: "sleep", Kind: "fd"})
+		assert.Contains(t, holders, Holder{PID: inside, Comm: holderComm, Kind: holderCwd})
+		assert.Contains(t, holders, Holder{PID: withFile, Comm: holderComm, Kind: "fd"})
 
 		for _, holder := range holders {
 			assert.NotEqual(t, outside, holder.PID)
@@ -116,8 +123,8 @@ func TestFindHolders(t *testing.T) {
 		holders, err := FindHolders(deviceOf(t, mnt), WithinTree(root))
 		require.NoError(t, err)
 
-		assert.Contains(t, holders, Holder{PID: throughBind, Comm: "sleep", Kind: "cwd"})
-		assert.Contains(t, holders, Holder{PID: direct, Comm: "sleep", Kind: "cwd"})
+		assert.Contains(t, holders, Holder{PID: throughBind, Comm: holderComm, Kind: holderCwd})
+		assert.Contains(t, holders, Holder{PID: direct, Comm: holderComm, Kind: holderCwd})
 
 		for _, holder := range holders {
 			assert.NotEqual(t, sibling, holder.PID, "a sibling directory is outside the claim")
@@ -136,7 +143,7 @@ func TestFindHolders(t *testing.T) {
 
 		proc := t.TempDir()
 		require.NoError(t, os.MkdirAll(filepath.Join(proc, "100"), 0o755))
-		require.NoError(t, os.Symlink(target, filepath.Join(proc, "100", "cwd")))
+		require.NoError(t, os.Symlink(target, filepath.Join(proc, "100", holderCwd)))
 		require.NoError(t, os.Symlink("/missing-root", filepath.Join(proc, "100", "root")))
 		require.NoError(t, os.WriteFile(filepath.Join(proc, "100", "comm"), []byte("worker\n"), 0o600))
 		// A process that exited during the scan leaves an empty directory.
@@ -153,7 +160,7 @@ func TestFindHolders(t *testing.T) {
 		holders, err := FindHolders(device, WithProcRoot(proc))
 		require.NoError(t, err)
 		assert.ElementsMatch(t, []Holder{
-			{PID: 100, Comm: "worker", Kind: "cwd"},
+			{PID: 100, Comm: "worker", Kind: holderCwd},
 			{PID: 300, Kind: "fd"},
 			{PID: 300, Kind: "map"},
 		}, holders)

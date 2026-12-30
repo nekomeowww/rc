@@ -1,3 +1,9 @@
+//go:build !windows
+
+// NOTICE: rc-node runs only on Linux nodes, and these tests use Linux host
+// paths such as /var/lib/kubelet, which filepath.IsAbs rejects on Windows.
+// They run everywhere else, so they stay fast on macOS development machines.
+
 /*
 Copyright 2026.
 

@@ -140,7 +140,10 @@ func (s *pass) createReplica() (*corev1.Pod, error) {
 		PodLevelResources: cfg.PodLevelResources(),
 		HostUsers:         plan.HostUsers,
 		LXCFSDir:          lo.Ternary(plan.UseLXCFS, cfg.Effective.Runtime.LXCFSDir, ""),
-		RCKubeImage:       cfg.RCKubeImage().ToValue(),
+		// The bus is keyed by the Pod, not the Workspace, so a claimed warm
+		// Pod receives hot mounts like a Pod made for its Workspace.
+		HotMountBus: plan.UseHotMounts,
+		RCKubeImage: cfg.RCKubeImage().ToValue(),
 		// The pool's plan decides the Features and the fingerprint, so the
 		// warm Pod's Pod Manifest equals the one of a Workspace that claims
 		// it (both keys match in WarmRuntimeHash).

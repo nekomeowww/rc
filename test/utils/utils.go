@@ -341,6 +341,15 @@ func DeployManager(managerImage, runnerImage, rcKubeImage string) error {
 		return fmt.Errorf("failed to set the manager images: %w: %s", err, output)
 	}
 
+	// rc-node runs from the rc-kube image (config/rc-node).
+	edit = exec.Command(kustomize, "edit", "set", "image", "rc-kube="+rcKubeImage)
+	edit.Dir = filepath.Join(config, "rc-node")
+
+	output, err = edit.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("failed to set the rc-node image: %w: %s", err, output)
+	}
+
 	manifest, err := exec.Command(kustomize, "build", filepath.Join(config, "default")).Output()
 	if err != nil {
 		return fmt.Errorf("failed to build the manager manifests: %w", err)

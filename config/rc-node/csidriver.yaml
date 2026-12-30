@@ -1,0 +1,26 @@
+# The CSI driver of the Workspace Pod hot-mount bus. The name is
+# hotmount.DriverName in internal/common/hotmount.
+#
+# NOTICE: config/default prefixes every name with "rc-". Its replacements
+# restore this name from the annotation below, because kubelet matches the
+# CSIDriver object to the driver rc-node registers by exact name.
+apiVersion: storage.k8s.io/v1
+kind: CSIDriver
+metadata:
+  name: hotmounts.workspaces.rc.ayaka.io
+  annotations:
+    kustomize.rc.ayaka.io/name: hotmounts.workspaces.rc.ayaka.io
+  labels:
+    app.kubernetes.io/name: rc
+    app.kubernetes.io/component: rc-node
+    app.kubernetes.io/managed-by: kustomize
+spec:
+  # The bus is a node-local directory; there is nothing to attach.
+  attachRequired: false
+  # rc-node reads the Pod UID and namespace from the publish request.
+  podInfoOnMount: true
+  volumeLifecycleModes:
+  - Ephemeral
+  # rc-node owns the bus root with the uid and gid volume attributes, so
+  # kubelet must not change ownership.
+  fsGroupPolicy: None

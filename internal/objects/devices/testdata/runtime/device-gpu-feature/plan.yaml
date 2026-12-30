@@ -13,6 +13,8 @@ definition:
         resizeBehavior:
           rebuild: {}
     storage:
+      hotMount:
+        supported: true
       lxcfs:
         supported: false
       volume:
@@ -27,5 +29,5 @@ runtime:
   features:
   - mode: NVProxy
     name: gpu
-  fingerprint: b03deefdfc00b9c95e47bcb38fe36096fc28c45e538a861e92f2ca15c4e84720
+  fingerprint: 1d34eb11f289eb058b908e194cfb3d349d3d9b348933b949da98f247ee049158
 runtimeClassName: gvisor

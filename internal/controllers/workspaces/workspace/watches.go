@@ -177,6 +177,10 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	ctrlBuilder := ctrl.NewControllerManagedBy(mgr).
 		For(&workspacesv1alpha1.Workspace{}).
 		Owns(&corev1.PersistentVolumeClaim{}).
+		// NOTICE: Owns(Pod) has no predicate on purpose. It wakes the
+		// Workspace on every change of its runtime Pod, including the
+		// hot-mount conditions rc-node writes to its status, and of its
+		// hot-mount carrier Pods, which the Workspace controls (ADR 0018).
 		Owns(&corev1.Pod{}).
 		Owns(&corev1.ConfigMap{}).
 		Owns(&batchv1.Job{}).

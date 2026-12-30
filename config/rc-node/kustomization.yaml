@@ -1,0 +1,17 @@
+# rc-node, the Worktree hot-mount node plugin (ADR 0018). It runs from the
+# rc-kube image, so "make deploy" and the e2e suite set the rc-kube image here
+# as well as in config/manager.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+- csidriver.yaml
+- service_account.yaml
+- role.yaml
+- role_binding.yaml
+- daemonset.yaml
+
+images:
+- name: rc-kube
+  newName: ghcr.io/nekomeowww/rc/rc-kube
+  newTag: latest

@@ -85,12 +85,6 @@ const (
 	// LabelHotMountCarrier: Marks carrier Pods that reference hot-mounted Worktree
 	// PVCs so kubelet stages them for rc-node (ADR 0018).
 	LabelHotMountCarrier = "workspaces.rc.ayaka.io/hot-mount-carrier"
-	// LabelHotMountCleanup: Marks cleanup Pods that unmount orphaned hot-mount
-	// directories on a node.
-	LabelHotMountCleanup = "workspaces.rc.ayaka.io/hot-mount-cleanup"
-	// LabelHotMountHelper: Marks privileged helper Pods that bind-mount dynamic
-	// Worktrees into a running Workspace Pod.
-	LabelHotMountHelper = "workspaces.rc.ayaka.io/hot-mount-helper"
 	// LabelWorkspaceVolumeRole: Classifies auxiliary PersistentVolumeClaims owned
 	// by a Workspace or WorkspaceWarmPool, such as ephemeral Docker storage.
 	LabelWorkspaceVolumeRole = "workspaces.rc.ayaka.io/volume-role"
@@ -175,12 +169,6 @@ const (
 	// AnnotationEnvironmentEnvSpecDigest: Records the canonical EnvSpec digest on
 	// a WorkspaceEnvironment build Pod and its builder ConfigMap.
 	AnnotationEnvironmentEnvSpecDigest = "workspaces.rc.ayaka.io/envspec-digest"
-	// AnnotationHotMountRuntimeUID: Records the target Workspace runtime Pod UID
-	// on a hot-mount helper Pod.
-	AnnotationHotMountRuntimeUID = "workspaces.rc.ayaka.io/hot-mount-runtime-uid"
-	// AnnotationHotMountSignature: Records the mount specification signature on a
-	// hot-mount helper Pod.
-	AnnotationHotMountSignature = "workspaces.rc.ayaka.io/hot-mount-signature"
 	// AnnotationHotMounts: Records the desired Worktree hot mounts of a Workspace
 	// runtime Pod as JSON, which rc-node reads to attach and detach them (ADR
 	// 0018).
@@ -423,26 +411,6 @@ var allLabels = []Instance{
 		Values:       []string{"true"},
 	},
 	{
-		Description:  "Marks cleanup Pods that unmount orphaned hot-mount directories on a node.",
-		Group:        "workspaces",
-		InternalOnly: true,
-		Kind:         KindLabel,
-		Name:         LabelHotMountCleanup,
-		Resources:    []string{"Pod"},
-		Stage:        StageAlpha,
-		Values:       []string{"true"},
-	},
-	{
-		Description:  "Marks privileged helper Pods that bind-mount dynamic Worktrees into a running Workspace Pod.",
-		Group:        "workspaces",
-		InternalOnly: true,
-		Kind:         KindLabel,
-		Name:         LabelHotMountHelper,
-		Resources:    []string{"Pod"},
-		Stage:        StageAlpha,
-		Values:       []string{"true"},
-	},
-	{
 		Description: "Classifies auxiliary PersistentVolumeClaims owned by a Workspace or WorkspaceWarmPool, such as ephemeral Docker storage.",
 		Group:       "workspaces",
 		Kind:        KindLabel,
@@ -668,24 +636,6 @@ var allAnnotations = []Instance{
 		Kind:         KindAnnotation,
 		Name:         AnnotationEnvironmentEnvSpecDigest,
 		Resources:    []string{"Pod", "ConfigMap"},
-		Stage:        StageAlpha,
-	},
-	{
-		Description:  "Records the target Workspace runtime Pod UID on a hot-mount helper Pod.",
-		Group:        "workspaces",
-		InternalOnly: true,
-		Kind:         KindAnnotation,
-		Name:         AnnotationHotMountRuntimeUID,
-		Resources:    []string{"Pod"},
-		Stage:        StageAlpha,
-	},
-	{
-		Description:  "Records the mount specification signature on a hot-mount helper Pod.",
-		Group:        "workspaces",
-		InternalOnly: true,
-		Kind:         KindAnnotation,
-		Name:         AnnotationHotMountSignature,
-		Resources:    []string{"Pod"},
 		Stage:        StageAlpha,
 	},
 	{

@@ -27,7 +27,13 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/reconcilex"
 )
 
-const reasonMounted = "Mounted"
+const (
+	reasonMounted = "Mounted"
+	// messageStaticWorktreeMounts explains MountsReady of a Linux Workspace
+	// without the hot-mount bus, so an operator sees why a mount change
+	// replaces the Pod.
+	messageStaticWorktreeMounts = "Hot mounts are off for this runtime or in the manager config (runtime.hotMounts), so Worktree mounts are static Pod volumes"
+)
 
 // MountsPhase owns MountsReady: the Worktree hot mounts of a running
 // Linux runtime.
@@ -37,7 +43,7 @@ type MountsPhase struct {
 
 // NewMountsPhaseParams are the dependencies of MountsPhase.
 type NewMountsPhaseParams struct {
-	// HotMounter runs the Worktree hot-mount helper Pods.
+	// HotMounter converges the Worktree hot mounts and their carrier Pods.
 	HotMounter *workspace.HotMounter
 }
 
@@ -54,34 +60,50 @@ func NewMountsPhase() func(params NewMountsPhaseParams) (*MountsPhase, error) {
 	}
 }
 
-// Observe reports the Worktree hot mounts. Only a running Linux
-// runtime has them; Act reports their state once the runtime is
-// ready.
+// Observe reports the Worktree hot mounts from the cached runtime Pod: the
+// desired-mount annotation and the mount conditions rc-node writes on it.
+// Only a running Linux runtime has them.
 func (p *MountsPhase) Observe(state *workspaceState) (reconcilex.Observation, error) {
 	if !state.planned {
-		// ADR 0016 Hold: without a plan, a Workspace whose spec mounts no
-		// Worktree on Linux still has no hot mounts to report.
-		//
-		// TODO: a held Workspace with hot Worktree mounts reports Blocked,
-		// because only Act, which needs RuntimeResolved, checks the
-		// helper Pods. Unlock with an observe-only hot-mount check from the
-		// cache.
+		// ADR 0016 Hold: without a plan, the cached runtime Pod still shows
+		// whether the Worktree mounts of the spec are attached. A Pod that
+		// shows anything else needs the plan, which Act has, to say why.
 		if state.homeObserved && !hasLinuxWorktreeMounts(state) {
 			return reconcilex.Healthy(reasonMounted, "Workspace has no hot Worktree mounts"), nil
+		}
+
+		if state.homeObserved && workspaceobj.ObserveHotMountsByName(state.ws.Pod, linuxWorktreeMountNames(state)) {
+			return reconcilex.Healthy(reasonMounted, "Worktree mounts are ready"), nil
 		}
 
 		return reconcilex.Unknown(reconcilex.ReasonBlocked, "Waiting for the Workspace plan"), nil
 	}
 
-	if !state.ws.IsLinux() || len(state.ws.Plan.HotMounts) == 0 {
+	if !state.ws.Plan.HotMountsEnabled() {
+		// Without the bus, the Worktree mounts are static Pod volumes that
+		// kubelet sets up with the Pod, and a mount change replaces the Pod.
+		if hasLinuxWorktreeMounts(state) {
+			return reconcilex.Healthy(reasonMounted, messageStaticWorktreeMounts), nil
+		}
+
 		return reconcilex.Healthy(reasonMounted, "Workspace has no hot Worktree mounts"), nil
 	}
 
-	return reconcilex.Unknown(workspaceobj.ReasonMounting, "Hot Worktree mounts are starting"), nil
+	blocked := workspaceobj.ObserveHotMounts(state.ws.Pod, state.ws.Plan.HotMounts, state.active())
+	if blocked == nil {
+		if len(state.ws.Plan.HotMounts) == 0 {
+			return reconcilex.Healthy(reasonMounted, "Workspace has no hot Worktree mounts"), nil
+		}
+
+		return reconcilex.Healthy(reasonMounted, "Worktree mounts are ready"), nil
+	}
+
+	return reconcilex.Unknown(blocked.Reason, "%s", blocked.Message), nil
 }
 
-// Act admits the Worktree mounts, converges the hot-mount helper Pods,
-// and releases Worktrees the Workspace no longer mounts.
+// Act admits the Worktree mounts, writes the desired hot mounts on the
+// runtime Pod, converges the hot-mount carrier Pods, and releases Worktrees
+// the Workspace no longer mounts.
 func (p *MountsPhase) Act(state *workspaceState) (reconcilex.Observation, error) {
 	if !state.ws.IsLinux() {
 		return reconcilex.Observation{}, nil
@@ -92,6 +114,10 @@ func (p *MountsPhase) Act(state *workspaceState) (reconcilex.Observation, error)
 		return state.blocked(err)
 	}
 
+	if !state.ws.Plan.HotMountsEnabled() && hasLinuxWorktreeMounts(state) {
+		return reconcilex.Healthy(reasonMounted, messageStaticWorktreeMounts), nil
+	}
+
 	return reconcilex.Healthy(reasonMounted, "Worktree mounts are ready"), nil
 }
 
@@ -100,5 +126,13 @@ func (p *MountsPhase) Act(state *workspaceState) (reconcilex.Observation, error)
 func hasLinuxWorktreeMounts(state *workspaceState) bool {
 	return state.ws.IsLinux() && lo.ContainsBy(state.raw().Spec.Mounts, func(mount workspacesv1alpha1.WorkspaceMount) bool {
 		return mount.WorktreeRef != nil
+	})
+}
+
+// linuxWorktreeMountNames returns the names of the Worktree mounts of the
+// spec.
+func linuxWorktreeMountNames(state *workspaceState) []string {
+	return lo.FilterMap(state.raw().Spec.Mounts, func(mount workspacesv1alpha1.WorkspaceMount, _ int) (string, bool) {
+		return mount.Name, mount.WorktreeRef != nil
 	})
 }

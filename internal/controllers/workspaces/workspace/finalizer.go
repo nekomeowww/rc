@@ -56,24 +56,8 @@ func (r *WorkspaceReconciler) finalizeWorkspace(pass *workspacePass) (bool, erro
 		return blockDeletion(ws, workspacesv1alpha1.WorkspaceReasonWaitingForExecutions, "Waiting for WorkspaceExecs to stop and be removed: "+workspaceobj.NamedList(waiting))
 	}
 
-	// Hot-mount helpers the cache shows are stopped first. The live listing
-	// that may release the mounts comes once the runtime Pod is gone.
-	hasHotMounts, err := workspace.HasHotMountPods(pass, pass.Kube().Client(), ws)
-	if err != nil {
-		return false, err
-	}
-
-	if hasHotMounts {
-		removed, err := r.hotMounter.RemoveAll(pass, childAccess{pass}, pass.Kube().LiveReader(), ws, mgrCfg.HotMountImage)
-		if err != nil {
-			return false, err
-		}
-
-		if !removed {
-			return blockDeletion(ws, workspacesv1alpha1.WorkspaceReasonWaitingForHotMounts, "Waiting for Worktree hot-mount helper Pods to stop")
-		}
-	}
-
+	// The hot-mount carriers stay until the runtime Pod is gone: rc-node
+	// detaches the hot mounts when kubelet tears down the Pod's bus.
 	pod, err := findRuntimePodForDeletion(pass, ws)
 	if err != nil {
 		return false, err
@@ -93,16 +77,17 @@ func (r *WorkspaceReconciler) finalizeWorkspace(pass *workspacePass) (bool, erro
 	}
 
 	// NOTICE: the runtime Pod is confirmed gone live in this pass, and
-	// RemoveAll lists the helper and cleanup Pods live and reports true only
-	// when none remain. Nothing creates either kind while the Workspace is
-	// deleted, so these checks hold until the reservations are released.
-	removed, err := r.hotMounter.RemoveAll(pass, childAccess{pass}, pass.Kube().LiveReader(), ws, mgrCfg.HotMountImage)
+	// RemoveAll lists the carrier Pods live and reports true only when none
+	// remain. Nothing creates a carrier while the Workspace is deleted, so
+	// these checks hold until the reservations are released. rc-node keeps a
+	// deleted carrier running until no hot mount on the node needs it.
+	removed, err := r.hotMounter.RemoveAll(pass, childAccess{pass}, pass.Kube().LiveReader(), ws)
 	if err != nil {
 		return false, err
 	}
 
 	if !removed {
-		return blockDeletion(ws, workspacesv1alpha1.WorkspaceReasonWaitingForHotMounts, "Waiting for Worktree hot-mount cleanup Pods to finish")
+		return blockDeletion(ws, workspacesv1alpha1.WorkspaceReasonWaitingForHotMounts, "Waiting for Worktree hot-mount carrier Pods to stop")
 	}
 
 	err = workspace.ReleaseWorktreeMounts(pass, pass.Kube().Client(), pass.Kube().LiveReader(), ws, nil)

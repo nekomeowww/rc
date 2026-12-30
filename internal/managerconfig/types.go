@@ -120,6 +120,11 @@ type RuntimeConfig struct {
 	RCKubeImage         string `json:"rcKubeImage,omitempty"`
 	EnvToolsImage       string `json:"envToolsImage,omitempty"`
 	PodLevelResources   *bool  `json:"podLevelResources,omitempty"`
+	// HotMounts adds the hot-mount bus of the rc-node CSI driver to Linux
+	// Workspace Pods whose runtime supports hot mounts (ADR 0018). Unset
+	// means off: kubelet cannot start a Pod with the bus on a node where
+	// rc-node does not run.
+	HotMounts *bool `json:"hotMounts,omitempty"`
 }
 
 // LifecycleConfig configures automatic Workspace retention deadlines.

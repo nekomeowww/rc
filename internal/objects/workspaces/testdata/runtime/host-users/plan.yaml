@@ -12,6 +12,8 @@ definition:
         resizeBehavior:
           inPlace: {}
     storage:
+      hotMount:
+        supported: true
       lxcfs:
         supported: true
       volume:
@@ -37,7 +39,7 @@ resolution:
   runtime:
     definition:
       name: user-namespaces
-    fingerprint: a57d98478710b203d41f96286c8e5708ccb052d757345007655cd2eb244f8944
+    fingerprint: 82664fbca250a906c64f74666d6fa43ee4e64209ed07696181cbf4241968213b
 resourcePlan:
   resources: {}
 useBlockDocker: false

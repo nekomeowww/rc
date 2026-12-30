@@ -123,7 +123,6 @@ const (
 	WorkspaceReasonStopping                 = "stopping"
 	WorkspaceReasonMounting                 = "mounting"
 	WorkspaceReasonUnmounting               = "unmounting"
-	WorkspaceReasonHotMountCleanup          = "hot_mount_cleanup"
 	WorkspaceReasonHotMountFailed           = "hot_mount_failed"
 	WorkspaceReasonActiveProcesses          = "active_processes"
 	WorkspaceReasonArchiving                = "archiving"

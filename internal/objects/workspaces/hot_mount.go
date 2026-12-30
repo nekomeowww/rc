@@ -3,99 +3,28 @@ package workspaces
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	stderrors "errors"
-	"fmt"
 	"path"
-	"strconv"
+	"slices"
 	"strings"
 
 	"github.com/samber/lo"
+	"golang.org/x/exp/collection/set"
 	corev1 "k8s.io/api/core/v1"
 
-	rcmetadata "github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
+	"github.com/nekomeowww/rc/internal/common/hotmount"
 	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
-	archiveobj "github.com/nekomeowww/rc/internal/objects/workspaces/archive"
+	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 	"github.com/nekomeowww/rc/pkg/k8s/holdset"
 )
 
-const (
-	HotMountHelperLabel          = rcmetadata.LabelHotMountHelper
-	hotMountCleanupLabel         = rcmetadata.LabelHotMountCleanup
-	HotMountSignatureAnnotation  = rcmetadata.AnnotationHotMountSignature
-	HotMountRuntimeUIDAnnotation = rcmetadata.AnnotationHotMountRuntimeUID
-	hotMountHostBase             = "/var/lib/rc/hot-mounts"
-	HotMountLabelValue           = "true"
-	hotMountShell                = "/bin/sh"
-	HotMountVisibleEnv           = "HOT_VISIBLE"
-	HotMountRootEnv              = "HOT_ROOT"
-	hotMountVisibleVolume        = "visible"
-	hotMountRootsVolume          = "roots"
-)
-
-const hotMountScript = `set -eu
-visible_mounted=false
-root_mounted=false
-cleanup() {
-  status=$?
-  trap - EXIT
-  if [ "$visible_mounted" = true ]; then
-    umount "$HOT_VISIBLE" || status=1
-  fi
-  if [ "$root_mounted" = true ]; then
-    umount "$HOT_ROOT" || status=1
-  fi
-  rmdir "$HOT_VISIBLE" 2>/dev/null || :
-  if [ -n "$HOT_SUBPATH" ]; then
-    rmdir "$HOT_ROOT" 2>/dev/null || :
-  fi
-  exit "$status"
-}
-trap cleanup EXIT
-trap 'exit 0' TERM INT
-if mountpoint -q "$HOT_VISIBLE"; then
-  echo 'Hot Worktree target is already mounted' >&2
-  exit 1
-fi
-mkdir -p -- "$HOT_VISIBLE"
-if [ -n "$HOT_SUBPATH" ]; then
-  if mountpoint -q "$HOT_ROOT"; then
-    echo 'Hot Worktree metadata target is already mounted' >&2
-    exit 1
-  fi
-  mkdir -p -- "$HOT_ROOT"
-  mount --bind /source "$HOT_ROOT"
-  root_mounted=true
-  source_path="/source/$HOT_SUBPATH"
-else
-  source_path=/source
-fi
-mount --bind "$source_path" "$HOT_VISIBLE"
-visible_mounted=true
-if [ "$HOT_READ_ONLY" = true ]; then
-  mount -o remount,bind,ro "$HOT_VISIBLE"
-fi
-while :; do sleep 3600 & wait "$!"; done
-`
-
-const hotMountCleanupScript = `set -eu
-if mountpoint -q "$HOT_VISIBLE"; then
-  umount "$HOT_VISIBLE"
-fi
-if mountpoint -q "$HOT_ROOT"; then
-  umount "$HOT_ROOT"
-fi
-rmdir "$HOT_VISIBLE" 2>/dev/null || :
-rmdir "$HOT_ROOT" 2>/dev/null || :
-`
-
-func hotMountHostRoot(workspace *workspacesv1alpha1.Workspace) string {
-	return path.Join(hotMountHostBase, workspace.Namespace, string(workspace.UID))
-}
+// carrierNameMaxLength keeps a carrier Pod name a DNS-1123 label, so it is
+// also a valid host name.
+const carrierNameMaxLength = 63
 
 func validateHotMountPaths(mounts []workspacesv1alpha1.WorkspaceMount) (string, string) {
 	for index, mount := range mounts {
-		if mount.Name == "hot-worktrees" || mount.Name == "hot-worktree-roots" {
+		if mount.Name == hotmount.WorkspaceVolume || mount.Name == hotmount.RootsVolume {
 			return "ReservedMountName", "Mount name " + mount.Name + " is reserved for hot Worktree mounts"
 		}
 
@@ -121,129 +50,305 @@ func validateHotMountPaths(mounts []workspacesv1alpha1.WorkspaceMount) (string, 
 	return "", ""
 }
 
-func HotMountHelperName(workspace *workspacesv1alpha1.Workspace, mount HotWorktreeMount) string {
-	sum := sha256.Sum256([]byte(string(workspace.UID) + "/" + mount.Name))
-	suffix := "-hot-" + hex.EncodeToString(sum[:4])
-	name := strings.TrimRight(workspace.Name[:min(len(workspace.Name), 57-len(suffix))], "-")
+// ToWire returns the desired hot mount of m on the wire. Carrier and Volume
+// stay empty; PlanHotMounts fills them.
+func (m HotWorktreeMount) ToWire() hotmount.Mount {
+	subPath := m.SubPath
+	if subPath == "." {
+		// A Worktree that reports no path below the Repository root resolves
+		// to the PVC root, which the wire form spells as no sub path.
+		subPath = ""
+	}
 
-	return name + suffix
+	return hotmount.Mount{
+		Name:      m.Name,
+		Worktree:  m.Worktree,
+		ClaimName: m.ClaimName,
+		Path:      m.Path,
+		SubPath:   subPath,
+		ReadOnly:  m.ReadOnly,
+	}
 }
 
-func HotMountCleanupPod(workspace *workspacesv1alpha1.Workspace, helper *corev1.Pod, image string) (*corev1.Pod, error) {
-	if helper.Spec.NodeName == "" || len(helper.Spec.Containers) == 0 {
-		return nil, stderrors.New("hot Worktree mount Pod " + helper.Name + " has no node or container")
-	}
-
-	values := lo.SliceToMap(helper.Spec.Containers[0].Env, func(env corev1.EnvVar) (string, string) { return env.Name, env.Value })
-
-	root := hotMountHostRoot(workspace)
-	visible := values[HotMountVisibleEnv]
-
-	metadata := values[HotMountRootEnv]
-
-	if !strings.HasPrefix(visible, "/publish-visible/") || !strings.HasPrefix(metadata, "/publish-roots/") {
-		return nil, stderrors.New("hot Worktree mount Pod " + helper.Name + " has invalid cleanup paths")
-	}
-
-	name := helper.Name + "-clean"
-	kind := corev1.HostPathDirectoryOrCreate
-	propagation := corev1.MountPropagationBidirectional
-	privileged, automountToken := true, false
-	runAsRoot := int64(0)
-
-	return &corev1.Pod{
-		Name: name, Namespace: workspace.Namespace,
-		Labels: map[string]string{archiveobj.WorkspaceManagedByLabel: workspace.Name, hotMountCleanupLabel: HotMountLabelValue},
-		Spec: corev1.PodSpec{
-			NodeName: helper.Spec.NodeName, RestartPolicy: corev1.RestartPolicyNever,
-			AutomountServiceAccountToken: &automountToken,
-			Containers: []corev1.Container{{
-				Name: "cleaner", Image: image, Command: []string{hotMountShell, "-c", hotMountCleanupScript},
-				Env: []corev1.EnvVar{{Name: HotMountVisibleEnv, Value: visible}, {Name: HotMountRootEnv, Value: metadata}},
-				SecurityContext: &corev1.SecurityContext{
-					Privileged: &privileged, RunAsUser: &runAsRoot,
-					SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeUnconfined},
-				},
-				VolumeMounts: []corev1.VolumeMount{
-					{Name: hotMountVisibleVolume, MountPath: "/publish-visible", MountPropagation: &propagation},
-					{Name: hotMountRootsVolume, MountPath: "/publish-roots", MountPropagation: &propagation},
-				},
-			}},
-			Volumes: []corev1.Volume{
-				{Name: hotMountVisibleVolume, HostPath: &corev1.HostPathVolumeSource{Path: path.Join(root, hotMountVisibleVolume), Type: &kind}},
-				{Name: hotMountRootsVolume, HostPath: &corev1.HostPathVolumeSource{Path: path.Join(root, hotMountRootsVolume), Type: &kind}},
-			},
-		},
-	}, nil
+// HotMountCarrier is one planned carrier Pod: its name and the sorted
+// Worktree PVCs it references.
+type HotMountCarrier struct {
+	Name   string
+	Claims []string
 }
 
-func HotMountSignature(mount HotWorktreeMount) string {
-	encoded := fmt.Sprintf("%s\n%s\n%s\n%s\n%s\n%t", mount.Name, mount.Worktree, mount.Path, mount.ClaimName, mount.SubPath, mount.ReadOnly)
-	sum := sha256.Sum256([]byte(encoded))
+// HotMountCarrierName returns the carrier Pod name of workspaceName for the
+// claim set claims: <workspace>-hot-<hash of the sorted claims>, with the
+// Workspace part shortened so the name stays a DNS-1123 label. Equal claim
+// sets give equal names, so the name of the current carrier says which
+// claims it holds.
+func HotMountCarrierName(workspaceName string, claims []string) string {
+	sorted := slices.Sorted(slices.Values(claims))
+	sum := sha256.Sum256([]byte(strings.Join(sorted, "\x00")))
+	suffix := "-hot-" + hex.EncodeToString(sum[:5])
+	prefix := strings.TrimRight(workspaceName[:min(len(workspaceName), carrierNameMaxLength-len(suffix))], "-.")
 
-	return hex.EncodeToString(sum[:])
+	return prefix + suffix
 }
 
-func HotMountHelperPod(workspace *workspacesv1alpha1.Workspace, runtime *corev1.Pod, mount HotWorktreeMount, image string) (*corev1.Pod, error) {
-	if runtime.Spec.NodeName == "" {
-		return nil, stderrors.New("workspace runtime node is unknown")
+// PlanHotMountCarriers groups claims into carrier Pods (ADR 0018): one
+// carrier holds every ReadWriteOnce and ReadWriteMany claim, and each claim
+// in dedicated, a ReadWriteOncePod claim that only one Pod can reference,
+// gets a carrier of its own. Carriers are sorted by name.
+func PlanHotMountCarriers(workspaceName string, claims []string, dedicated set.Set[string]) []HotMountCarrier {
+	unique := slices.Compact(slices.Sorted(slices.Values(claims)))
+	shared, own := lo.FilterReject(unique, func(claim string, _ int) bool {
+		return !dedicated.Contains(claim)
+	})
+
+	carriers := lo.Map(own, func(claim string, _ int) HotMountCarrier {
+		return HotMountCarrier{
+			Name:   HotMountCarrierName(workspaceName, []string{claim}),
+			Claims: []string{claim},
+		}
+	})
+	if len(shared) > 0 {
+		carriers = append(carriers, HotMountCarrier{
+			Name:   HotMountCarrierName(workspaceName, shared),
+			Claims: shared,
+		})
 	}
 
-	if mount.Path == "." || path.IsAbs(mount.Path) || strings.HasPrefix(mount.Path, "../") {
-		return nil, fmt.Errorf("invalid hot Worktree mount path %q", mount.Path)
+	slices.SortFunc(carriers, func(left, right HotMountCarrier) int {
+		return strings.Compare(left.Name, right.Name)
+	})
+
+	return carriers
+}
+
+// HotMountInput is what PlanHotMounts decides from.
+type HotMountInput struct {
+	// WorkspaceName names the carriers.
+	WorkspaceName string
+	// Planned are the hot mounts the Workspace Plan wants.
+	Planned []HotWorktreeMount
+	// Current are the mounts in the desired annotation of the runtime Pod.
+	Current []hotmount.Mount
+	// Conditions are the runtime Pod conditions, where rc-node reports each
+	// mount.
+	Conditions []corev1.PodCondition
+	// Active reports whether Workspace processes run. An attached mount is
+	// detached only while none do.
+	Active bool
+	// Dedicated lists the ReadWriteOncePod claims.
+	Dedicated set.Set[string]
+	// CarrierVolume names the volume of a claim in its carrier.
+	CarrierVolume func(claim string) string
+}
+
+// HotMountPlan is the next desired state of the hot mounts of one runtime
+// Pod.
+type HotMountPlan struct {
+	// Desired is the next value of the desired annotation.
+	Desired hotmount.Desired
+	// Carriers are the carriers Desired needs.
+	Carriers []HotMountCarrier
+	// Blocked is nil when every planned mount is attached and no other mount
+	// remains. Otherwise it says what the mounts wait for.
+	Blocked *conditions.BlockedError
+}
+
+// PlanHotMounts computes the next desired hot mounts of a runtime Pod from
+// the Workspace Plan, the current annotation, and the mount conditions
+// rc-node reported (ADR 0018):
+//
+//   - a planned mount that is already in the annotation stays;
+//   - a mount that is no longer planned is marked Detach, but an attached
+//     mount only while no Workspace process runs; it leaves the annotation,
+//     and its claim leaves the carriers, once rc-node reports it Released;
+//   - a planned mount that collides in name or path with a mount that is
+//     still detaching waits for it;
+//   - every mount names the carrier and volume that hold its claim.
+//
+// It is pure: the caller writes the annotation and converges the carriers.
+func PlanHotMounts(in HotMountInput) HotMountPlan {
+	planned := lo.SliceToMap(in.Planned, func(mount HotWorktreeMount) (string, hotmount.Mount) {
+		wire := mount.ToWire()
+		return wire.Signature(), wire
+	})
+	conditionsByType := lo.SliceToMap(in.Conditions, func(condition corev1.PodCondition) (string, corev1.PodCondition) {
+		return string(condition.Type), condition
+	})
+
+	var blockers hotMountBlockers
+
+	next := make([]hotmount.Mount, 0, len(in.Current)+len(in.Planned))
+	kept := make(set.Set[string])
+
+	for _, current := range in.Current {
+		signature := current.Signature()
+		if _, wanted := planned[signature]; wanted {
+			current.Detach = false
+			next = append(next, current)
+
+			kept.Insert(signature)
+
+			continue
+		}
+
+		condition, reported := conditionsByType[current.ConditionType()]
+
+		switch {
+		case current.Detach && reported && condition.Reason == hotmount.ReasonReleased:
+			// The claim leaves the carriers with the entry.
+			continue
+		case !current.Detach && in.Active && everAttached(condition, reported):
+			blockers.add(hotUnmountBlocked, conditions.Block(ReasonHotUnmountBlocked, "Stop active Workspace processes before removing Worktree mount "+current.Name))
+		case reported && condition.Reason == hotmount.ReasonBusy:
+			current.Detach = true
+			blockers.add(hotUnmountBlocked, conditions.Block(ReasonHotUnmountBlocked, "Worktree mount "+current.Name+" is still in use: "+condition.Message))
+		default:
+			current.Detach = true
+			blockers.add(hotMountConverging, conditions.Block(ReasonUnmounting, "Hot Worktree mount "+current.Name+" is detaching"))
+		}
+
+		next = append(next, current)
 	}
 
-	if mount.SubPath != "" && (path.IsAbs(mount.SubPath) || path.Clean(mount.SubPath) != mount.SubPath || strings.HasPrefix(mount.SubPath, "../")) {
-		return nil, fmt.Errorf("invalid hot Worktree source path %q", mount.SubPath)
+	for _, mount := range in.Planned {
+		wire := mount.ToWire()
+		if kept.Contains(wire.Signature()) {
+			continue
+		}
+
+		if collides(next, wire) {
+			blockers.add(hotMountConverging, conditions.Block(ReasonUnmounting, "Hot Worktree mount "+wire.Name+" waits for the mount it replaces to detach"))
+			continue
+		}
+
+		next = append(next, wire)
 	}
 
-	signature := HotMountSignature(mount)
-	root := hotMountHostRoot(workspace)
-	kind := corev1.HostPathDirectoryOrCreate
-	propagation := corev1.MountPropagationBidirectional
-	privileged, allowPrivilegeEscalation, runAsNonRoot := true, true, false
-	automountToken := false
-	runAsRoot := int64(0)
-	readOnly := strconv.FormatBool(mount.ReadOnly)
+	slices.SortFunc(next, func(left, right hotmount.Mount) int { return strings.Compare(left.Name, right.Name) })
 
-	return &corev1.Pod{
-		Name: HotMountHelperName(workspace, mount), Namespace: workspace.Namespace,
-		Labels:      map[string]string{archiveobj.WorkspaceManagedByLabel: workspace.Name, HotMountHelperLabel: HotMountLabelValue},
-		Annotations: map[string]string{HotMountSignatureAnnotation: signature, HotMountRuntimeUIDAnnotation: string(runtime.UID)},
-		Spec: corev1.PodSpec{
-			NodeName: runtime.Spec.NodeName, RestartPolicy: corev1.RestartPolicyNever,
-			AutomountServiceAccountToken:  &automountToken,
-			TerminationGracePeriodSeconds: func() *int64 { value := int64(60); return &value }(),
-			Containers: []corev1.Container{{
-				Name: "mounter", Image: image, Command: []string{hotMountShell, "-c", hotMountScript},
-				Env: []corev1.EnvVar{
-					{Name: HotMountVisibleEnv, Value: path.Join("/publish-visible", mount.Path)},
-					{Name: HotMountRootEnv, Value: path.Join("/publish-roots", mount.Worktree)},
-					{Name: "HOT_SUBPATH", Value: mount.SubPath},
-					{Name: "HOT_READ_ONLY", Value: readOnly},
-				},
-				SecurityContext: &corev1.SecurityContext{
-					Privileged: &privileged, AllowPrivilegeEscalation: &allowPrivilegeEscalation,
-					RunAsUser: &runAsRoot, RunAsNonRoot: &runAsNonRoot,
-					SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeUnconfined},
-				},
-				ReadinessProbe: &corev1.Probe{Exec: &corev1.ExecAction{
-					Command: []string{"/usr/bin/mountpoint", "-q", path.Join("/publish-visible", mount.Path)},
-				}, PeriodSeconds: 2, TimeoutSeconds: 2},
-				VolumeMounts: []corev1.VolumeMount{
-					{Name: "worktree", MountPath: "/source", ReadOnly: mount.ReadOnly},
-					{Name: hotMountVisibleVolume, MountPath: "/publish-visible", MountPropagation: &propagation},
-					{Name: hotMountRootsVolume, MountPath: "/publish-roots", MountPropagation: &propagation},
-				},
-			}},
-			Volumes: []corev1.Volume{
-				// NOTICE: keep PVC.ReadOnly=false; read-only is enforced via VolumeMount.ReadOnly and bind remount.
-				{Name: "worktree", PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: mount.ClaimName, ReadOnly: false}},
-				{Name: hotMountVisibleVolume, HostPath: &corev1.HostPathVolumeSource{Path: path.Join(root, hotMountVisibleVolume), Type: &kind}},
-				{Name: hotMountRootsVolume, HostPath: &corev1.HostPathVolumeSource{Path: path.Join(root, hotMountRootsVolume), Type: &kind}},
-			},
-		},
-	}, nil
+	carriers := PlanHotMountCarriers(in.WorkspaceName, lo.Map(next, func(mount hotmount.Mount, _ int) string { return mount.ClaimName }), in.Dedicated)
+	carrierOf := make(map[string]string, len(next))
+
+	for _, carrier := range carriers {
+		for _, claim := range carrier.Claims {
+			carrierOf[claim] = carrier.Name
+		}
+	}
+
+	for index := range next {
+		next[index].Carrier = carrierOf[next[index].ClaimName]
+		next[index].Volume = in.CarrierVolume(next[index].ClaimName)
+
+		if next[index].Detach {
+			continue
+		}
+
+		condition, reported := conditionsByType[next[index].ConditionType()]
+
+		switch {
+		case reported && condition.Status == corev1.ConditionTrue && condition.Reason == hotmount.ReasonAttached:
+		case reported && condition.Reason == hotmount.ReasonFailed:
+			blockers.add(hotMountFailed, conditions.Block(ReasonHotMountFailed, "Hot Worktree mount "+next[index].Name+" failed: "+condition.Message))
+		default:
+			blockers.add(hotMountConverging, conditions.Block(ReasonMounting, "Hot Worktree mount "+next[index].Name+" is attaching"))
+		}
+	}
+
+	return HotMountPlan{
+		Desired:  hotmount.Desired{Mounts: next},
+		Carriers: carriers,
+		Blocked:  blockers.blocked,
+	}
+}
+
+// ObserveHotMounts reports, from the cached runtime Pod alone, what the hot
+// mounts of planned wait for, or nil when every planned mount is attached and
+// no other mount remains on the Pod. It ignores the carriers, which
+// HotMounter.Sync converges.
+func ObserveHotMounts(pod *corev1.Pod, planned []HotWorktreeMount, active bool) *conditions.BlockedError {
+	if pod == nil {
+		if len(planned) == 0 {
+			return nil
+		}
+
+		return conditions.Block(ReasonStarting, "Workspace runtime Pod is starting")
+	}
+
+	current, err := hotmount.Decode(pod.Annotations[hotmount.DesiredAnnotation])
+	if err != nil {
+		return conditions.Block(ReasonHotMountConflict, "Workspace runtime Pod has an unreadable hot-mount annotation: "+err.Error())
+	}
+
+	return PlanHotMounts(HotMountInput{
+		Planned:       planned,
+		Current:       current.Mounts,
+		Conditions:    pod.Status.Conditions,
+		Active:        active,
+		CarrierVolume: func(string) string { return "" },
+	}).Blocked
+}
+
+// ObserveHotMountsByName reports, without a Workspace Plan, whether the
+// cached runtime Pod has an attached hot mount for each of names and no
+// other mount. It answers only true or false: a Pod that shows anything
+// else needs the plan to say why.
+func ObserveHotMountsByName(pod *corev1.Pod, names []string) bool {
+	if pod == nil {
+		return false
+	}
+
+	current, err := hotmount.Decode(pod.Annotations[hotmount.DesiredAnnotation])
+	if err != nil || len(current.Mounts) != len(names) {
+		return false
+	}
+
+	wanted := set.Of(names...)
+
+	return lo.EveryBy(current.Mounts, func(mount hotmount.Mount) bool {
+		condition, found := lo.Find(pod.Status.Conditions, func(condition corev1.PodCondition) bool {
+			return string(condition.Type) == mount.ConditionType()
+		})
+
+		return wanted.Contains(mount.Name) && !mount.Detach && found &&
+			condition.Status == corev1.ConditionTrue && condition.Reason == hotmount.ReasonAttached
+	})
+}
+
+// everAttached reports whether a mount condition says the mount may be
+// visible to Workspace processes. A mount that rc-node never attached, or
+// failed to attach, can be detached while processes run.
+func everAttached(condition corev1.PodCondition, reported bool) bool {
+	return !reported || (condition.Reason != hotmount.ReasonAttaching && condition.Reason != hotmount.ReasonFailed)
+}
+
+// collides reports whether mount has the name of a mount in mounts or a path
+// that overlaps one.
+func collides(mounts []hotmount.Mount, mount hotmount.Mount) bool {
+	return slices.ContainsFunc(mounts, func(other hotmount.Mount) bool {
+		return other.Name == mount.Name ||
+			other.Path == mount.Path ||
+			strings.HasPrefix(mount.Path, other.Path+"/") ||
+			strings.HasPrefix(other.Path, mount.Path+"/")
+	})
+}
+
+// Blocker severities: the most severe blocker becomes the MountsReady
+// reason.
+const (
+	hotMountConverging = iota
+	hotUnmountBlocked
+	hotMountFailed
+)
+
+type hotMountBlockers struct {
+	severity int
+	blocked  *conditions.BlockedError
+}
+
+func (b *hotMountBlockers) add(severity int, blocked *conditions.BlockedError) {
+	if b.blocked == nil || severity > b.severity {
+		b.severity, b.blocked = severity, blocked
+	}
 }
 
 // ReasonWorktreeInUse reports that another writer holds a Worktree this

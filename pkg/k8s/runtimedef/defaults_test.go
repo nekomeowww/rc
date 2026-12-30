@@ -26,6 +26,8 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
+const gvisorClass = "gvisor"
+
 func TestResolveDefault(t *testing.T) {
 	t.Parallel()
 
@@ -68,7 +70,7 @@ func TestResolveDefault(t *testing.T) {
 	t.Run("rejects Block homes on gVisor and runsc", func(t *testing.T) {
 		t.Parallel()
 
-		for _, class := range []string{"gvisor", "runsc-nvproxy"} {
+		for _, class := range []string{gvisorClass, "runsc-nvproxy"} {
 			def := runtimedef.ResolveDefault(class)
 			assert.False(t, def.SupportsVolumeMode(corev1.PersistentVolumeBlock), class)
 			assert.True(t, def.SupportsVolumeMode(corev1.PersistentVolumeFilesystem), class)
@@ -78,11 +80,20 @@ func TestResolveDefault(t *testing.T) {
 	t.Run("gvisor and runsc default to disabled DinD and nvproxy GPU", func(t *testing.T) {
 		t.Parallel()
 
-		for _, className := range []string{"gvisor", "runsc-nvproxy"} {
+		for _, className := range []string{gvisorClass, "runsc-nvproxy"} {
 			def := runtimedef.ResolveDefault(className)
 			assert.NotNil(t, def.Capabilities.Docker.Disabled)
 			assert.NotNil(t, def.Capabilities.Resources.GPU.NVProxy)
 			assert.False(t, def.SupportsInPlaceResize())
+		}
+	})
+
+	t.Run("every preset supports Worktree hot mounts", func(t *testing.T) {
+		t.Parallel()
+
+		for _, className := range []string{"", "sysbox-runc", "kata-qemu", gvisorClass, "runsc"} {
+			def := runtimedef.ResolveDefault(className)
+			assert.True(t, def.HotMountSupported(), className)
 		}
 	})
 

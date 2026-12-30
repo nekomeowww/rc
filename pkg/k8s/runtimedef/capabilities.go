@@ -460,10 +460,16 @@ func (c *StorageVolumeCapability) Validate(fldPath *field.Path) field.ErrorList 
 	)
 }
 
-// StorageCapability groups PersistentVolume and LXCFS capabilities.
+// StorageCapability groups PersistentVolume, LXCFS, and Worktree hot-mount
+// capabilities.
 type StorageCapability struct {
 	Volume *StorageVolumeCapability `json:"volume,omitempty"`
 	LXCFS  *ToggleCapability        `json:"lxcfs,omitempty"`
+	// HotMount reports whether the runtime can receive Worktree hot mounts
+	// from the rc node plugin while its processes keep running (ADR 0018).
+	// When it is not supported, Worktree mounts are static Pod volumes, and
+	// a mount change replaces the Pod.
+	HotMount *ToggleCapability `json:"hotMount,omitempty"`
 }
 
 // Validate checks nested storage capability fields.

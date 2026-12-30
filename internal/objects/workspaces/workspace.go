@@ -187,6 +187,8 @@ type WorkspaceWriteClaim struct {
 	Worktree string
 }
 
+// HotWorktreeMount is a Worktree mount that a running Linux Workspace Pod
+// receives without a restart (ADR 0018).
 type HotWorktreeMount struct {
 	Name      string
 	Worktree  string
@@ -402,11 +404,6 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 		}
 	})
 
-	hotMountRoot := ""
-	if platform.OS() == corev1.Linux {
-		hotMountRoot = hotMountHostRoot(workspace)
-	}
-
 	podLabels := map[string]string{archiveobj.WorkspaceManagedByLabel: workspace.Name}
 	if resolved.DataPlane != nil {
 		podLabels[metadata.LabelWorkspaceDataPlane] = "true"
@@ -438,7 +435,7 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 		}, Image: resolved.Image, ImagePullPolicy: workspace.Spec.ImagePullPolicy,
 		ImagePullSecrets: workspace.Spec.ImagePullSecrets,
 		HomeClaim:        resolved.HomeClaimName, HomeHostPath: resolved.HomeHostPath,
-		HotMountRoot:    hotMountRoot,
+		HotMountBus:     resolved.HotMountsEnabled(),
 		TranscriptScope: "workspace/" + string(workspace.UID),
 		ServiceAccount:  resolved.ServiceAccount, AutomountToken: resolved.AutomountSAToken,
 		Resources:               resolved.GPUPlan.Resources,

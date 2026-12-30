@@ -55,7 +55,7 @@ type NewRuntimePhaseParams struct {
 	// Archiver restores, archives, and cleans up the Home.
 	Archiver *workspace.Archiver
 
-	// HotMounter runs the Worktree hot-mount helper Pods.
+	// HotMounter removes the Worktree hot-mount carrier Pods.
 	HotMounter *workspace.HotMounter
 
 	// AdmissionRetries backs off a create the API server rejected.
@@ -300,7 +300,7 @@ func (p *RuntimePhase) createRuntimePod(state *workspaceState) (reconcilex.Obser
 		message := reconcilex.FormatAdmissionRejection("Workspace runtime Pod", apiStatusError(err))
 
 		// Release admitted holders so a rejected Workspace does not block others.
-		_, err = workspace.ReleaseAllClaims(state, state.Kube().Client(), state.Kube().LiveReader(), raw, p.hotMounter, childAccess{state.workspacePass}, ws.RunnerImage())
+		_, err = workspace.ReleaseAllClaims(state, state.Kube().Client(), state.Kube().LiveReader(), raw, p.hotMounter, childAccess{state.workspacePass})
 		if err != nil {
 			return reconcilex.Observation{}, err
 		}
@@ -357,7 +357,7 @@ func (p *RuntimePhase) syncRunningPod(state *workspaceState) (reconcilex.Observa
 	for _, step := range []func() error{
 		func() error { return ws.AdoptPlanFingerprint(state, state.Kube().Client(), fingerprint) },
 		func() error {
-			return ws.EnforceRunningWriteClaims(state, state.Kube().Client(), state.Kube().LiveReader(), fingerprint, p.hotMounter, childAccess{state.workspacePass})
+			return ws.EnforceRunningWriteClaims(state, state.Kube().Client(), state.Kube().LiveReader(), fingerprint)
 		},
 		func() error { return ws.SyncPodMetadata(state, state.Kube().Client()) },
 	} {
@@ -485,16 +485,9 @@ func (p *RuntimePhase) replaceRunningPod(state *workspaceState, subject string) 
 		return true, reconcilex.Observation{}, nil
 	}
 
-	removed, err := p.hotMounter.RemoveAll(state, childAccess{state.workspacePass}, state.Kube().LiveReader(), ws.Raw, ws.RunnerImage())
-	if err != nil {
-		return true, reconcilex.Observation{}, err
-	}
-
-	if !removed {
-		return true, reconcilex.Unhealthy(workspaceobj.ReasonUnmounting, "Workspace Worktree mounts are stopping"), nil
-	}
-
-	err = state.deletePod(ws.Pod)
+	// Deleting the Pod detaches its hot mounts. The carriers are removed
+	// once it is gone, before a replacement is created.
+	err := state.deletePod(ws.Pod)
 	if err != nil {
 		return true, reconcilex.Observation{}, fmt.Errorf("replace Workspace runtime Pod: %w", err)
 	}
@@ -506,26 +499,15 @@ func (p *RuntimePhase) replaceRunningPod(state *workspaceState, subject string) 
 
 // RecoverTerminalRuntimePhase is the RecoverTerminalRuntime housekeeping
 // phase: it replaces a runtime Pod that finished or failed.
-type RecoverTerminalRuntimePhase struct {
-	hotMounter *workspace.HotMounter
-}
+type RecoverTerminalRuntimePhase struct{}
 
 // NewRecoverTerminalRuntimePhaseParams are the dependencies of RecoverTerminalRuntimePhase.
-type NewRecoverTerminalRuntimePhaseParams struct {
-	// HotMounter runs the Worktree hot-mount helper Pods.
-	HotMounter *workspace.HotMounter
-}
+type NewRecoverTerminalRuntimePhaseParams struct{}
 
 // NewRecoverTerminalRuntimePhase returns the constructor of RecoverTerminalRuntimePhase.
-func NewRecoverTerminalRuntimePhase() func(params NewRecoverTerminalRuntimePhaseParams) (*RecoverTerminalRuntimePhase, error) {
-	return func(params NewRecoverTerminalRuntimePhaseParams) (*RecoverTerminalRuntimePhase, error) {
-		if params.HotMounter == nil {
-			return nil, errors.New("the RecoverTerminalRuntime phase needs HotMounter")
-		}
-
-		return &RecoverTerminalRuntimePhase{
-			hotMounter: params.HotMounter,
-		}, nil
+func NewRecoverTerminalRuntimePhase() func(NewRecoverTerminalRuntimePhaseParams) (*RecoverTerminalRuntimePhase, error) {
+	return func(NewRecoverTerminalRuntimePhaseParams) (*RecoverTerminalRuntimePhase, error) {
+		return &RecoverTerminalRuntimePhase{}, nil
 	}
 }
 
@@ -550,20 +532,9 @@ func (p *RecoverTerminalRuntimePhase) Act(state *workspaceState) (reconcilex.Obs
 		return reconcilex.Observation{}, nil
 	}
 
-	// Do not release write reservations until the old runtime AND every
-	// helper have disappeared. Failed helpers require their existing node
-	// cleanup Pods. Removing the mounts loses no diagnosis, so it starts in
-	// the first pass.
-	removed, err := p.hotMounter.RemoveAll(state, childAccess{state.workspacePass}, state.Kube().LiveReader(), state.raw(), state.cfg.HotMountImage)
-	if err != nil {
-		return reconcilex.Observation{}, err
-	}
-
-	if !removed {
-		plan.Message += "; waiting for old Worktree mounts to unmount"
-		return reconcilex.Observation{}, nil
-	}
-
+	// The hot-mount carriers stay until the Pod is gone: rc-node detaches
+	// the hot mounts when kubelet tears down the Pod's bus, and RuntimeReady
+	// removes the carriers before it releases the write reservations.
 	recorded := state.recordedCondition(workspacesv1alpha1.WorkspaceConditionRuntimeReady)
 	persisted := recorded != nil &&
 		recorded.Reason == workspacesv1alpha1.WorkspaceReasonRuntimeTerminal &&
@@ -573,7 +544,7 @@ func (p *RecoverTerminalRuntimePhase) Act(state *workspaceState) (reconcilex.Obs
 	}
 
 	if pod.DeletionTimestamp.IsZero() {
-		err = state.deletePod(pod)
+		err := state.deletePod(pod)
 		if err != nil {
 			return reconcilex.Observation{}, fmt.Errorf("delete terminal Workspace runtime Pod: %w", err)
 		}

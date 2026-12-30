@@ -33,6 +33,7 @@ type RuntimeOptions struct {
 	RCKubeImage         string
 	EnvToolsImage       string
 	PodLevelResources   bool
+	HotMounts           bool
 }
 
 // AddFlags binds the Workspace runtime and image flags onto fs.
@@ -60,4 +61,8 @@ func (o *RuntimeOptions) AddFlags(fs *pflag.FlagSet) {
 	fs.BoolVar(&o.PodLevelResources, "enable-pod-level-resources", false,
 		"Place Linux Workspace CPU and memory requests/limits on pod.spec.resources (KEP-2837, K8s 1.34+) "+
 			"so runtime and DinD sidecar containers share one elastic cgroup pool instead of static splitting.")
+	fs.BoolVar(&o.HotMounts, "enable-hot-mounts", false,
+		"Add the hot-mount bus of rc-node to Linux Workspace Pods whose runtime supports Worktree hot mounts. "+
+			"Enable it only when rc-node runs on every node that runs Linux Workspaces; "+
+			"otherwise Worktree mounts are static Pod volumes.")
 }

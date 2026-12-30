@@ -33,7 +33,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
-	"github.com/nekomeowww/rc/internal/models/hotmountpods"
+	"github.com/nekomeowww/rc/internal/models/carrierpods"
 	"github.com/nekomeowww/rc/internal/models/runtimepods"
 	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
 	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
@@ -163,13 +163,12 @@ func (ws *Workspace) AdmitAllMountClaims(ctx context.Context, kube client.Client
 }
 
 // EnforceRunningWriteClaims re-admits every Worktree writable by ws.Pod and
-// evicts the runtime Pod (after stopping Linux hot-mount helpers) if a
-// Worktree already mounted by this Workspace lost its write holder.
+// evicts the runtime Pod if a Worktree already mounted by this Workspace
+// lost its write holder. Its hot-mount carriers are removed once the Pod is
+// gone, before the holders are released.
 func (ws *Workspace) EnforceRunningWriteClaims(
 	ctx context.Context, kube client.Client, live client.Reader,
 	fingerprint string,
-	hotMounts *HotMounter,
-	children ChildAccess,
 ) error {
 	raw, resolved, pod := ws.Raw, ws.Plan, ws.Pod
 
@@ -223,17 +222,8 @@ func (ws *Workspace) EnforceRunningWriteClaims(
 			return conditions.Block(reason, message)
 		}
 
-		// A Worktree this runtime already writes is held by someone else: stop writing first.
-		if ws.IsLinux() {
-			removed, err := hotMounts.RemoveAll(ctx, children, live, raw, ws.RunnerImage())
-			if err != nil {
-				return err
-			}
-			if !removed {
-				return conditions.Block(reason, message)
-			}
-		}
-
+		// A Worktree this runtime already writes is held by someone else: stop
+		// writing first. Deleting the Pod detaches its hot mounts.
 		if pod.DeletionTimestamp == nil {
 			// NOTICE: raw delete with a UID precondition, so a stale copy never deletes
 			// a replacement Pod. Candidate to move to Pass.Delete.
@@ -247,22 +237,6 @@ func (ws *Workspace) EnforceRunningWriteClaims(
 	}
 
 	return nil
-}
-
-// HasHotMountPods reports from the cache whether any hot-mount helper or
-// cleanup Pod of ws exists.
-func HasHotMountPods(ctx context.Context, kube client.Client, ws *workspacesv1alpha1.Workspace) (bool, error) {
-	helpers, err := hotmountpods.FindManyHelpersOf(ctx, kube, ws)
-	if err != nil {
-		return false, fmt.Errorf("list hot Worktree mount Pods: %w", err)
-	}
-
-	cleanups, err := hotmountpods.FindManyCleanupsOf(ctx, kube, ws)
-	if err != nil {
-		return false, fmt.Errorf("list hot Worktree cleanup Pods: %w", err)
-	}
-
-	return len(helpers) > 0 || len(cleanups) > 0, nil
 }
 
 // WorktreeHolderIndex indexes Worktrees by the UIDs of the Workspaces in
@@ -345,15 +319,22 @@ func holdNeedsRelease(worktree *repositoriesv1alpha1.Worktree, key string, keep 
 	return !kept || (mode == worktreeobj.Read && existing.Mode == worktreeobj.Write)
 }
 
-// SyncLinuxHotMounts admits desired Worktree mounts, converges Linux hot-mount
-// helper Pods through children, and releases stale Worktree holders once mounted.
+// SyncLinuxHotMounts admits desired Worktree mounts, converges the Linux hot
+// mounts and their carrier Pods through children, and releases stale
+// Worktree holders once every removed mount is released.
 func (ws *Workspace) SyncLinuxHotMounts(ctx context.Context, kube client.Client, live client.Reader, hotMounts *HotMounter, children ChildAccess, active bool) error {
 	err := AdmitWorktreeMounts(ctx, kube, live, ws.Raw, ws.Plan.WorktreeMounts, workspaceobj.WorktreeModes(ws.Plan))
 	if err != nil {
 		return err
 	}
 
-	err = hotMounts.Sync(ctx, children, live, ws.Raw, ws.Pod, ws.Plan.HotMounts, active, ws.RunnerImage())
+	err = hotMounts.Sync(ctx, children, kube, HotMountTarget{
+		Workspace:    ws.Raw,
+		RuntimePod:   ws.Pod,
+		Planned:      ws.Plan.HotMounts,
+		Active:       active,
+		CarrierImage: ws.Plan.RCKubeImage,
+	})
 	if err != nil {
 		return err
 	}
@@ -409,7 +390,7 @@ func FindHeldRepositoryLeases(ctx context.Context, kube client.Client, ws *works
 // ReleaseRepositoryMounts drops ws's mount reservations from every Repository
 // whose access Lease the cache shows ws holding; each release is a
 // compare-and-swap on the live Lease. Call only after the runtime and
-// hot-mount helpers are gone. A hold the cache does not show yet is released
+// hot-mount carriers are gone. A hold the cache does not show yet is released
 // by the pass its Lease event starts, or, once ws is gone, by the Repository
 // controller's sweep.
 func ReleaseRepositoryMounts(ctx context.Context, kube client.Client, live client.Reader, ws *workspacesv1alpha1.Workspace) error {
@@ -432,15 +413,15 @@ func ReleaseRepositoryMounts(ctx context.Context, kube client.Client, live clien
 }
 
 // ReleaseAllClaims releases every Worktree and Repository mount holder of ws
-// once the runtime Pod it controls and all hot-mount helpers and cleanup Pods are absent,
-// verified live because a release lets another writer mount. It returns
-// false, releasing nothing, while any of them remains.
+// once the runtime Pod it controls and all hot-mount carrier Pods are
+// absent, verified live because a release lets another writer mount. It
+// deletes the carriers once the runtime Pod is gone. It returns false,
+// releasing nothing, while any of them remains.
 func ReleaseAllClaims(
 	ctx context.Context, kube client.Client, live client.Reader,
 	ws *workspacesv1alpha1.Workspace,
 	hotMounts *HotMounter,
 	children ChildAccess,
-	runnerImage string,
 ) (bool, error) {
 	pod, err := runtimepods.FindOneLiveOf(ctx, live, ws)
 	if err != nil {
@@ -451,9 +432,9 @@ func ReleaseAllClaims(
 		return false, nil
 	}
 
-	// RemoveAll verifies helper and cleanup Pod absence through the live
-	// APIReader; cached absence must not release another writer into an old mount.
-	removed, err := hotMounts.RemoveAll(ctx, children, live, ws, runnerImage)
+	// RemoveAll verifies carrier Pod absence through the live APIReader;
+	// cached absence must not release another writer into an old mount.
+	removed, err := hotMounts.RemoveAll(ctx, children, live, ws)
 	if err != nil || !removed {
 		return false, err
 	}
@@ -507,9 +488,9 @@ func workspaceUsesClaim(ctx context.Context, live client.Reader, ws *workspacesv
 		return false, nil
 	}
 
-	helpers, err := hotmountpods.FindManyHelpersLiveOf(ctx, live, ws)
+	carriers, err := carrierpods.FindManyLiveOf(ctx, live, ws)
 	if err != nil {
-		return false, fmt.Errorf("list: %w", err)
+		return false, err
 	}
 
 	hasClaim := func(candidate corev1.Pod) bool {
@@ -518,7 +499,7 @@ func workspaceUsesClaim(ctx context.Context, live client.Reader, ws *workspacesv
 		})
 	}
 
-	return hasClaim(*pod) || slices.ContainsFunc(helpers, hasClaim), nil
+	return hasClaim(*pod) || slices.ContainsFunc(carriers, hasClaim), nil
 }
 
 func podWriteClaims(pod *corev1.Pod) ([]workspaceobj.WorkspaceWriteClaim, error) {

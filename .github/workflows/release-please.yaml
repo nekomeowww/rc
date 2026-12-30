@@ -1,0 +1,37 @@
+name: Release Please
+
+on:
+  push:
+    branches: [main]
+
+concurrency: ${{ github.workflow }}-${{ github.ref }}
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run release-please
+        id: release-please
+        uses: googleapis/release-please-action@v5
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+      - name: Clone the code
+        if: ${{ steps.release-please.outputs.release_created == 'true' }}
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Publish the draft tag and start the release
+        if: steps.release-please.outputs.release_created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release-please.outputs.tag_name }}
+          RELEASE_SHA: ${{ steps.release-please.outputs.sha }}
+        run: bash hack/ci/dispatch-release.sh

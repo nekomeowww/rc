@@ -47,6 +47,18 @@ labels:
     description: >-
       Marks cleanup Pods that unmount orphaned hot-mount directories on a node.
 
+  - name: workspaces.rc.ayaka.io/hot-mount-carrier
+    const: LabelHotMountCarrier
+    resources:
+      - Pod
+    values:
+      - "true"
+    internalOnly: true
+    stage: Alpha
+    description: >-
+      Marks carrier Pods that reference hot-mounted Worktree PVCs so kubelet
+      stages them for rc-node (ADR 0018).
+
   - name: workspaces.rc.ayaka.io/hot-mount-helper
     const: LabelHotMountHelper
     resources:
@@ -202,6 +214,16 @@ annotations:
     stage: Alpha
     description: >-
       Records the mount specification signature on a hot-mount helper Pod.
+
+  - name: workspaces.rc.ayaka.io/hot-mounts
+    const: AnnotationHotMounts
+    resources:
+      - Pod
+    internalOnly: true
+    stage: Alpha
+    description: >-
+      Records the desired Worktree hot mounts of a Workspace runtime Pod as
+      JSON, which rc-node reads to attach and detach them (ADR 0018).
 
   - name: workspaces.rc.ayaka.io/plan-fingerprint
     const: AnnotationWorkspacePlanFingerprint

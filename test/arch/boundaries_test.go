@@ -65,6 +65,13 @@ var zones = []zone{
 		},
 	},
 	{
+		// The rc-node node plugin: CSI services and hot mounts on one node.
+		Name: "rcnode",
+		Prefixes: []string{
+			"internal/rcnode",
+		},
+	},
+	{
 		// Pod-side data plane servers.
 		Name: "datad-pod",
 		Prefixes: []string{
@@ -179,6 +186,12 @@ var rules = []rule{
 		Allow: []string{"common", "rckube", "public"},
 	},
 	{
+		ID:    "P3.rcnode",
+		Doc:   "rcnode builds only on the wire contract and public packages",
+		From:  "rcnode",
+		Allow: []string{"common", "rcnode", "public"},
+	},
+	{
 		ID:    "P4",
 		Doc:   "the Pod-side data plane builds only on common and rckube",
 		From:  "datad-pod",
@@ -283,6 +296,12 @@ var binaryRules = []binaryRule{
 			"pkg/aws/...",
 			"github.com/aws/aws-sdk-go-v2/...",
 		},
+	},
+	{
+		ID:    "B5",
+		Doc:   "rc-node links only common, rcnode, and public packages",
+		Bin:   "cmd/rc-node",
+		Allow: []string{"common", "rcnode", "public", "cmd"},
 	},
 	{
 		ID:          "B4",

@@ -6,6 +6,7 @@
 ```
 cmd/rc-manager/*               Manager entry & CLI flags (registers controllers/webhooks + data-plane-gateway)
 cmd/rc-kube/*                  In-Pod runtime daemon entry & subcommands
+cmd/rc-node/*                  Node plugin entry (hot-mount CSI driver DaemonSet, ADR 0018)
 cmd/rcctl/main.go              CLI entry
 apis/kubernetes/<group>/<version>/*  CRD schemas (+kubebuilder markers) & generated SDKs
 apis/metadata/*.yaml           Label and annotation registry (generates apis/kubernetes/metadata)
@@ -28,6 +29,11 @@ internal/rckube/*              Everything rc-kube runs in the Pod
   module                       Module host (Runner), Registration, Probes, and Claims for rc-kube Modules
   dockerd, gpucdi              The docker Module (dockerd supervision, lazy socket) and the gpu-cdi Module
   actions, blockmount, editsession, install, osprocess, shell   Leaf helpers of rc-kube subcommands
+internal/rcnode/*              Everything rc-node runs on a node: CSI Identity and Node services of the hot-mount bus, Worktree hot mounts, carrier release
+  hotmount                     Hot-mount reconciler (package hotmountctrl): attach, detach, mount conditions, carrier release
+  csiserver                    CSI Identity and Node services that publish and unpublish the bus volumes
+  nodestate                    Pod and volume records and bus directories below the rc-node state directory
+  hostmount                    Host mount table boundary over pkg/safemount; in-memory fake in hostmounttest
 internal/datad/*               Data plane
   gateway                      Manager-side Data Plane Gateway
   sandbox, envdserver, execdserver, sshserver, deviceserver, dataplane   Pod-side servers in rc-kube and their wiring
@@ -51,7 +57,7 @@ PROJECT                        Kubebuilder metadata Auto-generated (DO NOT EDIT)
 - `internal/objects/<group>` uses `package <group>` (without API version subdirectories; API versions live strictly in `apis/`) for shared group-scoped planning and helpers, imported with canonical aliases `configobj`, `deviceobj`, `repoobj`, and `workspaceobj`.
 - `internal/objects/<group>/<obj>` uses singular `package <obj>` (for example `package workspace`, `package runtimedefinition`) for dedicated multi-subsystem domain aggregates and lifecycle logic.
 - `internal/models/<objs>` uses plural `package <objs>` (for example `package homepvcs`, `package runtimepods`) for stateless Kubernetes data access and builders. Model functions take a cached `client.Client` and, only where a read must bypass the cache, a live `client.Reader`; they never import `objects`, `controllers`, or a sibling model (`test/arch/boundaries_test.go`).
-- **Process zones.** Every package belongs to one zone by path: `common` (`internal/common`, `internal/version`), `rckube`, Pod-side `datad`, manager-side `datad/gateway`, `k8s`, domain (`controllers`, `objects`, `models`, `managerconfig`, `metrics`), `rcctl`, and public (`pkg`, `apis`). `common` imports only `common` and public packages and holds no process, network, or Kubernetes client code; `rckube` imports only `common` and public packages; Pod-side `datad` adds `rckube`; `k8s` imports only `common`, `k8s`, and public packages; domain packages never import `rckube`, `datad`, or `rcctl`; rcctl may import `objects` but not controllers, models, or the manager configuration; rc-kube links only `common`, `rckube`, Pod-side `datad`, and public packages. `test/arch/boundaries_test.go` holds the zones, rules, and exceptions as data and runs in `make lint`; a new top-level `internal/` directory needs a zone there, and an exception needs a reason.
+- **Process zones.** Every package belongs to one zone by path: `common` (`internal/common`, `internal/version`), `rckube`, `rcnode`, Pod-side `datad`, manager-side `datad/gateway`, `k8s`, domain (`controllers`, `objects`, `models`, `managerconfig`, `metrics`), `rcctl`, and public (`pkg`, `apis`). `common` imports only `common` and public packages and holds no process, network, or Kubernetes client code; `rckube` and `rcnode` each import only `common`, their own zone, and public packages; Pod-side `datad` adds `rckube`; `k8s` imports only `common`, `k8s`, and public packages; domain packages never import `rckube`, `datad`, or `rcctl`; rcctl may import `objects` but not controllers, models, or the manager configuration; rc-kube links only `common`, `rckube`, Pod-side `datad`, and public packages; rc-node links only `common`, `rcnode`, and public packages. `test/arch/boundaries_test.go` holds the zones, rules, and exceptions as data and runs in `make lint`; a new top-level `internal/` directory needs a zone there, and an exception needs a reason.
 
 **Multi-group layout** (for projects with multiple API groups):
 ```

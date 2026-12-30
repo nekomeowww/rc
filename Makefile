@@ -354,10 +354,11 @@ arch-metrics: lint-arch ## Report package dependency graph stats (goda) and top 
 ##@ Build
 
 .PHONY: build
-build: manifests generate fmt vet ## Build manager, rcctl, and rc-kube binaries.
+build: manifests generate fmt vet ## Build manager, rcctl, rc-kube, and rc-node binaries.
 	go build -o bin/manager ./cmd/rc-manager
 	go build -o bin/rcctl ./cmd/rcctl
 	go build -o bin/rc-kube ./cmd/rc-kube
+	go build -o bin/rc-node ./cmd/rc-node
 
 .PHONY: build-windows
 build-windows: ## Cross-compile the Windows amd64 runtime binaries for image staging.

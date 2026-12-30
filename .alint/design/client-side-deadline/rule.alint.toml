@@ -1,0 +1,20 @@
+name = "client-side-deadline"
+builtInAgent = "basic-structured"
+instruction = """
+Principle:
+A timeout that only travels to the server inside a request does not bound the caller. If the server, a proxy, a child process, or the connection hangs, the caller waits as long as its context allows, which is forever for a context without a deadline. The function that builds the request and makes the remote call must also apply the timeout on its own side, with `context.WithTimeout` (or `WithDeadline`) around the call, usually the timeout plus a small grace so the server reports its own timeout first.
+
+Report a finding only when one function in the reviewed file does all of these:
+- builds the request itself: it puts a duration that bounds this very call (a field or flag named like `Timeout`, `TimeoutSeconds`, `--timeout`, `deadline`) into a request message, query, header, or command line that it constructs, and
+- sends that request with a remote client stub or process call (a generated gRPC client method, `http.Client.Do`, `exec.CommandContext`), and
+- passes a context that it does not bound with `context.WithTimeout` or `context.WithDeadline`.
+Anchor the finding on the remote call. Name the timeout and state the fix: wrap the context in `context.WithTimeout(ctx, timeout + grace)` with `defer cancel()` before the call.
+
+Do not report:
+- A function that only passes a duration as an argument to another function or method (a wrapper, a client of this repository). The function that builds the request is responsible.
+- Durations that describe something other than how long this call may take: session or credential lifetimes, idle, retention, lifecycle, polling intervals, or hold times.
+- A call whose context the same function already bounds, or a client constructed with its own per-call timeout (`http.Client{Timeout: ...}`).
+- Streaming or watch calls meant to stay open (`Watch`, server streams, `Attach`, interactive exec streams).
+- Test files and generated code.
+Every finding you output must be a violation that the author should change. Output nothing for code you checked and found fine or exempt.
+"""

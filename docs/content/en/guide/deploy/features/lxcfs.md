@@ -39,7 +39,7 @@ Run on the node. Confirm `proc` exposes `meminfo`, `cpuinfo`, `stat`, `uptime`, 
 </Prerequisite>
 </Prerequisites>
 
-Linux runtime <KubernetesPod>Pods</KubernetesPod> already use `hostPath` volumes for <RcWorktree /> hot mounts, so enabling LXCFS adds no new Pod Security requirement.
+LXCFS mounts `hostPath` volumes into Linux runtime <KubernetesPod>Pods</KubernetesPod>, so the Workspace <KubernetesNamespace>namespace</KubernetesNamespace> must allow `hostPath` volumes: the `baseline` and `restricted` Pod Security levels reject them. <RcWorktree /> hot mounts do not need `hostPath`.
 
 > [!WARNING]
 > - **A missing host file causes `FailedMount`.** `rc` mounts each file with `hostPath` type `File`. If a node does not serve a file, kubelet refuses to start the Pod and emits `FailedMount`; the Pod never starts with an empty fallback file.

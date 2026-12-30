@@ -42,7 +42,7 @@ helm version">
 > [!WARNING]
 > 不支持 `volumeBindingMode: WaitForFirstConsumer` 的 `StorageClass`。<RcWorkspace /> 制备会失败并报告 `StorageReady=False`（`WaitForFirstConsumerUnsupported`）。Kind 默认的 `standard`（`local-path`）使用 `WaitForFirstConsumer` 且不支持 <KubernetesPVC /> 克隆。本地测试请见[使用 Kind 在本地试用](#try-locally-with-kind)。
 
-在 <TechLinux /> 上，`rc` 通过特权挂载辅助程序与 `hostPath` 绑定挂载，将 <RcWorktree /> 热挂载至运行中的 Workspace，无需重启 Pod。
+在 <TechLinux /> 上，`rc` 通过 <RcNode /> 节点插件将 <RcWorktree /> 热挂载至运行中的 Workspace，无需重启 Pod；Workspace 命名空间无需为此放行特权 Pod 或 `hostPath` 卷（[隔离](../operate/security/isolation.md#hot-mount-node-plugin)）。
 
 ## 使用 Helm 安装 {#install-with-helm}
 

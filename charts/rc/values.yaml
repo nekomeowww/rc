@@ -99,6 +99,10 @@ managerConfig:
       # Set to true on Kubernetes >= 1.35 with PodLevelResources enabled to let
       # runtime and sidecar containers share a single Pod-level cgroup budget.
       podLevelResources: false
+      # hotMounts defaults to rcNode.enabled. Set it only when rc-node is
+      # deployed another way (true) or to keep static Worktree mounts while
+      # rc-node runs (false).
+      # hotMounts: true
     lifecycle:
       workspaceStartTimeout: 1h
       temporaryWorkspaceStartTimeout: 15m
@@ -323,6 +327,95 @@ dataPlaneGateway:
   tolerations: []
   affinity: {}
   terminationGracePeriodSeconds: 15
+
+# rc-node, the Worktree hot-mount node plugin.
+# A privileged DaemonSet in the release namespace that registers the
+# hotmounts.workspaces.rc.ayaka.io CSI driver with kubelet and mounts
+# Worktrees into running Linux Workspace Pods. It needs Linux 5.12 or later
+# on the nodes, and the cluster must allow inline CSI volumes of the driver.
+# rc-node must run on every node that runs Linux Workspaces: a Workspace Pod
+# scheduled to a node without rc-node stays in ContainerCreating, because
+# kubelet cannot set up its hot-mount bus.
+rcNode:
+  # Render the rc-node DaemonSet, its CSIDriver object, and its RBAC. It also
+  # sets managerConfig.config.runtime.hotMounts unless the values set it, so
+  # with false Workspace Pods get no hot-mount bus and Worktree mounts are
+  # static Pod volumes.
+  enabled: true
+  image:
+    # Full image reference. rc-node ships in the rc-kube image, so empty uses
+    # managerConfig.config.runtime.rcKubeImage.
+    reference: ""
+    pullPolicy: IfNotPresent
+  # The kubelet root directory on the nodes. Change it only for distributions
+  # that move it (for example k0s or MicroK8s).
+  kubeletDir: /var/lib/kubelet
+  # Host directory where rc-node keeps its bus directories and mount records.
+  stateDir: /var/lib/rc/node
+  # CRI socket rc-node uses to find Workspace containers and run
+  # rc-kube revalidate-mount in them. The socket's directory is mounted from
+  # the host.
+  criEndpoint: unix:///run/containerd/containerd.sock
+  # Port of the rc-node /healthz endpoint used by the probes.
+  healthPort: 9810
+  # rc-node must keep running while hot mounts exist on a node.
+  priorityClassName: system-node-critical
+  # How the DaemonSet replaces rc-node Pods. A node that is NotReady keeps an
+  # unavailable rc-node Pod, and every such Pod uses up maxUnavailable, so a
+  # rollout stops while as many nodes are down. Raise maxUnavailable (a count
+  # or a percentage) on clusters where nodes stay down for long. Do not set
+  # maxSurge: two rc-node Pods on one node would serve the same CSI socket.
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+  extraArgs: []
+  podAnnotations: {}
+  podLabels: {}
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+  nodeSelector:
+    kubernetes.io/os: linux
+  # Run on every node, including tainted ones, so every Workspace Pod can
+  # publish its hot-mount bus.
+  tolerations:
+    - operator: Exists
+  # Skip virtual-kubelet nodes: they accept the Pod but never run it, so the
+  # DaemonSet never becomes available and `helm upgrade --wait` times out.
+  # To skip another node pool that is not backed by a real kubelet, add a
+  # NotIn match expression on one of its labels (such as
+  # node.kubernetes.io/instance-type) to the same term; the expressions of one
+  # term must all match.
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              # Source: https://github.com/virtual-kubelet/virtual-kubelet/blob/7e1e44b5e4fb092f6a1f9c1449e555a0a7088515/node/nodeutil/controller.go#L314-L318
+              # NOTICE: nodeutil.NewNode labels every virtual-kubelet node type=virtual-kubelet.
+              - key: type
+                operator: NotIn
+                values:
+                  - virtual-kubelet
+  # The node-driver-registrar sidecar that registers rc-node with kubelet.
+  nodeDriverRegistrar:
+    image:
+      # Source: https://github.com/kubernetes-csi/node-driver-registrar/releases/tag/v2.13.0
+      repository: registry.k8s.io/sig-storage/csi-node-driver-registrar
+      tag: v2.13.0
+      pullPolicy: IfNotPresent
+    # Port of the registrar /healthz endpoint used by its liveness probe.
+    healthPort: 9809
+    resources:
+      requests:
+        cpu: 5m
+        memory: 16Mi
+      limits:
+        memory: 64Mi
 
 # ==============================================================================
 # Optional Infrastructure Subcharts (all disabled by default)

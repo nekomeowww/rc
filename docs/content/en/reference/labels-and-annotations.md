@@ -249,7 +249,7 @@ Records the numeric WorkspaceEnvironment revision number on an immutable revisio
 - **Applies to:** `Pod` · **Stage:** Alpha · **Internal-only:** Yes
 - **Values:** `true`
 
-Marks carrier Pods that reference hot-mounted Worktree PVCs so kubelet stages them for rc-node (ADR 0018).
+Marks carrier Pods that reference hot-mounted Worktree PVCs so kubelet stages them for rc-node.
 
 ### `workspaces.rc.ayaka.io/volume-role` {#workspaces-rc-ayaka-io-volume-role}
 
@@ -326,7 +326,7 @@ Records the canonical EnvSpec digest on a WorkspaceEnvironment build Pod and its
 
 - **Applies to:** `Pod` · **Stage:** Alpha · **Internal-only:** Yes
 
-Records the desired Worktree hot mounts of a Workspace runtime Pod as JSON, which rc-node reads to attach and detach them (ADR 0018).
+Records the desired Worktree hot mounts of a Workspace runtime Pod as JSON, which rc-node reads to attach and detach them.
 
 ### `workspaces.rc.ayaka.io/plan-fingerprint` {#workspaces-rc-ayaka-io-plan-fingerprint}
 

@@ -39,7 +39,7 @@ ls /var/lib/lxcfs/proc /var/lib/lxcfs/sys/devices/system/cpu/online">
 </Prerequisite>
 </Prerequisites>
 
-Linux 运行时 <KubernetesPod /> 已为 <RcWorktree /> 热挂载使用 `hostPath` 卷，因此启用 LXCFS 不会引入新的 Pod Security 要求。
+LXCFS 会向 Linux 运行时 <KubernetesPod /> 挂载 `hostPath` 卷，因此 Workspace <KubernetesNamespace>命名空间</KubernetesNamespace>必须允许 `hostPath` 卷：`baseline` 与 `restricted` 级别的 Pod 安全准入会拒绝它们。<RcWorktree /> 热挂载不需要 `hostPath`。
 
 > [!WARNING]
 > - **宿主机缺失文件会触发 `FailedMount`。** `rc` 以 `File` 类型 `hostPath` 逐个挂载文件；若节点未提供任一文件，kubelet 会拒绝启动 Pod 并上报 `FailedMount`，不会以空文件降级启动。

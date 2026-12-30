@@ -466,7 +466,7 @@ type StorageCapability struct {
 	Volume *StorageVolumeCapability `json:"volume,omitempty"`
 	LXCFS  *ToggleCapability        `json:"lxcfs,omitempty"`
 	// HotMount reports whether the runtime can receive Worktree hot mounts
-	// from the rc node plugin while its processes keep running (ADR 0018).
+	// from the rc node plugin while its processes keep running.
 	// When it is not supported, Worktree mounts are static Pod volumes, and
 	// a mount change replaces the Pod.
 	HotMount *ToggleCapability `json:"hotMount,omitempty"`

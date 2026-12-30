@@ -60,6 +60,9 @@ spec:
             {{- if .Values.managerConfig.required }}
             - --configmap-required
             {{- end }}
+            {{- else if .Values.rcNode.enabled }}
+            {{- /* Without the ConfigMap, the flag carries runtime.hotMounts (see configmap.yaml). */}}
+            - --enable-hot-mounts
             {{- end }}
             {{- if .Values.needyKvmGroup }}
             - --needy-kvm-group={{ .Values.needyKvmGroup }}

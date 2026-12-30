@@ -25,10 +25,11 @@ Environments cannot hide a terminal runtime or block its cleanup.
    `RuntimeCompleted` and the real Pod/container exit diagnosis.
 3. Wait for nonterminal executions bound to this exact Pod UID to become Lost
    through the execution controller. Unbound queued executions do not block.
-4. Remove old hot mounts. Failed helpers must complete their node cleanup Pods.
+4. Keep hot-mount carrier Pods until the runtime Pod is gone; deleting the
+   runtime Pod removes its hot-mount bus mounts.
 5. Delete the terminal runtime with a UID precondition. Wait for actual absence,
    including any deletion finalizers; do not force deletion.
-6. After the runtime and all mount/cleanup Pods are absent, release Worktree holders
+6. After the runtime and all carrier Pods are absent, release Worktree holders
    and Repository reservations. The existing provisioning path reacquires claims
    and creates the replacement using retained home storage.
 7. Publish Ready only when the replacement runtime and required mounts are ready;
@@ -41,7 +42,7 @@ writes nor owns nonterminal lifecycle transitions.
 ## Restart convergence and execution safety
 
 No dedicated recovery CRD fields or in-memory history are required. A controller
-restart re-observes the terminal Pod, execution bindings, mount/cleanup Pods,
+restart re-observes the terminal Pod, execution bindings, hot-mount carrier Pods,
 Leases, and Conditions. Status is written before destructive cleanup. A failed
 status write leaves the runtime untouched; interruption after status persistence
 or deletion resumes from the objects that remain. Direct API reads prevent

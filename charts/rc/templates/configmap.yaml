@@ -1,4 +1,15 @@
 {{- if .Values.managerConfig.enabled }}
+{{- /*
+runtime.hotMounts follows rcNode.enabled unless the values set it: the
+hot-mount bus is a CSI volume of rc-node, so Workspace Pods may only get it
+where rc-node runs.
+*/}}
+{{- $config := deepCopy (.Values.managerConfig.config | default dict) }}
+{{- $runtime := get $config "runtime" | default dict }}
+{{- if not (hasKey $runtime "hotMounts") }}
+{{- $_ := set $runtime "hotMounts" (.Values.rcNode.enabled | default false) }}
+{{- end }}
+{{- $_ := set $config "runtime" $runtime }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -9,7 +20,5 @@ metadata:
 data:
   {{ include "rc.configMapKey" . }}: |
     apiVersion: config.rc.ayaka.io/v1alpha1
-    {{- with .Values.managerConfig.config }}
-    {{- toYaml . | nindent 4 }}
-    {{- end }}
+    {{- toYaml $config | nindent 4 }}
 {{- end }}

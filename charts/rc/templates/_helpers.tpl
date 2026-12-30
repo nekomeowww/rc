@@ -124,3 +124,55 @@ Data Plane Gateway container image reference (defaults to controller image).
 {{- $tag := default (default .Chart.AppVersion .Values.image.tag) .Values.dataPlaneGateway.image.tag -}}
 {{- printf "%s:%s" $repo $tag }}
 {{- end }}
+
+{{/*
+rc-node labels.
+*/}}
+{{- define "rc.rcNodeLabels" -}}
+helm.sh/chart: {{ include "rc.chart" . }}
+{{ include "rc.rcNodeSelectorLabels" . }}
+{{- if .Chart.AppVersion }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+{{- end }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end }}
+
+{{/*
+rc-node selector labels.
+*/}}
+{{- define "rc.rcNodeSelectorLabels" -}}
+app.kubernetes.io/name: {{ include "rc.name" . }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: rc-node
+{{- end }}
+
+{{/*
+rc-node name, used for its DaemonSet, ServiceAccount, and RBAC.
+*/}}
+{{- define "rc.rcNodeName" -}}
+{{- printf "%s-node" (include "rc.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{/*
+rc.requireRCNodeValues fails the render when the values carry no rcNode
+defaults.
+NOTICE: `helm upgrade --reuse-values` renders a new chart with only the values
+of the old release, so after an upgrade from a release that predates rcNode
+`.Values.rcNode.enabled` would fail with a nil pointer, or rc-node would
+silently disappear. Templates cannot read the chart's values.yaml (Helm keeps
+it out of .Files), so the defaults cannot be filled in here.
+*/}}
+{{- define "rc.requireRCNodeValues" -}}
+{{- if not (hasKey (.Values.rcNode | default dict) "enabled") -}}
+{{- fail "rcNode values are missing, usually because `helm upgrade --reuse-values` kept only the values of a release that predates rc-node. Upgrade with --reset-then-reuse-values, or pass your values file with -f, so the chart defaults apply." -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+rc-node image: the rc-kube image unless rcNode.image.reference is set.
+*/}}
+{{- define "rc.rcNodeImage" -}}
+{{- $runtime := (.Values.managerConfig.config | default dict).runtime | default dict -}}
+{{- $fallback := printf "ghcr.io/nekomeowww/rc/rc-kube:%s" .Chart.AppVersion -}}
+{{- .Values.rcNode.image.reference | default $runtime.rcKubeImage | default $fallback }}
+{{- end }}

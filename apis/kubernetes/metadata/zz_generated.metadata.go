@@ -83,7 +83,7 @@ const (
 	// number on an immutable revision ConfigMap.
 	LabelEnvironmentRevision = "workspaces.rc.ayaka.io/environment-revision"
 	// LabelHotMountCarrier: Marks carrier Pods that reference hot-mounted Worktree
-	// PVCs so kubelet stages them for rc-node (ADR 0018).
+	// PVCs so kubelet stages them for rc-node.
 	LabelHotMountCarrier = "workspaces.rc.ayaka.io/hot-mount-carrier"
 	// LabelWorkspaceVolumeRole: Classifies auxiliary PersistentVolumeClaims owned
 	// by a Workspace or WorkspaceWarmPool, such as ephemeral Docker storage.
@@ -170,8 +170,7 @@ const (
 	// a WorkspaceEnvironment build Pod and its builder ConfigMap.
 	AnnotationEnvironmentEnvSpecDigest = "workspaces.rc.ayaka.io/envspec-digest"
 	// AnnotationHotMounts: Records the desired Worktree hot mounts of a Workspace
-	// runtime Pod as JSON, which rc-node reads to attach and detach them (ADR
-	// 0018).
+	// runtime Pod as JSON, which rc-node reads to attach and detach them.
 	AnnotationHotMounts = "workspaces.rc.ayaka.io/hot-mounts"
 	// AnnotationWorkspacePlanFingerprint: Records the fingerprint of the Workspace
 	// inputs of the Workspace Plan a Workspace runtime Pod was created from. A Pod
@@ -401,7 +400,7 @@ var allLabels = []Instance{
 		Stage:        StageAlpha,
 	},
 	{
-		Description:  "Marks carrier Pods that reference hot-mounted Worktree PVCs so kubelet stages them for rc-node (ADR 0018).",
+		Description:  "Marks carrier Pods that reference hot-mounted Worktree PVCs so kubelet stages them for rc-node.",
 		Group:        "workspaces",
 		InternalOnly: true,
 		Kind:         KindLabel,
@@ -639,7 +638,7 @@ var allAnnotations = []Instance{
 		Stage:        StageAlpha,
 	},
 	{
-		Description:  "Records the desired Worktree hot mounts of a Workspace runtime Pod as JSON, which rc-node reads to attach and detach them (ADR 0018).",
+		Description:  "Records the desired Worktree hot mounts of a Workspace runtime Pod as JSON, which rc-node reads to attach and detach them.",
 		Group:        "workspaces",
 		InternalOnly: true,
 		Kind:         KindAnnotation,

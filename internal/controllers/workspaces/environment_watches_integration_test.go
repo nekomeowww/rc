@@ -44,7 +44,10 @@ import (
 // These scenarios run the WorkspaceEnvironment controller in a manager, so
 // they prove that its watches wake it, not a test that calls Reconcile.
 var _ = Describe("WorkspaceEnvironment controller watches", Ordered, func() {
-	var namespace string
+	var (
+		namespace string
+		cached    client.Reader
+	)
 
 	environment := func(name string) func(g Gomega) *workspacesv1alpha1.WorkspaceEnvironment {
 		return func(g Gomega) *workspacesv1alpha1.WorkspaceEnvironment {
@@ -97,6 +100,7 @@ var _ = Describe("WorkspaceEnvironment controller watches", Ordered, func() {
 			Scheme: mgr.GetScheme(),
 			Config: mustTestManagerConfigStore(),
 		}
+		cached = reconciler.Client
 		Expect(reconciler.SetupWithManager(mgr)).To(Succeed())
 
 		mgrCtx, stopMgr := context.WithCancel(ctx)
@@ -174,6 +178,15 @@ var _ = Describe("WorkspaceEnvironment controller watches", Ordered, func() {
 			},
 		}
 		Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
+		// Wait for the Pod cache before the Environment can start a build.
+		// Otherwise a conflicting Pod create leaves a build PVC behind.
+		// envtest has no PVC protection controller to finish its deletion.
+		Eventually(func(g Gomega) {
+			pod := new(corev1.Pod)
+			g.Expect(cached.Get(ctx, client.ObjectKeyFromObject(foreign), pod)).To(Succeed())
+			g.Expect(pod.UID).To(Equal(foreign.UID))
+		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
+
 		Expect(k8sClient.Create(ctx, &corev1.ConfigMap{
 			Name:      name + "-envspec",
 			Namespace: namespace,

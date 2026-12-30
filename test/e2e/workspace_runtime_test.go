@@ -147,11 +147,9 @@ var _ = Describe("Workspace runtime", func() {
 			quietSuspendedBy = time.Now()
 			Expect(quietSuspendedBy).To(BeTemporally(">=", quietRunningSince.Add(quietIdleTimeout-clockSkew)),
 				"the Workspace suspended before its idle timeout")
-			Expect(workspaceText(workspaceNamespace, quietName,
-				"{.status.lifecycle.lastAutomaticSuspendReason}")).To(Equal("Idle"))
 
 			By("waiting for the runtime to stop")
-			waitWorkspaceSuspended(workspaceNamespace, quietName)
+			waitWorkspaceSuspended(workspaceNamespace, quietName, "Idle")
 		})
 
 		It("keeps a Workspace running while its service reports activity", func() {
@@ -242,8 +240,6 @@ spec:
 			}, maxRunDuration+transitionWindow, pollInterval).Should(Succeed())
 			Expect(time.Now()).To(BeTemporally(">=", runningSince.Add(maxRunDuration-clockSkew)),
 				"the Workspace suspended before its maximum run duration")
-			Expect(workspaceText(workspaceNamespace, workspaceName,
-				"{.status.lifecycle.lastAutomaticSuspendReason}")).To(Equal("MaxRunDuration"))
 
 			By("checking the execution was stopped")
 			Eventually(func(g Gomega) {
@@ -251,7 +247,7 @@ spec:
 				g.Expect(workspaceExecField(g, execName, "{.status.phase}")).To(Equal("Stopped"))
 			}, transitionWindow, pollInterval).Should(Succeed())
 
-			waitWorkspaceSuspended(workspaceNamespace, workspaceName)
+			waitWorkspaceSuspended(workspaceNamespace, workspaceName, "MaxRunDuration")
 		})
 	})
 
@@ -482,11 +478,12 @@ func waitWorkspaceReadyIn(ns, name string, timeout time.Duration) {
 	}, timeout, pollInterval).Should(Succeed())
 }
 
-func waitWorkspaceSuspended(ns, name string) {
+func waitWorkspaceSuspended(ns, name, reason string) {
 	GinkgoHelper()
 	Eventually(func(g Gomega) {
 		g.Expect(workspaceField(g, ns, name, "{.status.conditions[?(@.type=='Ready')].reason}")).To(Equal("Suspended"))
 		g.Expect(workspaceField(g, ns, name, "{.status.runningSince}")).To(BeEmpty())
+		g.Expect(workspaceField(g, ns, name, "{.status.lifecycle.lastAutomaticSuspendReason}")).To(Equal(reason))
 	}, transitionWindow, pollInterval).Should(Succeed())
 }
 

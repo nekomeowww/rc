@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -532,7 +533,7 @@ func (p *pass) revalidate(a *attachment) error {
 		return nil
 	}
 
-	cmd := cliargs.New(podmanifest.BridgeCommand, hotmount.RevalidateSubcommand).
+	cmd := cliargs.New(runtimeRCKube(p.pod), hotmount.RevalidateSubcommand).
 		String(hotmount.RevalidateFlagPath, a.containerPath()).
 		Strings()
 
@@ -546,6 +547,25 @@ func (p *pass) revalidate(a *attachment) error {
 	}
 
 	return nil
+}
+
+// runtimeRCKube returns the rc-kube executable of the runtime container of
+// pod. The manager injects rc-kube outside PATH and runs the runtime
+// container with its absolute path, so an absolute rc-kube command is the
+// one to run; otherwise the image provides rc-kube on PATH.
+func runtimeRCKube(pod *corev1.Pod) string {
+	for _, container := range pod.Spec.Containers {
+		if container.Name != podmanifest.RuntimeContainerName || len(container.Command) == 0 {
+			continue
+		}
+
+		executable := container.Command[0]
+		if path.IsAbs(executable) && path.Base(executable) == podmanifest.BridgeCommand {
+			return executable
+		}
+	}
+
+	return podmanifest.BridgeCommand
 }
 
 // overlapping returns a recorded attachment of the same bus whose mount

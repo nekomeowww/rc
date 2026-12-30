@@ -28,6 +28,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/nekomeowww/rc/internal/common/hotmount"
+	"github.com/nekomeowww/rc/internal/common/podmanifest"
 	"github.com/nekomeowww/rc/pkg/safemount"
 )
 
@@ -37,6 +38,10 @@ func defaultMounts() *fakeMounter {
 
 // testSubPath is the sub path of the Worktree that a sub path mount exposes.
 const testSubPath = "packages/app"
+
+// testInjectedRCKube is where the manager injects rc-kube into a Linux
+// runtime container.
+const testInjectedRCKube = "/opt/rc/bin/rc-kube"
 
 func TestPassSync(t *testing.T) {
 	t.Parallel()
@@ -262,6 +267,37 @@ func TestPassSync(t *testing.T) {
 
 		_, ok := env.condition(m)
 		assert.False(t, ok, "the condition of a mount no longer desired is removed")
+	})
+
+	// ROOT CAUSE:
+	//
+	// revalidate ran the bare rc-kube, but the manager injects rc-kube at
+	// /opt/rc/bin/rc-kube, which is not on the PATH of the runtime
+	// container. The exec failed with "executable file not found in $PATH",
+	// so every hot unmount stayed Busy in the Kind e2e suite.
+	//
+	// revalidate now runs the rc-kube that the runtime container runs, and
+	// the rc-kube on PATH only when an image provides it.
+	t.Run("revalidates with the rc-kube that the runtime container runs", func(t *testing.T) {
+		t.Parallel()
+
+		m := testMount()
+		pod := workspacePod(m)
+		pod.Spec.Containers = []corev1.Container{{
+			Name:    podmanifest.RuntimeContainerName,
+			Command: []string{testInjectedRCKube, "run"},
+		}}
+		env := newTestEnv(t, defaultMounts(), pod, carrierPod("carrier-a", "carrier-uid-a", testClaim))
+
+		_, err := env.reconcile()
+		require.NoError(t, err)
+
+		m.Detach = true
+		env.setDesired(m)
+
+		_, err = env.reconcile()
+		require.NoError(t, err)
+		assert.Equal(t, [][]string{{testInjectedRCKube, hotmount.RevalidateSubcommand, "--path=/workspace/src"}}, env.cri.execs)
 	})
 
 	t.Run("waits for a carrier that is not running", func(t *testing.T) {

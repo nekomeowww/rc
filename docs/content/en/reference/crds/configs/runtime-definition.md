@@ -145,13 +145,13 @@ StorageCapability groups PersistentVolume, LXCFS, and Worktree hot-mount capabil
 
 | Field | Type | Required | Default | Validation | Description |
 | --- | --- | --- | --- | --- | --- |
-| `hotMount` | [object](#runtimedefinition-spec-capabilities-storage-hotmount) | No | — | — | HotMount reports whether the runtime can receive Worktree hot mounts from the rc node plugin while its processes keep running (ADR 0018). When it is not supported, Worktree mounts are static Pod volumes, and a mount change replaces the Pod. |
+| `hotMount` | [object](#runtimedefinition-spec-capabilities-storage-hotmount) | No | — | — | HotMount reports whether the runtime can receive Worktree hot mounts from the rc node plugin while its processes keep running. When it is not supported, Worktree mounts are static Pod volumes, and a mount change replaces the Pod. |
 | `lxcfs` | [object](#runtimedefinition-spec-capabilities-storage-lxcfs) | No | — | — | ToggleCapability represents an optional boolean capability toggle. |
 | `volume` | [object](#runtimedefinition-spec-capabilities-storage-volume) | No | — | — | StorageVolumeCapability lists supported Kubernetes PersistentVolumeModes. |
 
 ### `spec.capabilities.storage.hotMount` {#runtimedefinition-spec-capabilities-storage-hotmount}
 
-HotMount reports whether the runtime can receive Worktree hot mounts from the rc node plugin while its processes keep running (ADR 0018). When it is not supported, Worktree mounts are static Pod volumes, and a mount change replaces the Pod.
+HotMount reports whether the runtime can receive Worktree hot mounts from the rc node plugin while its processes keep running. When it is not supported, Worktree mounts are static Pod volumes, and a mount change replaces the Pod.
 
 | Field | Type | Required | Default | Validation | Description |
 | --- | --- | --- | --- | --- | --- |

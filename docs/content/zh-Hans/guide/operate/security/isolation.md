@@ -67,13 +67,13 @@ Kubernetes 默认运行时，依赖 <TechLinux /> 命名空间、cgroup 与上�
 
 ## 热挂载节点插件 {#hot-mount-node-plugin}
 
-在 <TechLinux /> 上，rc 支持在不重建 <KubernetesPod /> 的前提下将 <RcWorktree /> 热挂载到运行中的 <RcWorkspace />（[ADR 0018](../../../../../adr/0018-hot-mount-worktrees-through-a-node-plugin.md)、[Workspace 运行时设计](../../../../../design/workspace-runtime.md)）。特权部分运行在 Workspace <KubernetesNamespace>命名空间</KubernetesNamespace>之外：
+在 <TechLinux /> 上，rc 支持在不重建 <KubernetesPod /> 的前提下将 <RcWorktree /> 热挂载到运行中的 <RcWorkspace />。特权部分运行在 Workspace <KubernetesNamespace>命名空间</KubernetesNamespace>之外：
 
 | 组件 | 运行位置 | 权限 |
 | --- | --- | --- |
 | 热挂载总线 | Workspace Pod 上 `hotmounts.workspaces.rc.ayaka.io` 驱动的两个内联 CSI 卷，位于 `/workspace` 与 `/mnt/rc/worktrees`，使用 `HostToContainer` 传播 | 无特权，不使用 `hostPath` |
 | Carrier Pod | Workspace 命名空间，与 Workspace Pod 位于同一<KubernetesNode>节点</KubernetesNode> | Pod 安全 `restricted` 级别 |
-| `rc-node` | rc 系统命名空间中的 DaemonSet | 特权，负责在总线中挂载与卸载 Worktree |
+| <RcNode /> | rc 系统命名空间中的 DaemonSet | 特权，负责在总线中挂载与卸载 Worktree |
 
 Carrier Pod 规格（[`internal/models/carrierpods/carrierpods.go`](../../../../../../internal/models/carrierpods/carrierpods.go)）：
 

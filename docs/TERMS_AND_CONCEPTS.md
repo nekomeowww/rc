@@ -292,8 +292,9 @@ Hot Mounts follow [ADR 0018](adr/0018-hot-mount-worktrees-through-a-node-plugin.
 - **Carrier Pod**: an unprivileged Pod on the Workspace Pod's node that
   references the hot-mounted PVCs so kubelet stages them. It replaced the
   per-mount helper Pod.
-- **rc-node** (**proposed**, no binary in the code yet): the privileged node
-  plugin that attaches and detaches Hot Mounts.
+- **rc-node**: the privileged node plugin, a DaemonSet in the rc system
+  namespace, that attaches and detaches Hot Mounts. Docs pages write it as
+  `<RcNode />`.
 
 *Avoid*: hot-mount helper (the per-mount privileged Pod that Carrier Pods replaced).
 

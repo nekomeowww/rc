@@ -46,7 +46,7 @@ labels:
     stage: Alpha
     description: >-
       Marks carrier Pods that reference hot-mounted Worktree PVCs so kubelet
-      stages them for rc-node (ADR 0018).
+      stages them for rc-node.
 
   - name: workspaces.rc.ayaka.io/volume-role
     const: LabelWorkspaceVolumeRole
@@ -182,7 +182,7 @@ annotations:
     stage: Alpha
     description: >-
       Records the desired Worktree hot mounts of a Workspace runtime Pod as
-      JSON, which rc-node reads to attach and detach them (ADR 0018).
+      JSON, which rc-node reads to attach and detach them.
 
   - name: workspaces.rc.ayaka.io/plan-fingerprint
     const: AnnotationWorkspacePlanFingerprint

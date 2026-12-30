@@ -67,13 +67,13 @@ To route Docker-enabled <TechLinux /> Workspaces onto a safe runtime automatical
 
 ## Hot-mount node plugin {#hot-mount-node-plugin}
 
-On <TechLinux />, rc can hot-mount a <RcWorktree /> into a running <RcWorkspace /> without replacing its <KubernetesPod /> ([ADR 0018](../../../../../adr/0018-hot-mount-worktrees-through-a-node-plugin.md), [Workspace runtime design](../../../../../design/workspace-runtime.md)). The privileged part runs outside the Workspace <KubernetesNamespace>namespace</KubernetesNamespace>:
+On <TechLinux />, rc can hot-mount a <RcWorktree /> into a running <RcWorkspace /> without replacing its <KubernetesPod />. The privileged part runs outside the Workspace <KubernetesNamespace>namespace</KubernetesNamespace>:
 
 | Part | Where it runs | Privilege |
 | --- | --- | --- |
 | Hot-mount bus | Two inline CSI volumes of the `hotmounts.workspaces.rc.ayaka.io` driver on the Workspace Pod, at `/workspace` and `/mnt/rc/worktrees` with `HostToContainer` propagation | None; no `hostPath` |
 | Carrier Pod | Workspace namespace, on the Workspace Pod's <KubernetesNode>node</KubernetesNode> | Pod Security `restricted` |
-| `rc-node` | DaemonSet in the rc system namespace | Privileged; it mounts and unmounts Worktrees in the bus |
+| <RcNode /> | DaemonSet in the rc system namespace | Privileged; it mounts and unmounts Worktrees in the bus |
 
 Carrier Pod properties ([`internal/models/carrierpods/carrierpods.go`](../../../../../../internal/models/carrierpods/carrierpods.go)):
 

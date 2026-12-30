@@ -42,7 +42,7 @@ Returns `yes` for a cluster administrator.
 > [!WARNING]
 > A `StorageClass` with `volumeBindingMode: WaitForFirstConsumer` is unsupported. <RcWorkspace /> provisioning fails with `StorageReady=False` (`WaitForFirstConsumerUnsupported`). Kind's default `standard` (`local-path`) class uses `WaitForFirstConsumer` and lacks <KubernetesPVC /> cloning. For local clusters, use [Try locally with Kind](#try-locally-with-kind).
 
-On <TechLinux />, `rc` attaches <RcWorktree>Worktrees</RcWorktree> to running Workspaces without restarting the Pod (Worktree hot-mount) through the `rc-node` node plugin. The Workspace namespace needs no privileged Pods or `hostPath` volumes for this ([Isolation](../operate/security/isolation.md#hot-mount-node-plugin)).
+On <TechLinux />, `rc` attaches <RcWorktree>Worktrees</RcWorktree> to running Workspaces without restarting the Pod (Worktree hot-mount) through the <RcNode /> node plugin. The Workspace namespace needs no privileged Pods or `hostPath` volumes for this ([Isolation](../operate/security/isolation.md#hot-mount-node-plugin)).
 
 ## Install with Helm {#install-with-helm}
 

@@ -269,7 +269,7 @@ Optional Workspace Data Plane Gateway (disabled by default). Runs `/manager data
 
 ## `rcNode` {#values-rcnode}
 
-rc-node, the Worktree hot-mount node plugin (ADR 0018). A privileged DaemonSet in the release namespace that registers the hotmounts.workspaces.rc.ayaka.io CSI driver with kubelet and mounts Worktrees into running Linux Workspace Pods. It needs Linux 5.12 or later on the nodes, and the cluster must allow inline CSI volumes of the driver. rc-node must run on every node that runs Linux Workspaces: a Workspace Pod scheduled to a node without rc-node stays in ContainerCreating, because kubelet cannot set up its hot-mount bus.
+rc-node, the Worktree hot-mount node plugin. A privileged DaemonSet in the release namespace that registers the hotmounts.workspaces.rc.ayaka.io CSI driver with kubelet and mounts Worktrees into running Linux Workspace Pods. It needs Linux 5.12 or later on the nodes, and the cluster must allow inline CSI volumes of the driver. rc-node must run on every node that runs Linux Workspaces: a Workspace Pod scheduled to a node without rc-node stays in ContainerCreating, because kubelet cannot set up its hot-mount bus.
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |

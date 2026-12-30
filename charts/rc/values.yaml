@@ -328,7 +328,7 @@ dataPlaneGateway:
   affinity: {}
   terminationGracePeriodSeconds: 15
 
-# rc-node, the Worktree hot-mount node plugin (ADR 0018).
+# rc-node, the Worktree hot-mount node plugin.
 # A privileged DaemonSet in the release namespace that registers the
 # hotmounts.workspaces.rc.ayaka.io CSI driver with kubelet and mounts
 # Worktrees into running Linux Workspace Pods. It needs Linux 5.12 or later

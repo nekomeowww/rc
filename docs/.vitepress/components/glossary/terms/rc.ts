@@ -631,6 +631,21 @@ export const rcTerms: GlossaryTerm[] = [
       },
     },
     {
+      id: 'rc-node',
+      component: 'RcNode',
+      name: 'rc-node',
+      aliases: { 'en': ['node plugin', 'hot-mount node plugin'], 'zh-Hans': ['节点插件', '热挂载节点插件'] },
+      icon: 'i-mingcute-plugin-line',
+      summary: {
+        'en': 'The privileged node plugin, a DaemonSet in the rc system namespace, that mounts Worktrees into running Linux Workspace Pods and unmounts them, without restarting the Pod.',
+        'zh-Hans': '特权节点插件，以 DaemonSet 运行在 rc 系统命名空间中。它把 Worktree 挂载进运行中的 Linux Workspace Pod 或卸载出来，不会重启 Pod。',
+      },
+      links: {
+        guide: 'guide/deploy/features/hot-mounts.md',
+        reference: 'reference/helm-values.md#values-rcnode',
+      },
+    },
+    {
       id: 'rcctl',
       component: 'Rcctl',
       tone: 'client',

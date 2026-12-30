@@ -32,7 +32,7 @@ On <TechLinux />, the runtime container runs as UID `1000`, with `allowPrivilege
 - **<TechGvisor />:** Interposes a user-space kernel (Sentry) between the <RcWorkspace /> and the host.
 - **<TechKata>Kata</TechKata>:** Runs each <KubernetesPod /> inside a hardware-virtualized microVM with its own guest kernel.
 
-Certain features require privileged containers—specifically <TechDocker>Docker-in-Docker</TechDocker> on some runtimes. Linux <RcWorktree /> hot mounts keep their privileged part in the `rc-node` DaemonSet outside the Workspace namespace. See [Isolation](isolation.md) for the full runtime comparison and privileged-component inventory.
+Certain features require privileged containers—specifically <TechDocker>Docker-in-Docker</TechDocker> on some runtimes. Linux <RcWorktree /> hot mounts keep their privileged part in the <RcNode /> DaemonSet outside the Workspace namespace. See [Isolation](isolation.md) for the full runtime comparison and privileged-component inventory.
 
 ## How do clients outside the cluster authenticate? {#how-do-clients-outside-the-cluster-authenticate}
 
@@ -57,7 +57,7 @@ Operator responsibilities outside rc's scope:
 
 - **Namespaces and RBAC:** Give every tenant a dedicated namespace, grant least-privilege Roles, and audit the default `rc-workspace` Role before running untrusted agents.
 - **Runtime selection:** Run untrusted code on <TechGvisor /> or <TechKata>Kata</TechKata>; never set `docker.allowUnsafeDefaultRuntime: true` on multi-tenant clusters.
-- **Pod Security admission:** <TechLinux /> <RcWorktree /> hot mounts only create `restricted` carrier <KubernetesPod>Pods</KubernetesPod> in the <RcWorkspace /> <KubernetesNamespace>namespace</KubernetesNamespace>; the privileged `rc-node` DaemonSet runs in the rc system namespace. Features such as LXCFS and Docker on some runtimes still need `hostPath` volumes or privileged containers; decide whether your Pod Security policy permits them ([Isolation](isolation.md#hot-mount-node-plugin)).
+- **Pod Security admission:** <TechLinux /> <RcWorktree /> hot mounts only create `restricted` carrier <KubernetesPod>Pods</KubernetesPod> in the <RcWorkspace /> <KubernetesNamespace>namespace</KubernetesNamespace>; the privileged <RcNode /> DaemonSet runs in the rc system namespace. Features such as LXCFS and Docker on some runtimes still need `hostPath` volumes or privileged containers; decide whether your Pod Security policy permits them ([Isolation](isolation.md#hot-mount-node-plugin)).
 - **Network policy:** rc imposes no ingress or egress restrictions on Workspace Pods; author NetworkPolicies and enforce them with your CNI.
 - **TLS in front of the gateway:** Terminate TLS at your Ingress, load balancer, or gateway (`--tls-cert-file`) so access tokens never traverse the network in plaintext.
 - **Gateway blast radius:** The chart's gateway ClusterRole reads Pods and Secrets across all namespaces. Lock down write access to the gateway <KubernetesDeployment /> and do not reuse its <KubernetesServiceAccount />.

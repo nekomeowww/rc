@@ -32,7 +32,7 @@
 - **<TechGvisor />：** 在 <RcWorkspace /> 与宿主机之间插入用户态内核（Sentry）。
 - **<TechKata>Kata</TechKata>：** 每个 <KubernetesPod /> 运行于拥有独立客户机内核的硬件虚拟化 microVM 内。
 
-部分能力需要特权容器，例如特定运行时上的 <TechDocker>Docker-in-Docker</TechDocker>。Linux <RcWorktree /> 热挂载的特权部分位于 Workspace 命名空间之外的 `rc-node` DaemonSet。完整对比与特权组件清单见[隔离](isolation.md)。
+部分能力需要特权容器，例如特定运行时上的 <TechDocker>Docker-in-Docker</TechDocker>。Linux <RcWorktree /> 热挂载的特权部分位于 Workspace 命名空间之外的 <RcNode /> DaemonSet。完整对比与特权组件清单见[隔离](isolation.md)。
 
 ## 集群外的客户端如何认证？ {#how-do-clients-outside-the-cluster-authenticate}
 
@@ -57,7 +57,7 @@ rc 从不将凭据内容写入持久 home 卷（[凭据](credentials.md)）。
 
 - **命名空间与 RBAC：** 按租户隔离命名空间，遵循最小权限原则授出 Role，在运行不受信任的 Agent 前审查默认 `rc-workspace` Role。
 - **运行时选型：** 运行不受信任代码时选用 <TechGvisor /> 或 <TechKata>Kata</TechKata>；多租户集群严禁开启 `docker.allowUnsafeDefaultRuntime: true`。
-- **Pod 安全准入：** <TechLinux /> <RcWorktree /> 热挂载只会在 <RcWorkspace /> <KubernetesNamespace>命名空间</KubernetesNamespace>内创建 `restricted` 级别的 carrier <KubernetesPod />；特权的 `rc-node` DaemonSet 运行在 rc 系统命名空间。LXCFS 以及部分运行时上的 Docker 等功能仍需要 `hostPath` 卷或特权容器，请评估 Pod 安全策略是否允许（[隔离](isolation.md#hot-mount-node-plugin)）。
+- **Pod 安全准入：** <TechLinux /> <RcWorktree /> 热挂载只会在 <RcWorkspace /> <KubernetesNamespace>命名空间</KubernetesNamespace>内创建 `restricted` 级别的 carrier <KubernetesPod />；特权的 <RcNode /> DaemonSet 运行在 rc 系统命名空间。LXCFS 以及部分运行时上的 Docker 等功能仍需要 `hostPath` 卷或特权容器，请评估 Pod 安全策略是否允许（[隔离](isolation.md#hot-mount-node-plugin)）。
 - **网络策略：** rc 不限制 Workspace Pod 的出入站流量，需自行编写 NetworkPolicy 并配合支持强制执行的 CNI。
 - **网关前端 TLS：** 在 Ingress、负载均衡器或网关自身（`--tls-cert-file`）终止 TLS，杜绝访问令牌明文传输。
 - **网关权限防护：** Chart 为网关绑定的 ClusterRole 可读取全集群命名空间的 Pod 与 Secret，须严格管控网关 <KubernetesDeployment /> 的变更权限，且勿复用其 <KubernetesServiceAccount />。

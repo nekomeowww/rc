@@ -191,8 +191,10 @@ them off for the cluster):
   `PlanClone` already rejects `Block` sources.
 - `ReadWriteOnce` and `ReadWriteMany` PVCs share the Workspace carrier.
   `ReadWriteOncePod` PVCs get a carrier each.
-- Worktrees declared when the Workspace is created keep their static Pod
-  volumes.
+- On a runtime with hot mounts, Worktrees declared when the Workspace is
+  created are hot-mounted too, after the runtime Pod starts. Static Pod
+  volumes remain only where hot mounts are off: Windows and macOS, a runtime
+  whose RuntimeDefinition turns them off, or `runtime.hotMounts: false`.
 
 ### Cutover
 

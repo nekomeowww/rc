@@ -282,7 +282,8 @@ a read-only Repository.
 
 A Worktree mount added to or removed from a running Linux Workspace Pod
 without replacing the Pod. Worktrees declared when the Workspace is created
-are static Pod volumes instead.
+are hot-mounted too, once the Pod runs; Worktree mounts are static Pod volumes
+only where hot mounts are off.
 
 Hot Mounts follow [ADR 0018](adr/0018-hot-mount-worktrees-through-a-node-plugin.md):
 

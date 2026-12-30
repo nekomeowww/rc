@@ -96,6 +96,11 @@ expect "passes no hot-mount flag with the ConfigMap" \
 expect "passes no hot-mount flag without rc-node" \
 	'--enable-hot-mounts' 0 --set managerConfig.enabled=false --set rcNode.enabled=false
 
+expect "rolls rc-node out one node at a time by default" \
+	'^      maxUnavailable: 1$' 1
+expect "uses the configured rc-node maxUnavailable" \
+	'^      maxUnavailable: 25%$' 1 --set-string rcNode.updateStrategy.rollingUpdate.maxUnavailable=25%
+
 if ((failures > 0)); then
 	echo "${failures} Helm chart check(s) failed" >&2
 	exit 1

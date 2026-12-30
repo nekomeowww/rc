@@ -280,6 +280,10 @@ rc-node, the Worktree hot-mount node plugin (ADR 0018). A privileged DaemonSet i
 | `rcNode.criEndpoint` | string | `"unix:///run/containerd/containerd.sock"` | CRI socket rc-node uses to find Workspace containers and run rc-kube revalidate-mount in them. The socket's directory is mounted from the host. |
 | `rcNode.healthPort` | int | `9810` | Port of the rc-node /healthz endpoint used by the probes. |
 | `rcNode.priorityClassName` | string | `"system-node-critical"` | rc-node must keep running while hot mounts exist on a node. |
+| `rcNode.updateStrategy` | object | — | How the DaemonSet replaces rc-node Pods. A node that is NotReady keeps an unavailable rc-node Pod, and every such Pod uses up maxUnavailable, so a rollout stops while as many nodes are down. Raise maxUnavailable (a count or a percentage) on clusters where nodes stay down for long. Do not set maxSurge: two rc-node Pods on one node would serve the same CSI socket. |
+| `rcNode.updateStrategy.type` | string | `"RollingUpdate"` | — |
+| `rcNode.updateStrategy.rollingUpdate` | object | — | — |
+| `rcNode.updateStrategy.rollingUpdate.maxUnavailable` | int | `1` | — |
 | `rcNode.extraArgs` | list | `[]` | — |
 | `rcNode.podAnnotations` | object | `{}` | — |
 | `rcNode.podLabels` | object | `{}` | — |

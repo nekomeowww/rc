@@ -19,8 +19,10 @@ spec:
   selector:
     matchLabels:
       {{- include "rc.rcNodeSelectorLabels" . | nindent 6 }}
+  {{- with .Values.rcNode.updateStrategy }}
   updateStrategy:
-    type: RollingUpdate
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   template:
     metadata:
       annotations:

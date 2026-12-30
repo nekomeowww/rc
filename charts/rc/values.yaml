@@ -358,6 +358,15 @@ rcNode:
   healthPort: 9810
   # rc-node must keep running while hot mounts exist on a node.
   priorityClassName: system-node-critical
+  # How the DaemonSet replaces rc-node Pods. A node that is NotReady keeps an
+  # unavailable rc-node Pod, and every such Pod uses up maxUnavailable, so a
+  # rollout stops while as many nodes are down. Raise maxUnavailable (a count
+  # or a percentage) on clusters where nodes stay down for long. Do not set
+  # maxSurge: two rc-node Pods on one node would serve the same CSI socket.
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
   extraArgs: []
   podAnnotations: {}
   podLabels: {}

@@ -100,6 +100,8 @@ type fakeMounter struct {
 	failBeneath map[string]error
 	// failDetach fails DetachBeneath of the path.
 	failDetach map[string]error
+	// failAttach fails AttachTo at the path.
+	failAttach map[string]error
 	// moveBeforeAttach renames a mount point to another path between its
 	// creation and AttachTo, like a tenant that owns the bus.
 	moveBeforeAttach map[string]string
@@ -114,6 +116,7 @@ func newFakeMounter(mountPoints ...string) *fakeMounter {
 		holders:          make(map[uint64][]holder),
 		failBeneath:      make(map[string]error),
 		failDetach:       make(map[string]error),
+		failAttach:       make(map[string]error),
 		moveBeforeAttach: make(map[string]string),
 	}
 	for _, p := range mountPoints {
@@ -287,6 +290,11 @@ func (t *fakeTree) AttachTo(target dirHandle) error {
 
 	t.m.mu.Lock()
 	defer t.m.mu.Unlock()
+
+	err := t.m.failAttach[path]
+	if err != nil {
+		return err
+	}
 
 	if moved, ok := t.m.moveBeforeAttach[path]; ok {
 		path = moved

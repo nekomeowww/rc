@@ -86,6 +86,33 @@ func TestNodePublishVolume(t *testing.T) {
 		assert.Equal(t, 1, mounts.attaches, "publishing a published target is a no-op")
 	})
 
+	// ROOT CAUSE:
+	//
+	// NodePublishVolume wrote the volume record and created the bus
+	// directory before the steps that can fail. kubelet treats a final error
+	// such as Internal as "not mounted": it removes the target directory and
+	// never calls NodeUnpublishVolume for it, so the record and the bus
+	// directory stayed on the node for good when the Pod went away before a
+	// retry succeeded.
+	//
+	// A failed publish now removes what it created before it returns.
+	// Reference: https://github.com/kubernetes/kubernetes/blob/v1.34.0/pkg/volume/csi/csi_mounter.go#L308-L316
+	t.Run("removes the record and bus directory of a failed publish", func(t *testing.T) {
+		t.Parallel()
+
+		mounts := newFakeMounter()
+		server := newTestNodeServer(t, mounts)
+		target := filepath.Join(t.TempDir(), "mount")
+		mounts.failAttach[target] = errors.New("invalid argument")
+
+		_, err := server.NodePublishVolume(t.Context(), publishRequest(target))
+		assert.Equal(t, codes.Internal, status.Code(err))
+
+		assert.NoFileExists(t, server.volumePath(testVolumeID), "the volume record is removed")
+		assert.Equal(t, []string{filepath.Join(server.stateDir, busesDir, string(testPodUID), hotmount.RoleWorkspace)}, mounts.removed, "the bus directory is removed")
+		assert.False(t, mounts.isMounted(target))
+	})
+
 	t.Run("rejects a volume that is not ephemeral", func(t *testing.T) {
 		t.Parallel()
 

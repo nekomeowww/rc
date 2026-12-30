@@ -137,7 +137,13 @@ func (s *nodeServer) NodePublishVolume(_ context.Context, req *csi.NodePublishVo
 
 	err = s.publish(bus, req.GetTargetPath())
 	if err != nil {
-		return nil, grpcError(codes.Internal, err)
+		// NOTICE: kubelet treats a final error such as Internal as "not
+		// mounted" and never calls NodeUnpublishVolume for it, so a failed
+		// publish removes what it created. publish attaches last, so nothing
+		// is mounted at the target here.
+		// Source: https://github.com/kubernetes/kubernetes/blob/v1.34.0/pkg/volume/csi/csi_mounter.go#L308-L316
+		// Source: https://github.com/kubernetes/kubernetes/blob/v1.34.0/pkg/volume/csi/csi_client.go#L711-L733
+		return nil, grpcError(codes.Internal, errors.Join(err, s.rollBackPublish(req.GetVolumeId(), bus)))
 	}
 
 	return &csi.NodePublishVolumeResponse{}, nil
@@ -230,6 +236,17 @@ func (s *nodeServer) publish(bus publishBus, target string) error {
 	}
 
 	return nil
+}
+
+// rollBackPublish removes the bus directory and the volume record of a
+// publish that failed.
+func (s *nodeServer) rollBackPublish(volumeID string, bus publishBus) error {
+	err := s.removeBusDirectory(publishedVolume{PodUID: bus.podUID, Role: bus.role})
+	if err != nil {
+		return err
+	}
+
+	return s.deleteVolume(volumeID)
 }
 
 // detachBus detaches every mount below target, deepest first, then target

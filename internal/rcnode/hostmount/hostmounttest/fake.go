@@ -145,6 +145,15 @@ func (m *Mounter) Mount(path string) {
 	m.Points[path] = true
 }
 
+// Unmount removes path from the fake mount table, like kubelet
+// unpublishing a volume.
+func (m *Mounter) Unmount(path string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	delete(m.Points, path)
+}
+
 type dir struct {
 	m    *Mounter
 	path string

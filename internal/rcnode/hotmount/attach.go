@@ -297,16 +297,7 @@ func (p *pass) attach(key string, want *wantedAttachment) {
 		return
 	}
 
-	published, err := p.host.published(bus)
-	if err != nil {
-		p.out.fail(want, err.Error())
-
-		return
-	}
-
-	if !published {
-		p.out.wait(want, "waiting for the "+want.Role+" bus volume to be published")
-
+	if !p.busPublished(want, bus) {
 		return
 	}
 
@@ -336,6 +327,16 @@ func (p *pass) attach(key string, want *wantedAttachment) {
 	added.HasDevice = src.ownFileSystem
 	added.State = nodestate.StateAttaching
 
+	// The API reads and the CRI call above ran without BusLock. Under it,
+	// the bus is checked again, so an unpublish that ran meanwhile is seen
+	// before anything is mounted below it.
+	p.host.busLock.Lock()
+	defer p.host.busLock.Unlock()
+
+	if !p.busPublished(want, bus) {
+		return
+	}
+
 	err = p.mountAttachment(key, &added, src, bus, userNamespace)
 	if err != nil {
 		p.out.fail(want, err.Error())
@@ -348,6 +349,25 @@ func (p *pass) attach(key string, want *wantedAttachment) {
 
 	p.save()
 	p.ctrl.log.Info("Attached hot mount", "pod", p.record.Namespace+"/"+p.record.Name, "path", added.ContainerPath(), "claim", added.ClaimName)
+}
+
+// busPublished reports whether kubelet has published the bus, and records
+// why the attachment waits or fails when it has not.
+func (p *pass) busPublished(want *wantedAttachment, bus busVolume) bool {
+	published, err := p.host.published(bus)
+	if err != nil {
+		p.out.fail(want, err.Error())
+
+		return false
+	}
+
+	if !published {
+		p.out.wait(want, "waiting for the "+want.Role+" bus volume to be published")
+
+		return false
+	}
+
+	return true
 }
 
 // mountAttachment prepares the mount, records it, attaches it, and checks

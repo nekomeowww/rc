@@ -60,8 +60,8 @@ type nodeServer struct {
 	busesDir string
 	mounts   hostmount.Mounter
 	volumes  *nodestate.VolumeStore
-	// busLock serializes bus publishing with the reconciler's attaches, so
-	// an attach never races an unpublish of the same bus.
+	// busLock serializes bus publishing with the reconciler's attaches and
+	// detaches, so an attach never races an unpublish of the same bus.
 	busLock *nodestate.BusLock
 }
 

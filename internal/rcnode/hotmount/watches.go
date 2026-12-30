@@ -78,8 +78,8 @@ func (c *Controller) enqueueWorkspaces(namespace string) {
 // EnqueueRecords queues the Pod of every loaded record, so mounts of Pods
 // that went away while rc-node was down are detached.
 func (c *Controller) EnqueueRecords() {
-	c.busLock.Lock()
-	defer c.busLock.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 
 	for _, record := range c.records {
 		c.queue.Add(queueKey{kind: keyWorkspace, namespace: record.Namespace, name: record.Name})

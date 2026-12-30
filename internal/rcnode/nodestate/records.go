@@ -235,10 +235,10 @@ func (s *VolumeStore) Delete(volumeID string) error {
 }
 
 // BusLock orders the CSI node service against the hot-mount reconciler. A
-// publish or unpublish of a bus and a reconcile pass that attaches below a
-// bus never run at the same time, so an attach never races the unpublish of
-// its bus. The reconciler holds it for a whole pass and also guards its
-// in-memory records with it.
+// publish or unpublish of a bus never runs while the reconciler checks a
+// bus and attaches or detaches below it, so an attach never races the
+// unpublish of its bus. The reconciler holds it only for those steps, never
+// across an API call or a CRI exec, because kubelet waits on the CSI calls.
 type BusLock struct {
 	sync.Mutex
 }

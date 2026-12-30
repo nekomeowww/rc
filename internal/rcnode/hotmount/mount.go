@@ -44,6 +44,11 @@ type host struct {
 	runtime ContainerRuntime
 	// procRoot is the node's /proc.
 	procRoot string
+	// busLock is shared with the CSI node service, which publishes and
+	// unpublishes the buses. The pass holds it only around steps that read
+	// or change the mounts below a bus, never across an API call or a CRI
+	// exec, so kubelet's CSI calls do not wait for them.
+	busLock *nodestate.BusLock
 }
 
 // preparedMount is a mount ready to attach: a detached clone of the source
@@ -300,6 +305,9 @@ func (p *pass) detach(key string, current *nodestate.Attachment) bool {
 // detachMount lazily detaches the mount when it is still in the mount
 // table. A bus that kubelet already unpublished has no mounts left.
 func (h host) detachMount(a *nodestate.Attachment) error {
+	h.busLock.Lock()
+	defer h.busLock.Unlock()
+
 	mounted, err := h.attached(a)
 	if err != nil || !mounted {
 		return err

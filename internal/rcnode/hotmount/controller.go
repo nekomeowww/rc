@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -78,9 +79,9 @@ type Controller struct {
 	queue      workqueue.TypedRateLimitingInterface[queueKey]
 	recheck    workqueue.TypedRateLimiter[queueKey]
 
-	// busLock is shared with the CSI node service. It is held for a whole
-	// reconcile pass and guards records and released.
-	busLock *nodestate.BusLock
+	// mu guards records and released. It is held for a whole reconcile
+	// pass; the CSI node service never takes it.
+	mu      sync.Mutex
 	records map[types.UID]*nodestate.PodRecord
 	// released maps the carrier Pods rc-node released to their namespace.
 	released map[types.UID]string
@@ -125,6 +126,7 @@ func New(cfg Config) (*Controller, error) {
 			mounts:   cfg.Mounts,
 			runtime:  cfg.Runtime,
 			procRoot: cfg.ProcRoot,
+			busLock:  cfg.BusLock,
 		},
 		recorder: cfg.Recorder,
 		store:    cfg.Store,
@@ -133,7 +135,6 @@ func New(cfg Config) (*Controller, error) {
 			workqueue.TypedRateLimitingQueueConfig[queueKey]{Name: "rc-node"},
 		),
 		recheck:  workqueue.NewTypedItemExponentialFailureRateLimiter[queueKey](recheckBaseDelay, recheckMaxDelay),
-		busLock:  cfg.BusLock,
 		records:  records,
 		released: make(map[types.UID]string),
 	}, nil
@@ -180,8 +181,8 @@ func (c *Controller) processNext(ctx context.Context) bool {
 // reconcile runs one pass for key. recheck asks for a pass on the local
 // timer because something no watch reports is pending.
 func (c *Controller) reconcile(ctx context.Context, key queueKey) (bool, error) {
-	c.busLock.Lock()
-	defer c.busLock.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 
 	if key.kind == keyRelease {
 		return false, c.releaseCarriers(key.namespace)

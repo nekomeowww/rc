@@ -76,6 +76,8 @@ type fakeCRI struct {
 	execs   [][]string
 	execIn  []string
 	execErr error
+	// block, when set, runs at the start of every ExecSync, outside mu.
+	block func()
 }
 
 func (r *fakeCRI) ContainerPID(context.Context, string) (int, error) {
@@ -83,6 +85,10 @@ func (r *fakeCRI) ContainerPID(context.Context, string) (int, error) {
 }
 
 func (r *fakeCRI) ExecSync(_ context.Context, containerID string, cmd []string, _ time.Duration) (ExecResult, error) {
+	if r.block != nil {
+		r.block()
+	}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 

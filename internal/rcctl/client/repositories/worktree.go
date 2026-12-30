@@ -156,19 +156,22 @@ func (c *WorktreeClient) Wait(ctx context.Context, worktree *repositoriesv1alpha
 			return false, fmt.Errorf("get Worktree: %w", err)
 		}
 
-		if _, pending := worktreeobj.BootstrapRetryPending(current); pending {
-			return false, nil
-		}
-
 		condition := meta.FindStatusCondition(current.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)
 		if condition == nil || condition.Status == metav1.ConditionUnknown {
 			return false, nil
 		}
 
 		if condition.Status == metav1.ConditionFalse {
+			// Only the previous bootstrap failure is stale. Other terminal
+			// failures can prevent the controller from starting the retry.
+			reason := repositoriesv1alpha1.WorktreeReason(condition.Reason)
+			if _, pending := worktreeobj.BootstrapRetryPending(current); pending && reason == repositoriesv1alpha1.WorktreeReasonBootstrapFailed {
+				return false, nil
+			}
+
 			// A Repository that waits for a user action fails its consumers
 			// with the volumeaccess reason, which is not a Worktree reason.
-			if repositoriesv1alpha1.WorktreeReason(condition.Reason).IsTerminal() || condition.Reason == volumeaccess.FailedReason {
+			if reason.IsTerminal() || condition.Reason == volumeaccess.FailedReason {
 				result = current
 				return true, nil
 			}

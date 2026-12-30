@@ -318,3 +318,50 @@ func TestWorktreeClientRetryAndWait(t *testing.T) {
 		assert.GreaterOrEqual(t, polls.Load(), int32(2), "Wait must keep polling past stale BootstrapFailed until ObservedBootstrapRetry matches")
 	})
 }
+
+// ROOT CAUSE:
+//
+// Wait ignored every Ready condition until the controller acknowledged the
+// retry. A lost PVC or a foreign Job prevents that acknowledgement, so the
+// CLI waited forever. Only the previous BootstrapFailed result is stale.
+func TestWorktreeClientWaitPendingRetry(t *testing.T) {
+	t.Parallel()
+
+	for _, reason := range []repositoriesv1alpha1.WorktreeReason{
+		repositoriesv1alpha1.WorktreeReasonVolumeClaimLost,
+		repositoriesv1alpha1.WorktreeReasonBootstrapJobConflict,
+	} {
+		t.Run(string(reason), func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				scheme := runtime.NewScheme()
+				require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+
+				worktree := &repositoriesv1alpha1.Worktree{
+					Name:      execTestWorktree,
+					Namespace: execTestNamespace,
+					Annotations: map[string]string{
+						worktreeobj.BootstrapRetryAnnotation: "retry-1",
+					},
+					Status: repositoriesv1alpha1.WorktreeStatus{
+						Conditions: []metav1.Condition{{
+							Type:    repositoriesv1alpha1.WorktreeConditionReady,
+							Status:  metav1.ConditionFalse,
+							Reason:  string(reason),
+							Message: "cannot start checkout",
+						}},
+					},
+				}
+				c := &WorktreeClient{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(worktree).Build()}
+
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+
+				err := c.Wait(ctx, worktree, io.Discard)
+				require.Error(t, err)
+				assert.EqualError(t, err, "worktree \""+worktree.Name+"\" failed: cannot start checkout")
+			})
+		})
+	}
+}

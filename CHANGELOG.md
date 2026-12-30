@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.66.3](https://github.com/nekomeowww/rc/compare/v0.66.2...v0.66.3) (2026-12-30)
+
+
+### Bug Fixes
+
+* **repositories,rcctl:** add worktree bootstrap retries, suspended unmount wait, and exec flag ordering ([#737](https://github.com/nekomeowww/rc/issues/737)) ([f70dc11](https://github.com/nekomeowww/rc/commit/f70dc114e9413324f1acdd816a3a970faf020ab8))
+* **workspaces:** canonicalize Linux credential mount paths and detect SSH config conflicts ([#736](https://github.com/nekomeowww/rc/issues/736)) ([42b0547](https://github.com/nekomeowww/rc/commit/42b0547c0b111fd091adf505848a639f91c84680))
+
 ## [0.66.2](https://github.com/nekomeowww/rc/compare/v0.66.1...v0.66.2) (2026-12-29)
 
 

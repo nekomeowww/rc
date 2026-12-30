@@ -246,6 +246,7 @@ func TestPassSync(t *testing.T) {
 		condition, _ := env.condition(m)
 		assert.Equal(t, hotmount.ReasonBusy, condition.Reason)
 		assert.Contains(t, condition.Message, "pid 77 (virtiofsd, fd)")
+		assert.Equal(t, []string{carrierSource("carrier-uid-a")}, env.mounts.holderTrees, "holders are looked for only inside the claim")
 		assert.True(t, env.ctrl.claimInUse(testNamespace, testClaim), "a busy mount keeps its claim in use")
 
 		env.mounts.holders[testDevice] = nil

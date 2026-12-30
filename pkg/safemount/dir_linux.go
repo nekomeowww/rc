@@ -223,6 +223,29 @@ func (d *Dir) Device() (uint64, error) {
 	return uint64(st.Dev), nil //nolint:unconvert // st.Dev is uint32 on some GOARCH values.
 }
 
+// PathInFilesystem returns the path of the directory inside its file
+// system: the root of the mount that d was opened through, joined with the
+// path of d below that mount. Pass it to WithinTree.
+func (d *Dir) PathInFilesystem() (string, error) {
+	link := "/proc/self/fd/" + strconv.Itoa(d.fd)
+
+	mounts, err := readMountInfo("/proc/self/mountinfo")
+	if err != nil {
+		return "", err
+	}
+
+	fsPath, ok, err := pathInFilesystem(link, mounts)
+	if err != nil {
+		return "", err
+	}
+
+	if !ok {
+		return "", errors.New("directory handle is not reachable from the root of this process")
+	}
+
+	return fsPath, nil
+}
+
 // DetachBeneath lazily unmounts (MNT_DETACH) the mount on the directory rel
 // below d. Processes that still use the mount keep using it until they let
 // go; new lookups of rel see the directory below. It fails with

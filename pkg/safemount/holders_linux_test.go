@@ -73,6 +73,58 @@ func TestFindHolders(t *testing.T) {
 		}
 	})
 
+	// ROOT CAUSE:
+	//
+	// FindHolders matched processes by st_dev alone. Directory-backed
+	// volumes (hostpath, local-path, NFS sub directories) share one file
+	// system, so every process working anywhere on that disk held every
+	// claim on it, and a hot unmount stayed Busy for good in the Kind e2e
+	// suite.
+	//
+	// WithinTree limits holders to files at or below the claim directory of
+	// the file system, read from the mount ID of each file and the root of
+	// that mount in the holder's mountinfo.
+	t.Run("finds only processes inside a tree of a shared file system", func(t *testing.T) {
+		t.Parallel()
+
+		mnt := t.TempDir()
+		mountTmpfs(t, mnt)
+		require.NoError(t, os.MkdirAll(filepath.Join(mnt, "claim", "sub"), 0o755))
+		require.NoError(t, os.MkdirAll(filepath.Join(mnt, "other"), 0o755))
+		require.NoError(t, os.MkdirAll(filepath.Join(mnt, "claimed"), 0o755))
+
+		// The bind mount exposes the claim directory, as kubelet publishes a
+		// directory-backed volume.
+		bound := filepath.Join(mnt, "claimed")
+		require.NoError(t, unix.Mount(filepath.Join(mnt, "claim"), bound, "", unix.MS_BIND, ""))
+		t.Cleanup(func() { _ = unix.Unmount(bound, unix.MNT_DETACH) })
+
+		claim := openRoot(t, bound)
+		root, err := claim.PathInFilesystem()
+		require.NoError(t, err)
+		assert.Equal(t, "/claim", root)
+		require.NoError(t, claim.Close())
+
+		throughBind := startSleep(t, filepath.Join(bound, "sub"))
+		direct := startSleep(t, filepath.Join(mnt, "claim"))
+		sibling := startSleep(t, filepath.Join(mnt, "other"))
+		file, err := os.Create(filepath.Join(mnt, "other", "file"))
+		require.NoError(t, err)
+		siblingFile := startSleep(t, t.TempDir(), file)
+		require.NoError(t, file.Close())
+
+		holders, err := FindHolders(deviceOf(t, mnt), WithinTree(root))
+		require.NoError(t, err)
+
+		assert.Contains(t, holders, Holder{PID: throughBind, Comm: "sleep", Kind: "cwd"})
+		assert.Contains(t, holders, Holder{PID: direct, Comm: "sleep", Kind: "cwd"})
+
+		for _, holder := range holders {
+			assert.NotEqual(t, sibling, holder.PID, "a sibling directory is outside the claim")
+			assert.NotEqual(t, siblingFile, holder.PID, "a file in a sibling directory is outside the claim")
+		}
+	})
+
 	t.Run("reads a proc root", func(t *testing.T) {
 		t.Parallel()
 

@@ -53,8 +53,13 @@ func (safeMounter) CloneTree(src dirHandle) (treeHandle, error) {
 	return safeTree{tree: cloned}, nil
 }
 
-func (safeMounter) FindHolders(device uint64) ([]holder, error) {
-	found, err := safemount.FindHolders(device)
+func (safeMounter) FindHolders(device uint64, root string) ([]holder, error) {
+	var opts []safemount.Option
+	if root != "" {
+		opts = append(opts, safemount.WithinTree(root))
+	}
+
+	found, err := safemount.FindHolders(device, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -110,6 +115,10 @@ func (d safeDir) WriteFileBeneath(rel string, data []byte, mode os.FileMode) err
 
 func (d safeDir) Device() (uint64, error) {
 	return d.dir.Device()
+}
+
+func (d safeDir) PathInFilesystem() (string, error) {
+	return d.dir.PathInFilesystem()
 }
 
 func (d safeDir) DetachBeneath(rel string) error {

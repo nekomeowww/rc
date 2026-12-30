@@ -88,6 +88,8 @@ type fakeMounter struct {
 	removed     []string
 	detached    []string
 	holders     map[uint64][]holder
+	// holderTrees are the trees FindHolders was asked about.
+	holderTrees []string
 	// failBeneath fails OpenBeneath of the path, like a planted symlink.
 	failBeneath map[string]error
 	// failDetach fails DetachBeneath of the path.
@@ -123,9 +125,11 @@ func (m *fakeMounter) CloneTree(src dirHandle) (treeHandle, error) {
 	return &fakeTree{m: m, source: src.(*fakeDir).path}, nil
 }
 
-func (m *fakeMounter) FindHolders(device uint64) ([]holder, error) {
+func (m *fakeMounter) FindHolders(device uint64, root string) ([]holder, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	m.holderTrees = append(m.holderTrees, root)
 
 	return m.holders[device], nil
 }
@@ -194,6 +198,12 @@ func (d *fakeDir) WriteFileBeneath(rel string, data []byte, _ os.FileMode) error
 
 func (d *fakeDir) Device() (uint64, error) {
 	return testDevice, nil
+}
+
+// PathInFilesystem returns the path of the directory, so every fake volume
+// is its own tree of the one fake device.
+func (d *fakeDir) PathInFilesystem() (string, error) {
+	return d.path, nil
 }
 
 func (d *fakeDir) DetachBeneath(rel string) error {

@@ -48,6 +48,7 @@ func (d *Dir) MkdirAllBeneath(rel string, mode os.FileMode, uid, gid int) (*Dir,
 func (d *Dir) WriteFileBeneath(rel string, data []byte, mode os.FileMode) error
 func (d *Dir) IsMountPoint() (bool, error)
 func (d *Dir) Device() (uint64, error)
+func (d *Dir) PathInFilesystem() (string, error)
 func (d *Dir) DetachBeneath(rel string) error
 func (d *Dir) RemoveAllBeneath(rel string) error
 
@@ -67,7 +68,14 @@ type Holder struct {
 
 func FindHolders(device uint64, opts ...Option) ([]Holder, error)
 func WithProcRoot(path string) Option
+func WithinTree(root string) Option
 ```
+
+- `FindHolders` matches by `st_dev`, which several directory-backed volumes
+  (hostpath, local-path, NFS sub directories) share. `WithinTree` keeps only
+  files at or below a volume root inside the file system, which
+  `PathInFilesystem` reads from the mount ID and the mount root in
+  `mountinfo`. A file it cannot place still counts as held.
 
 - Resolution uses `openat2` with
   `RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS|RESOLVE_NO_MAGICLINKS|RESOLVE_NO_XDEV`

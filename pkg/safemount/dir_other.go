@@ -49,6 +49,9 @@ func (*Dir) IsMountPoint() (bool, error) { return false, errors.ErrUnsupported }
 // Device is supported only on Linux.
 func (*Dir) Device() (uint64, error) { return 0, errors.ErrUnsupported }
 
+// PathInFilesystem is supported only on Linux.
+func (*Dir) PathInFilesystem() (string, error) { return "", errors.ErrUnsupported }
+
 // DetachBeneath is supported only on Linux.
 func (*Dir) DetachBeneath(string) error { return errors.ErrUnsupported }
 

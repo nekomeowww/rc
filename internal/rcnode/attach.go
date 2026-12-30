@@ -326,6 +326,11 @@ func (p *pass) mountAttachment(key string, added *attachment, src source, bus bu
 		if err != nil {
 			return fmt.Errorf("read device of claim %s: %w", added.ClaimName, err)
 		}
+
+		added.DeviceRoot, err = srcRoot.PathInFilesystem()
+		if err != nil {
+			return fmt.Errorf("read the path of claim %s in its file system: %w", added.ClaimName, err)
+		}
 	}
 
 	srcDir := srcRoot
@@ -477,8 +482,8 @@ func (p *pass) detach(key string, current *attachment) bool {
 		return false
 	}
 
-	if current.HasDevice && !p.deviceAttached(current.Device, current) {
-		holders, err := p.mounts.FindHolders(current.Device)
+	if current.HasDevice && !p.treeAttached(current) {
+		holders, err := p.mounts.FindHolders(current.Device, current.DeviceRoot)
 		if err != nil {
 			p.busy[key] = "could not scan for processes that use claim " + current.ClaimName + ": " + err.Error()
 

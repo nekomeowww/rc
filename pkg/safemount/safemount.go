@@ -70,6 +70,9 @@ type Option func(*options)
 
 type options struct {
 	procRoot string
+	// tree is the path inside the file system that WithinTree limits
+	// holders to; empty means the whole file system.
+	tree string
 }
 
 // WithProcRoot reads processes from the procfs mounted at path instead of
@@ -77,5 +80,16 @@ type options struct {
 func WithProcRoot(path string) Option {
 	return func(o *options) {
 		o.procRoot = path
+	}
+}
+
+// WithinTree limits FindHolders to files at or below root, a path inside the
+// file system as Dir.PathInFilesystem returns it. Volumes that are
+// directories of one shared file system (hostpath, local-path, NFS sub
+// directories) need it, because they share st_dev. A file whose path inside
+// the file system cannot be read still counts as held.
+func WithinTree(root string) Option {
+	return func(o *options) {
+		o.tree = root
 	}
 }

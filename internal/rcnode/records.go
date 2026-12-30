@@ -72,6 +72,11 @@ type attachment struct {
 	// means something.
 	Device    uint64 `json:"device,omitempty"`
 	HasDevice bool   `json:"hasDevice,omitempty"`
+	// DeviceRoot is the path of the volume root inside the file system of
+	// Device. A directory-backed volume (hostpath, local-path, an NFS sub
+	// directory) shares its file system with others, so holders count only
+	// at or below it.
+	DeviceRoot string `json:"deviceRoot,omitempty"`
 	// Users are the signatures of the hot mounts this attachment serves.
 	Users []string        `json:"users"`
 	State attachmentState `json:"state"`

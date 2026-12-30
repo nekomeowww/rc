@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -341,18 +342,31 @@ func (c *controller) claimInUse(namespace, claimName string) bool {
 	return false
 }
 
-// deviceAttached reports whether an attachment other than except still
+// treeAttached reports whether an attachment other than except still
 // attaches the file system on device.
-func (c *controller) deviceAttached(device uint64, except *attachment) bool {
+func (c *controller) treeAttached(except *attachment) bool {
 	for _, record := range c.records {
 		for _, a := range record.Attachments {
-			if a != except && a.HasDevice && a.Device == device && a.State != stateDetached {
+			if a != except && a.HasDevice && a.State != stateDetached && sharesTree(a, except) {
 				return true
 			}
 		}
 	}
 
 	return false
+}
+
+// sharesTree reports whether two attachments use the same device and one
+// volume root contains the other, so the holders of one are holders of the
+// other.
+func sharesTree(a, b *attachment) bool {
+	return a.Device == b.Device && (withinRoot(a.DeviceRoot, b.DeviceRoot) || withinRoot(b.DeviceRoot, a.DeviceRoot))
+}
+
+// withinRoot reports whether path is root or below it. An empty root is the
+// whole file system.
+func withinRoot(path, root string) bool {
+	return root == "" || root == "/" || path == root || strings.HasPrefix(path, root+"/")
 }
 
 func isCarrier(pod *corev1.Pod) bool {

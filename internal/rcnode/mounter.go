@@ -32,8 +32,10 @@ type mounter interface {
 	// CloneTree clones the mount tree at src as a detached mount.
 	CloneTree(src dirHandle) (treeHandle, error)
 	// FindHolders lists the processes on the node that still have a file
-	// descriptor, working directory, root, or mapping on device.
-	FindHolders(device uint64) ([]holder, error)
+	// descriptor, working directory, root, or mapping on device, at or below
+	// root inside its file system (the whole file system when root is
+	// empty).
+	FindHolders(device uint64, root string) ([]holder, error)
 	// MountPoints lists the mount points at or below path, from the mount
 	// table of rc-node's mount namespace.
 	MountPoints(path string) ([]string, error)
@@ -47,6 +49,7 @@ type dirHandle interface {
 	MkdirAllBeneath(rel string, mode os.FileMode, uid, gid int) (dirHandle, error)
 	WriteFileBeneath(rel string, data []byte, mode os.FileMode) error
 	Device() (uint64, error)
+	PathInFilesystem() (string, error)
 	DetachBeneath(rel string) error
 	RemoveAllBeneath(rel string) error
 }

@@ -58,3 +58,45 @@ func TestIsWorkspacePod(t *testing.T) {
 	assert.False(t, isWorkspacePod(carrierPod("carrier-a", "carrier-uid-a", testClaim)))
 	assert.True(t, isCarrier(carrierPod("carrier-a", "carrier-uid-a", testClaim)))
 }
+
+// ROOT CAUSE:
+//
+// deviceAttached skipped the holder scan of a detached claim whenever any
+// other attachment used the same device. Directory-backed volumes share one
+// file system, so an unrelated claim on the same disk let a busy claim be
+// released without a scan.
+//
+// sharesTree also requires that one volume root contains the other.
+func TestSharesTree(t *testing.T) {
+	t.Parallel()
+
+	claim := func(device uint64, root string) *attachment {
+		return &attachment{HasDevice: true, Device: device, DeviceRoot: root}
+	}
+
+	t.Run("shares the same root of one device", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, sharesTree(claim(1, "/pv-a"), claim(1, "/pv-a")))
+	})
+
+	t.Run("shares a root that contains the other", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, sharesTree(claim(1, "/"), claim(1, "/pv-a")))
+		assert.True(t, sharesTree(claim(1, "/pv-a/sub"), claim(1, "/pv-a")))
+	})
+
+	t.Run("does not share sibling volumes of one file system", func(t *testing.T) {
+		t.Parallel()
+
+		assert.False(t, sharesTree(claim(1, "/pv-a"), claim(1, "/pv-b")))
+		assert.False(t, sharesTree(claim(1, "/pv-a"), claim(1, "/pv-ab")))
+	})
+
+	t.Run("does not share another device", func(t *testing.T) {
+		t.Parallel()
+
+		assert.False(t, sharesTree(claim(1, "/pv-a"), claim(2, "/pv-a")))
+	})
+}

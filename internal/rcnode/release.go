@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/nekomeowww/rc/internal/common/hotmount"
+	"github.com/nekomeowww/rc/internal/rcnode/hostmount"
 )
 
 // releaseCarriers writes the release file of every terminating carrier Pod
@@ -102,7 +103,7 @@ func (c *controller) carrierReleasable(carrier *corev1.Pod, carriers []*corev1.P
 // volume. The carrier can write that directory, so it is opened as a root
 // and the file is written beneath it, never through a path string.
 func (c *controller) writeReleaseFile(carrier *corev1.Pod) error {
-	if !isSafeName(string(carrier.UID)) {
+	if !hostmount.IsPathComponent(string(carrier.UID)) {
 		return fmt.Errorf("carrier Pod %s/%s has an invalid UID", carrier.Namespace, carrier.Name)
 	}
 

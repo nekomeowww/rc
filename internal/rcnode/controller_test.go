@@ -21,6 +21,7 @@ package rcnode
 import (
 	"testing"
 
+	"github.com/nekomeowww/rc/internal/rcnode/nodestate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -48,7 +49,7 @@ func TestNewController(t *testing.T) {
 
 		_, err = env.reconcile()
 		require.NoError(t, err)
-		assert.False(t, env.mounts.isMounted(testWorkspaceBus+"/src"))
+		assert.False(t, env.mounts.IsMounted(testWorkspaceBus+"/src"))
 		assert.Empty(t, env.ctrl.records)
 	})
 }
@@ -72,8 +73,8 @@ func TestIsWorkspacePod(t *testing.T) {
 func TestSharesTree(t *testing.T) {
 	t.Parallel()
 
-	claim := func(device uint64, root string) *attachment {
-		return &attachment{HasDevice: true, Device: device, DeviceRoot: root}
+	claim := func(device uint64, root string) *nodestate.Attachment {
+		return &nodestate.Attachment{HasDevice: true, Device: device, DeviceRoot: root}
 	}
 
 	t.Run("shares the same root of one device", func(t *testing.T) {

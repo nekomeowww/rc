@@ -20,15 +20,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
-	"net"
-	"os"
-	"path/filepath"
-	"strings"
-	"sync"
 	"sync/atomic"
 
-	"github.com/container-storage-interface/spec/lib/go/csi"
 	"github.com/go-logr/logr"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
@@ -41,6 +34,9 @@ import (
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/events"
 
+	"github.com/nekomeowww/rc/internal/rcnode/csiserver"
+	"github.com/nekomeowww/rc/internal/rcnode/hostmount"
+	"github.com/nekomeowww/rc/internal/rcnode/nodestate"
 	"github.com/nekomeowww/rc/pkg/opshttp"
 )
 
@@ -84,7 +80,12 @@ func Run(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("create Kubernetes client: %w", err)
 	}
 
-	store, err := newRecordStore(filepath.Join(cfg.StateDir, recordsDir))
+	store, err := nodestate.NewRecordStore(cfg.StateDir)
+	if err != nil {
+		return err
+	}
+
+	volumes, err := nodestate.NewVolumeStore(cfg.StateDir)
 	if err != nil {
 		return err
 	}
@@ -105,8 +106,8 @@ func Run(ctx context.Context, cfg Config) error {
 	broadcaster.StartRecordingToSink(ctx.Done())
 	defer broadcaster.Shutdown()
 
-	busLock := new(sync.Mutex)
-	mounts := newMounter()
+	busLock := new(nodestate.BusLock)
+	mounts := hostmount.New()
 
 	ctrl, err := newController(controllerConfig{
 		log:        cfg.Log,
@@ -130,18 +131,18 @@ func Run(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("watch Pods: %w", err)
 	}
 
-	listener, err := listenUnix(cfg.CSIEndpoint)
+	listener, err := csiserver.Listen(cfg.CSIEndpoint)
 	if err != nil {
 		return err
 	}
 
-	server := grpc.NewServer(grpc.UnaryInterceptor(logCalls(cfg.Log)))
-	csi.RegisterIdentityServer(server, identityServer{})
-	csi.RegisterNodeServer(server, &nodeServer{
-		nodeName: cfg.NodeName,
-		stateDir: cfg.StateDir,
-		mounts:   mounts,
-		busLock:  busLock,
+	server := csiserver.New(csiserver.Config{
+		NodeName: cfg.NodeName,
+		StateDir: cfg.StateDir,
+		Mounts:   mounts,
+		Volumes:  volumes,
+		BusLock:  busLock,
+		Log:      cfg.Log,
 	})
 
 	var ready atomic.Bool
@@ -196,32 +197,4 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 
 	return nil
-}
-
-// listenUnix listens on a unix:// endpoint, replacing a socket a previous
-// run left behind.
-func listenUnix(endpoint string) (net.Listener, error) {
-	socket, ok := strings.CutPrefix(endpoint, "unix://")
-	if !ok || !filepath.IsAbs(socket) {
-		return nil, errors.New("CSI endpoint " + endpoint + " is not a unix:// address with an absolute path")
-	}
-
-	err := os.MkdirAll(filepath.Dir(socket), 0o750)
-	if err != nil {
-		return nil, fmt.Errorf("create CSI socket directory: %w", err)
-	}
-
-	err = os.Remove(socket)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("remove stale CSI socket: %w", err)
-	}
-
-	var config net.ListenConfig
-
-	listener, err := config.Listen(context.Background(), "unix", socket)
-	if err != nil {
-		return nil, fmt.Errorf("listen on CSI socket: %w", err)
-	}
-
-	return listener, nil
 }

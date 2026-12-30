@@ -26,8 +26,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -44,7 +42,8 @@ import (
 
 	"github.com/nekomeowww/rc/internal/common/hotmount"
 	"github.com/nekomeowww/rc/internal/common/podmanifest"
-	"github.com/nekomeowww/rc/pkg/safemount"
+	"github.com/nekomeowww/rc/internal/rcnode/hostmount/hostmounttest"
+	"github.com/nekomeowww/rc/internal/rcnode/nodestate"
 )
 
 const (
@@ -54,7 +53,7 @@ const (
 	testPodUID     = types.UID("pod-uid")
 	testClaim      = "claim-1"
 	testPV         = "pv-1"
-	testDevice     = uint64(42)
+	testDevice     = hostmounttest.Device
 	testPID        = 1234
 	testNode       = "node-a"
 	testVolumeID   = "csi-0123"
@@ -69,254 +68,6 @@ var (
 
 func carrierSource(carrierUID types.UID) string {
 	return testKubeletDir + "/pods/" + string(carrierUID) + "/volumes/kubernetes.io~csi/" + testPV + "/mount"
-}
-
-// fakeMount is a mount the fake mounter attached.
-type fakeMount struct {
-	source   string
-	readOnly bool
-	idmap    string
-}
-
-type fakeMkdir struct {
-	uid int
-	gid int
-}
-
-// fakeMounter models mount points, attaches, and holders in memory.
-type fakeMounter struct {
-	mu          sync.Mutex
-	mountPoints map[string]bool
-	attached    map[string]fakeMount
-	attaches    int
-	mkdirs      map[string]fakeMkdir
-	files       map[string][]byte
-	removed     []string
-	detached    []string
-	holders     map[uint64][]holder
-	// holderTrees are the trees FindHolders was asked about.
-	holderTrees []string
-	// failBeneath fails OpenBeneath of the path, like a planted symlink.
-	failBeneath map[string]error
-	// failDetach fails DetachBeneath of the path.
-	failDetach map[string]error
-	// failAttach fails AttachTo at the path.
-	failAttach map[string]error
-	// moveBeforeAttach renames a mount point to another path between its
-	// creation and AttachTo, like a tenant that owns the bus.
-	moveBeforeAttach map[string]string
-}
-
-func newFakeMounter(mountPoints ...string) *fakeMounter {
-	m := &fakeMounter{
-		mountPoints:      make(map[string]bool),
-		attached:         make(map[string]fakeMount),
-		mkdirs:           make(map[string]fakeMkdir),
-		files:            make(map[string][]byte),
-		holders:          make(map[uint64][]holder),
-		failBeneath:      make(map[string]error),
-		failDetach:       make(map[string]error),
-		failAttach:       make(map[string]error),
-		moveBeforeAttach: make(map[string]string),
-	}
-	for _, p := range mountPoints {
-		m.mountPoints[p] = true
-	}
-
-	return m
-}
-
-func (m *fakeMounter) OpenRoot(path string) (dirHandle, error) {
-	return &fakeDir{m: m, path: path}, nil
-}
-
-func (m *fakeMounter) CloneTree(src dirHandle) (treeHandle, error) {
-	return &fakeTree{m: m, source: src.(*fakeDir).path}, nil
-}
-
-func (m *fakeMounter) FindHolders(device uint64, root string) ([]holder, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	m.holderTrees = append(m.holderTrees, root)
-
-	return m.holders[device], nil
-}
-
-func (m *fakeMounter) MountPoints(path string) ([]string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	var points []string
-
-	for p := range m.mountPoints {
-		if p == path || strings.HasPrefix(p, path+"/") {
-			points = append(points, p)
-		}
-	}
-
-	slices.Sort(points)
-
-	return points, nil
-}
-
-func (m *fakeMounter) isMounted(path string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	return m.mountPoints[path]
-}
-
-type fakeDir struct {
-	m    *fakeMounter
-	path string
-}
-
-func (d *fakeDir) Close() error {
-	return nil
-}
-
-func (d *fakeDir) OpenBeneath(rel string) (dirHandle, error) {
-	full := filepath.Join(d.path, rel)
-	err := d.m.failBeneath[full]
-	if err != nil {
-		return nil, err
-	}
-
-	return &fakeDir{m: d.m, path: full}, nil
-}
-
-func (d *fakeDir) MkdirAllBeneath(rel string, _ os.FileMode, uid, gid int) (dirHandle, error) {
-	full := filepath.Join(d.path, rel)
-
-	d.m.mu.Lock()
-	d.m.mkdirs[full] = fakeMkdir{uid: uid, gid: gid}
-	d.m.mu.Unlock()
-
-	return &fakeDir{m: d.m, path: full}, nil
-}
-
-func (d *fakeDir) WriteFileBeneath(rel string, data []byte, _ os.FileMode) error {
-	d.m.mu.Lock()
-	defer d.m.mu.Unlock()
-
-	d.m.files[filepath.Join(d.path, rel)] = data
-
-	return nil
-}
-
-func (d *fakeDir) Device() (uint64, error) {
-	return testDevice, nil
-}
-
-// PathInFilesystem returns the path of the directory, so every fake volume
-// is its own tree of the one fake device.
-func (d *fakeDir) PathInFilesystem() (string, error) {
-	return d.path, nil
-}
-
-func (d *fakeDir) DetachBeneath(rel string) error {
-	full := filepath.Join(d.path, rel)
-
-	d.m.mu.Lock()
-	defer d.m.mu.Unlock()
-
-	err := d.m.failDetach[full]
-	if err != nil {
-		return err
-	}
-
-	if !d.m.mountPoints[full] {
-		return safemount.ErrNotMountPoint
-	}
-
-	// A lazy detach takes the whole tree below the mount point.
-	for p := range d.m.mountPoints {
-		if p == full || strings.HasPrefix(p, full+"/") {
-			delete(d.m.mountPoints, p)
-			delete(d.m.attached, p)
-		}
-	}
-
-	d.m.detached = append(d.m.detached, full)
-
-	return nil
-}
-
-func (d *fakeDir) RemoveAllBeneath(rel string) error {
-	full := filepath.Join(d.path, rel)
-
-	d.m.mu.Lock()
-	defer d.m.mu.Unlock()
-
-	for p := range d.m.mountPoints {
-		if p == full || strings.HasPrefix(p, full+"/") {
-			return safemount.ErrMountPoint
-		}
-	}
-
-	d.m.removed = append(d.m.removed, full)
-
-	return nil
-}
-
-type fakeTree struct {
-	m        *fakeMounter
-	source   string
-	readOnly bool
-	idmap    string
-	// attachedAt is where AttachTo put the mount.
-	attachedAt string
-}
-
-func (t *fakeTree) Close() error {
-	return nil
-}
-
-func (t *fakeTree) SetReadOnly() error {
-	t.readOnly = true
-
-	return nil
-}
-
-func (t *fakeTree) SetIDMap(userNamespace *os.File) error {
-	t.idmap = userNamespace.Name()
-
-	return nil
-}
-
-func (t *fakeTree) AttachTo(target dirHandle) error {
-	path := target.(*fakeDir).path
-
-	t.m.mu.Lock()
-	defer t.m.mu.Unlock()
-
-	err := t.m.failAttach[path]
-	if err != nil {
-		return err
-	}
-
-	if moved, ok := t.m.moveBeforeAttach[path]; ok {
-		path = moved
-	}
-
-	t.attachedAt = path
-	t.m.mountPoints[path] = true
-	t.m.attached[path] = fakeMount{source: t.source, readOnly: t.readOnly, idmap: t.idmap}
-	t.m.attaches++
-
-	return nil
-}
-
-func (t *fakeTree) Detach() error {
-	t.m.mu.Lock()
-	defer t.m.mu.Unlock()
-
-	delete(t.m.mountPoints, t.attachedAt)
-	delete(t.m.attached, t.attachedAt)
-	t.m.detached = append(t.m.detached, t.attachedAt)
-
-	return nil
 }
 
 // fakeCRI records ExecSync calls.
@@ -347,13 +98,13 @@ type testEnv struct {
 	ctrl     *controller
 	client   *fake.Clientset
 	indexer  cache.Indexer
-	mounts   *fakeMounter
+	mounts   *hostmounttest.Mounter
 	cri      *fakeCRI
 	recorder *events.FakeRecorder
 	stateDir string
 }
 
-func newTestEnv(t *testing.T, mounts *fakeMounter, objects ...*corev1.Pod) *testEnv {
+func newTestEnv(t *testing.T, mounts *hostmounttest.Mounter, objects ...*corev1.Pod) *testEnv {
 	t.Helper()
 
 	client := fake.NewClientset(
@@ -393,7 +144,7 @@ func newTestEnv(t *testing.T, mounts *fakeMounter, objects ...*corev1.Pod) *test
 func (e *testEnv) newController() *controller {
 	e.t.Helper()
 
-	store, err := newRecordStore(filepath.Join(e.stateDir, recordsDir))
+	store, err := nodestate.NewRecordStore(e.stateDir)
 	require.NoError(e.t, err)
 
 	ctrl, err := newController(controllerConfig{
@@ -407,11 +158,24 @@ func (e *testEnv) newController() *controller {
 		cri:        e.cri,
 		recorder:   e.recorder,
 		store:      store,
-		busLock:    new(sync.Mutex),
+		busLock:    new(nodestate.BusLock),
 	})
 	require.NoError(e.t, err)
 
 	return ctrl
+}
+
+// loadRecords reads the Pod records the controller saved.
+func (e *testEnv) loadRecords() map[types.UID]*nodestate.PodRecord {
+	e.t.Helper()
+
+	store, err := nodestate.NewRecordStore(e.stateDir)
+	require.NoError(e.t, err)
+
+	records, err := store.Load()
+	require.NoError(e.t, err)
+
+	return records
 }
 
 // procRoot holds <pid>/ns/user for the fake runtime container.

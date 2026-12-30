@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/nekomeowww/rc/internal/common/hotmount"
+	"github.com/nekomeowww/rc/internal/rcnode/hostmount"
 )
 
 // source is where the file system of a claim is visible to rc-node.
@@ -122,14 +123,14 @@ func (c *controller) resolveSource(ctx context.Context, namespace string, mount 
 
 	switch {
 	case volume.Spec.CSI != nil:
-		if !isSafeName(volume.Name) || !isSafeName(string(carrier.UID)) {
+		if !hostmount.IsPathComponent(volume.Name) || !hostmount.IsPathComponent(string(carrier.UID)) {
 			return source{}, errors.New("PersistentVolume " + volume.Name + " or its carrier has an invalid name")
 		}
 
 		src.path = csiVolumePath(c.kubeletDir, carrier.UID, volume.Name)
 		src.ownFileSystem = true
 
-		published, err := isMountPoint(c.mounts, src.path)
+		published, err := hostmount.IsMountPoint(c.mounts, src.path)
 		if err != nil {
 			return source{}, err
 		}

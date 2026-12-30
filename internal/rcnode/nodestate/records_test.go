@@ -1,5 +1,3 @@
-//go:build !windows
-
 /*
 Copyright 2026.
 
@@ -16,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package rcnode
+package nodestate
 
 import (
 	"os"
@@ -29,25 +27,33 @@ import (
 	"github.com/nekomeowww/rc/internal/common/hotmount"
 )
 
+const (
+	testPodUID    = "pod-uid"
+	testNamespace = "team"
+	testPodName   = "workspace"
+	testMountPath = "src"
+	testWorktree  = "wt-1"
+)
+
 func TestRecordStore(t *testing.T) {
 	t.Parallel()
 
 	t.Run("saves, loads, and deletes a record", func(t *testing.T) {
 		t.Parallel()
 
-		store, err := newRecordStore(filepath.Join(t.TempDir(), recordsDir))
+		store, err := NewRecordStore(t.TempDir())
 		require.NoError(t, err)
 
-		record := newPodRecord(testPodUID, testNamespace, testPodName)
-		record.Attachments[attachmentKey(hotmount.RoleWorkspace, testMountPath)] = &attachment{
+		record := NewPodRecord(testPodUID, testNamespace, testPodName)
+		record.Attachments[AttachmentKey(hotmount.RoleWorkspace, testMountPath)] = &Attachment{
 			Role:      hotmount.RoleWorkspace,
 			Rel:       testMountPath,
-			BusTarget: testWorkspaceBus,
-			ClaimName: testClaim,
-			Device:    testDevice,
+			BusTarget: "/kubelet/pods/pod-uid/volumes/kubernetes.io~csi/hot-worktrees/mount",
+			ClaimName: "claim-1",
+			Device:    42,
 			HasDevice: true,
 			Users:     []string{"sig"},
-			State:     stateAttached,
+			State:     StateAttached,
 		}
 		require.NoError(t, store.Save(record))
 
@@ -66,19 +72,32 @@ func TestRecordStore(t *testing.T) {
 	t.Run("fails on a record it cannot decode", func(t *testing.T) {
 		t.Parallel()
 
-		dir := filepath.Join(t.TempDir(), recordsDir)
-		store, err := newRecordStore(dir)
+		stateDir := t.TempDir()
+		store, err := NewRecordStore(stateDir)
 		require.NoError(t, err)
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "broken.json"), []byte("{"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(stateDir, recordsDir, "broken.json"), []byte("{"), 0o600))
 
 		_, err = store.Load()
 		require.Error(t, err)
+	})
+
+	t.Run("skips the temporary file of an interrupted save", func(t *testing.T) {
+		t.Parallel()
+
+		stateDir := t.TempDir()
+		store, err := NewRecordStore(stateDir)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(stateDir, recordsDir, "."+testPodUID+"-123"), []byte("{"), 0o600))
+
+		loaded, err := store.Load()
+		require.NoError(t, err)
+		assert.Empty(t, loaded)
 	})
 }
 
 func TestAttachmentContainerPath(t *testing.T) {
 	t.Parallel()
 
-	assert.Equal(t, "/workspace/src", (&attachment{Role: hotmount.RoleWorkspace, Rel: testMountPath}).containerPath())
-	assert.Equal(t, "/mnt/rc/worktrees/wt-1", (&attachment{Role: hotmount.RoleRoots, Rel: testWorktree}).containerPath())
+	assert.Equal(t, "/workspace/src", (&Attachment{Role: hotmount.RoleWorkspace, Rel: testMountPath}).ContainerPath())
+	assert.Equal(t, "/mnt/rc/worktrees/wt-1", (&Attachment{Role: hotmount.RoleRoots, Rel: testWorktree}).ContainerPath())
 }

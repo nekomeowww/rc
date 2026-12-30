@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -37,6 +36,8 @@ import (
 	"k8s.io/client-go/util/workqueue"
 
 	"github.com/nekomeowww/rc/internal/common/hotmount"
+	"github.com/nekomeowww/rc/internal/rcnode/hostmount"
+	"github.com/nekomeowww/rc/internal/rcnode/nodestate"
 )
 
 // NOTICE: rc-node is a node agent, not a controller-runtime controller. A
@@ -51,13 +52,6 @@ const (
 	// apiTimeout bounds one Kubernetes API call of a pass, which holds the
 	// bus lock (see the NOTICE on statusTimeout).
 	apiTimeout = 30 * time.Second
-)
-
-// State directory layout.
-const (
-	busesDir   = "buses"
-	recordsDir = "records"
-	volumesDir = "volumes"
 )
 
 type keyKind int
@@ -84,17 +78,17 @@ type controller struct {
 	procRoot   string
 	client     kubernetes.Interface
 	pods       corelisters.PodLister
-	mounts     mounter
+	mounts     hostmount.Mounter
 	cri        containerRuntime
 	recorder   events.EventRecorder
-	store      *recordStore
+	store      *nodestate.RecordStore
 	queue      workqueue.TypedRateLimitingInterface[queueKey]
 	recheck    workqueue.TypedRateLimiter[queueKey]
 
 	// busLock is shared with the CSI node service. It is held for a whole
 	// reconcile pass and guards records and released.
-	busLock *sync.Mutex
-	records map[types.UID]*podRecord
+	busLock *nodestate.BusLock
+	records map[types.UID]*nodestate.PodRecord
 	// released maps the carrier Pods rc-node released to their namespace.
 	released map[types.UID]string
 }
@@ -107,11 +101,11 @@ type controllerConfig struct {
 	procRoot   string
 	client     kubernetes.Interface
 	pods       corelisters.PodLister
-	mounts     mounter
+	mounts     hostmount.Mounter
 	cri        containerRuntime
 	recorder   events.EventRecorder
-	store      *recordStore
-	busLock    *sync.Mutex
+	store      *nodestate.RecordStore
+	busLock    *nodestate.BusLock
 }
 
 func newController(cfg controllerConfig) (*controller, error) {
@@ -280,7 +274,7 @@ func (c *controller) reconcile(ctx context.Context, key queueKey) (bool, error) 
 	if pod != nil {
 		record, ok := c.records[pod.UID]
 		if !ok {
-			record = newPodRecord(pod.UID, pod.Namespace, pod.Name)
+			record = nodestate.NewPodRecord(pod.UID, pod.Namespace, pod.Name)
 		}
 
 		pass := c.newPass(ctx, pod, record)
@@ -309,7 +303,7 @@ func (c *controller) recordUIDs(namespace, name string) []types.UID {
 
 // saveRecord persists record and tracks it in memory; a record without
 // attachments is forgotten.
-func (c *controller) saveRecord(record *podRecord) error {
+func (c *controller) saveRecord(record *nodestate.PodRecord) error {
 	err := c.store.Save(record)
 	if err != nil {
 		return err
@@ -344,10 +338,10 @@ func (c *controller) claimInUse(namespace, claimName string) bool {
 
 // treeAttached reports whether an attachment other than except still
 // attaches the file system on device.
-func (c *controller) treeAttached(except *attachment) bool {
+func (c *controller) treeAttached(except *nodestate.Attachment) bool {
 	for _, record := range c.records {
 		for _, a := range record.Attachments {
-			if a != except && a.HasDevice && a.State != stateDetached && sharesTree(a, except) {
+			if a != except && a.HasDevice && a.State != nodestate.StateDetached && sharesTree(a, except) {
 				return true
 			}
 		}
@@ -359,7 +353,7 @@ func (c *controller) treeAttached(except *attachment) bool {
 // sharesTree reports whether two attachments use the same device and one
 // volume root contains the other, so the holders of one are holders of the
 // other.
-func sharesTree(a, b *attachment) bool {
+func sharesTree(a, b *nodestate.Attachment) bool {
 	return a.Device == b.Device && (withinRoot(a.DeviceRoot, b.DeviceRoot) || withinRoot(b.DeviceRoot, a.DeviceRoot))
 }
 

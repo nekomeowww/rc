@@ -69,6 +69,36 @@ const (
 	RoleRoots     = "roots"
 )
 
+// IsRole reports whether role is RoleWorkspace or RoleRoots.
+func IsRole(role string) bool {
+	return role == RoleWorkspace || role == RoleRoots
+}
+
+// ParseOwner reads AttributeUID and AttributeGID from the volume attributes
+// of a bus volume.
+func ParseOwner(attributes map[string]string) (int, int, error) {
+	uid, err := parseID(attributes, AttributeUID)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	gid, err := parseID(attributes, AttributeGID)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	return uid, gid, nil
+}
+
+func parseID(attributes map[string]string, key string) (int, error) {
+	id, err := strconv.ParseUint(attributes[key], 10, 31)
+	if err != nil {
+		return 0, errors.New("missing or invalid " + key + " volume attribute")
+	}
+
+	return int(id), nil
+}
+
 // DesiredAnnotation holds the JSON-encoded Desired state on the Workspace
 // runtime Pod. The manager writes it; rc-node only reads it.
 const DesiredAnnotation = rcmetadata.AnnotationHotMounts

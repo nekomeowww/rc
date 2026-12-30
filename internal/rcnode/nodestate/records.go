@@ -14,44 +14,39 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package rcnode
+package nodestate
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"path/filepath"
-	"strings"
 
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/nekomeowww/rc/internal/common/hotmount"
 )
 
-// attachmentState is where an attachment is in its life cycle. rc-node
+// AttachmentState is where an attachment is in its life cycle. rc-node
 // writes the state before it changes the mount, so a restart resumes from
 // the last step that may have happened.
-type attachmentState string
+type AttachmentState string
 
 const (
-	// stateAttaching: rc-node may have attached the mount, or not yet.
-	stateAttaching attachmentState = "Attaching"
-	// stateAttached: the mount is attached below the bus.
-	stateAttached attachmentState = "Attached"
-	// stateDetached: the mount is detached on the host, but the guest view
+	// StateAttaching: rc-node may have attached the mount, or not yet.
+	StateAttaching AttachmentState = "Attaching"
+	// StateAttached: the mount is attached below the bus.
+	StateAttached AttachmentState = "Attached"
+	// StateDetached: the mount is detached on the host, but the guest view
 	// or a process on the node may still use its file system.
-	stateDetached attachmentState = "Detached"
+	StateDetached AttachmentState = "Detached"
 )
 
-// attachment is one mount rc-node attached below a bus volume of a
+// Attachment is one mount rc-node attached below a bus volume of a
 // Workspace Pod: either the visible mount of a hot mount below
 // hotmount.WorkspaceMountPath, or a Worktree root below
 // hotmount.RootsMountPath. An attachment stays in the record until nothing
 // on the node uses its file system any more, so the carriers that publish
 // its claim stay until then.
-type attachment struct {
+type Attachment struct {
 	// Role is hotmount.RoleWorkspace or hotmount.RoleRoots.
 	Role string `json:"role"`
 	// Rel is the mount point relative to the bus root.
@@ -79,11 +74,11 @@ type attachment struct {
 	DeviceRoot string `json:"deviceRoot,omitempty"`
 	// Users are the signatures of the hot mounts this attachment serves.
 	Users []string        `json:"users"`
-	State attachmentState `json:"state"`
+	State AttachmentState `json:"state"`
 }
 
-// containerPath is the mount point inside the Workspace runtime container.
-func (a *attachment) containerPath() string {
+// ContainerPath is the mount point inside the Workspace runtime container.
+func (a *Attachment) ContainerPath() string {
 	if a.Role == hotmount.RoleRoots {
 		return hotmount.RootsMountPath + "/" + a.Rel
 	}
@@ -91,72 +86,65 @@ func (a *attachment) containerPath() string {
 	return hotmount.WorkspaceMountPath + "/" + a.Rel
 }
 
-// podRecord is every attachment rc-node made in one Workspace Pod.
-type podRecord struct {
+// PodRecord is every attachment rc-node made in one Workspace Pod.
+type PodRecord struct {
 	UID         types.UID              `json:"uid"`
 	Namespace   string                 `json:"namespace"`
 	Name        string                 `json:"name"`
-	Attachments map[string]*attachment `json:"attachments"`
+	Attachments map[string]*Attachment `json:"attachments"`
 }
 
-func newPodRecord(uid types.UID, namespace, name string) *podRecord {
-	return &podRecord{
+// NewPodRecord returns an empty record of a Pod.
+func NewPodRecord(uid types.UID, namespace, name string) *PodRecord {
+	return &PodRecord{
 		UID:         uid,
 		Namespace:   namespace,
 		Name:        name,
-		Attachments: make(map[string]*attachment),
+		Attachments: make(map[string]*Attachment),
 	}
 }
 
-// attachmentKey identifies an attachment within a Pod: its bus role and
+// AttachmentKey identifies an attachment within a Pod: its bus role and
 // mount point.
-func attachmentKey(role, rel string) string {
+func AttachmentKey(role, rel string) string {
 	return role + ":" + rel
 }
 
-// recordStore persists one JSON file per Workspace Pod below dir.
-type recordStore struct {
-	dir string
+// RecordStore keeps one PodRecord per Workspace Pod.
+type RecordStore struct {
+	files *jsonFiles
 }
 
-func newRecordStore(dir string) (*recordStore, error) {
-	err := os.MkdirAll(dir, 0o700)
+// NewRecordStore opens the Pod records below stateDir.
+func NewRecordStore(stateDir string) (*RecordStore, error) {
+	files, err := newJSONFiles(filepath.Join(stateDir, recordsDir))
 	if err != nil {
-		return nil, fmt.Errorf("create record directory: %w", err)
+		return nil, err
 	}
 
-	return &recordStore{dir: dir}, nil
+	return &RecordStore{files: files}, nil
 }
 
 // Load reads every record. A file that cannot be decoded fails the load,
 // because dropping it would forget mounts that are still attached.
-func (s *recordStore) Load() (map[types.UID]*podRecord, error) {
-	entries, err := os.ReadDir(s.dir)
+func (s *RecordStore) Load() (map[types.UID]*PodRecord, error) {
+	names, err := s.files.names()
 	if err != nil {
-		return nil, fmt.Errorf("read record directory: %w", err)
+		return nil, err
 	}
 
-	records := make(map[types.UID]*podRecord, len(entries))
+	records := make(map[types.UID]*PodRecord, len(names))
 
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
-			continue
-		}
+	for _, name := range names {
+		var record PodRecord
 
-		data, err := os.ReadFile(filepath.Join(s.dir, entry.Name()))
+		_, err := s.files.read(name, &record)
 		if err != nil {
-			return nil, fmt.Errorf("read record %s: %w", entry.Name(), err)
-		}
-
-		var record podRecord
-
-		err = json.Unmarshal(data, &record)
-		if err != nil {
-			return nil, fmt.Errorf("decode record %s: %w", entry.Name(), err)
+			return nil, fmt.Errorf("load record: %w", err)
 		}
 
 		if record.Attachments == nil {
-			record.Attachments = make(map[string]*attachment)
+			record.Attachments = make(map[string]*Attachment)
 		}
 
 		records[record.UID] = &record
@@ -167,54 +155,25 @@ func (s *recordStore) Load() (map[types.UID]*podRecord, error) {
 
 // Save writes the record atomically, or removes its file when the record
 // has no attachments.
-func (s *recordStore) Save(record *podRecord) error {
+func (s *RecordStore) Save(record *PodRecord) error {
 	if len(record.Attachments) == 0 {
 		return s.Delete(record.UID)
 	}
 
-	data, err := json.Marshal(record)
+	err := s.files.write(string(record.UID), record)
 	if err != nil {
-		return fmt.Errorf("encode record of Pod %s: %w", record.UID, err)
-	}
-
-	tmp, err := os.CreateTemp(s.dir, "."+string(record.UID)+"-*")
-	if err != nil {
-		return fmt.Errorf("create record of Pod %s: %w", record.UID, err)
-	}
-
-	_, err = tmp.Write(data)
-	if err == nil {
-		err = tmp.Sync()
-	}
-
-	closeErr := tmp.Close()
-	if err == nil {
-		err = closeErr
-	}
-
-	if err == nil {
-		err = os.Rename(tmp.Name(), s.path(record.UID))
-	}
-
-	if err != nil {
-		_ = os.Remove(tmp.Name())
-
-		return fmt.Errorf("write record of Pod %s: %w", record.UID, err)
+		return fmt.Errorf("save record of Pod %s: %w", record.UID, err)
 	}
 
 	return nil
 }
 
 // Delete removes the record of a Pod.
-func (s *recordStore) Delete(uid types.UID) error {
-	err := os.Remove(s.path(uid))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("remove record of Pod %s: %w", uid, err)
+func (s *RecordStore) Delete(uid types.UID) error {
+	err := s.files.remove(string(uid))
+	if err != nil {
+		return fmt.Errorf("delete record of Pod %s: %w", uid, err)
 	}
 
 	return nil
-}
-
-func (s *recordStore) path(uid types.UID) string {
-	return filepath.Join(s.dir, string(uid)+".json")
 }

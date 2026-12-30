@@ -33,6 +33,8 @@ import (
 
 	"github.com/nekomeowww/rc/internal/common/hotmount"
 	"github.com/nekomeowww/rc/internal/common/podmanifest"
+	"github.com/nekomeowww/rc/internal/rcnode/hostmount"
+	"github.com/nekomeowww/rc/internal/rcnode/nodestate"
 	"github.com/nekomeowww/rc/pkg/cliargs"
 	"github.com/nekomeowww/rc/pkg/safemount"
 )
@@ -51,7 +53,7 @@ type busVolume struct {
 // wantedAttachment is an attachment the desired hot mounts need, with the
 // first mount it serves, which names the carrier to attach from.
 type wantedAttachment struct {
-	attachment
+	nodestate.Attachment
 
 	mount hotmount.Mount
 }
@@ -63,7 +65,7 @@ type pass struct {
 
 	ctx    context.Context
 	pod    *corev1.Pod
-	record *podRecord
+	record *nodestate.PodRecord
 	buses  map[string]busVolume
 
 	// Per mount signature: why the mount failed or what it waits for.
@@ -76,7 +78,7 @@ type pass struct {
 	errs    []error
 }
 
-func (c *controller) newPass(ctx context.Context, pod *corev1.Pod, record *podRecord) *pass {
+func (c *controller) newPass(ctx context.Context, pod *corev1.Pod, record *nodestate.PodRecord) *pass {
 	return &pass{
 		controller: c,
 		ctx:        ctx,
@@ -116,7 +118,7 @@ func (p *pass) sync() error {
 		a := p.record.Attachments[key]
 		// A wanted attachment that is already detaching finishes first and
 		// is attached again afterwards.
-		if w, ok := wanted[key]; ok && sameIdentity(a, &w.attachment) && a.State != stateDetached {
+		if w, ok := wanted[key]; ok && sameIdentity(a, &w.Attachment) && a.State != nodestate.StateDetached {
 			continue
 		}
 
@@ -175,7 +177,7 @@ func (p *pass) keep(key string, want *wantedAttachment) {
 	current, exists := p.record.Attachments[key]
 
 	switch {
-	case exists && current.State == stateAttached && sameIdentity(current, &want.attachment):
+	case exists && current.State == nodestate.StateAttached && sameIdentity(current, &want.Attachment):
 		if !slices.Equal(current.Users, want.Users) {
 			current.Users = want.Users
 
@@ -183,13 +185,13 @@ func (p *pass) keep(key string, want *wantedAttachment) {
 		}
 
 		p.moveCarrier(current, want)
-	case exists && current.State == stateAttaching && sameIdentity(current, &want.attachment):
+	case exists && current.State == nodestate.StateAttaching && sameIdentity(current, &want.Attachment):
 		p.resumeAttach(key, current, want)
 	case exists:
-		p.wait(want, "waiting for the previous mount at "+current.containerPath()+" to be released")
+		p.wait(want, "waiting for the previous mount at "+current.ContainerPath()+" to be released")
 	default:
 		if other := p.overlapping(want); other != nil {
-			p.wait(want, "waiting for the previous mount at "+other.containerPath()+" to be released")
+			p.wait(want, "waiting for the previous mount at "+other.ContainerPath()+" to be released")
 
 			return
 		}
@@ -201,7 +203,7 @@ func (p *pass) keep(key string, want *wantedAttachment) {
 // moveCarrier points an attached attachment at the carrier the desired
 // mount names now. The mount itself stays: it is a clone of the volume, and
 // kubelet keeps the volume staged while any carrier publishes it.
-func (p *pass) moveCarrier(current *attachment, want *wantedAttachment) {
+func (p *pass) moveCarrier(current *nodestate.Attachment, want *wantedAttachment) {
 	if current.Carrier == want.mount.Carrier {
 		return
 	}
@@ -231,8 +233,8 @@ func (p *pass) moveCarrier(current *attachment, want *wantedAttachment) {
 
 // resumeAttach finishes an attachment whose record says Attaching: the
 // mount is there if rc-node stopped after attaching it.
-func (p *pass) resumeAttach(key string, a *attachment, w *wantedAttachment) {
-	mounted, err := isMountPoint(p.mounts, filepath.Join(a.BusTarget, a.Rel))
+func (p *pass) resumeAttach(key string, a *nodestate.Attachment, w *wantedAttachment) {
+	mounted, err := hostmount.IsMountPoint(p.mounts, filepath.Join(a.BusTarget, a.Rel))
 	if err != nil {
 		p.fail(w, err.Error())
 
@@ -240,7 +242,7 @@ func (p *pass) resumeAttach(key string, a *attachment, w *wantedAttachment) {
 	}
 
 	if mounted {
-		a.State = stateAttached
+		a.State = nodestate.StateAttached
 		a.Users = w.Users
 
 		p.save()
@@ -262,7 +264,7 @@ func (p *pass) attach(key string, want *wantedAttachment) {
 		return
 	}
 
-	published, err := isMountPoint(p.mounts, bus.target)
+	published, err := hostmount.IsMountPoint(p.mounts, bus.target)
 	if err != nil {
 		p.fail(want, err.Error())
 
@@ -293,29 +295,29 @@ func (p *pass) attach(key string, want *wantedAttachment) {
 		defer func() { _ = userNamespace.Close() }()
 	}
 
-	added := want.attachment
+	added := want.Attachment
 	added.BusTarget = bus.target
 	added.PVName = src.pvName
 	added.Carrier = src.carrier
 	added.CarrierUID = src.carrierUID
 	added.HasDevice = src.ownFileSystem
-	added.State = stateAttaching
+	added.State = nodestate.StateAttaching
 
 	err = p.mountAttachment(key, &added, src, bus, userNamespace)
 	if err != nil {
 		p.fail(want, err.Error())
-		p.log.Error(err, "Could not attach hot mount", "pod", p.record.Namespace+"/"+p.record.Name, "path", added.containerPath())
+		p.log.Error(err, "Could not attach hot mount", "pod", p.record.Namespace+"/"+p.record.Name, "path", added.ContainerPath())
 
 		return
 	}
 
-	added.State = stateAttached
+	added.State = nodestate.StateAttached
 
 	p.save()
-	p.log.Info("Attached hot mount", "pod", p.record.Namespace+"/"+p.record.Name, "path", added.containerPath(), "claim", added.ClaimName)
+	p.log.Info("Attached hot mount", "pod", p.record.Namespace+"/"+p.record.Name, "path", added.ContainerPath(), "claim", added.ClaimName)
 }
 
-func (p *pass) mountAttachment(key string, added *attachment, src source, bus busVolume, userNamespace *os.File) error {
+func (p *pass) mountAttachment(key string, added *nodestate.Attachment, src source, bus busVolume, userNamespace *os.File) error {
 	srcRoot, err := p.mounts.OpenRoot(src.path)
 	if err != nil {
 		return fmt.Errorf("open volume of claim %s: %w", added.ClaimName, err)
@@ -371,7 +373,7 @@ func (p *pass) mountAttachment(key string, added *attachment, src source, bus bu
 
 	mountPoint, err := busRoot.MkdirAllBeneath(added.Rel, 0o755, bus.uid, bus.gid)
 	if err != nil {
-		return fmt.Errorf("create mount point %s: %w", added.containerPath(), err)
+		return fmt.Errorf("create mount point %s: %w", added.ContainerPath(), err)
 	}
 	defer func() { _ = mountPoint.Close() }()
 
@@ -391,7 +393,7 @@ func (p *pass) mountAttachment(key string, added *attachment, src source, bus bu
 		delete(p.record.Attachments, key)
 		p.save()
 
-		return fmt.Errorf("attach mount at %s: %w", added.containerPath(), err)
+		return fmt.Errorf("attach mount at %s: %w", added.ContainerPath(), err)
 	}
 
 	return p.verifyAttached(key, added, tree)
@@ -402,8 +404,8 @@ func (p *pass) mountAttachment(key string, added *attachment, src source, bus bu
 // MkdirAllBeneath and AttachTo; the mount then follows the renamed
 // directory, and a detach of the recorded path would miss it while the
 // carrier is released. Such a mount is detached through its handle.
-func (p *pass) verifyAttached(key string, added *attachment, tree treeHandle) error {
-	mounted, err := isMountPoint(p.mounts, filepath.Join(added.BusTarget, added.Rel))
+func (p *pass) verifyAttached(key string, added *nodestate.Attachment, tree hostmount.Tree) error {
+	mounted, err := hostmount.IsMountPoint(p.mounts, filepath.Join(added.BusTarget, added.Rel))
 	if err != nil {
 		// The record stays Attaching; the next pass resumes from it.
 		return err
@@ -424,10 +426,10 @@ func (p *pass) verifyAttached(key string, added *attachment, tree treeHandle) er
 		// it needs a record state that names the mount by mount ID instead
 		// of by path; umount2 on a handle rc-node holds is not expected to
 		// fail.
-		return fmt.Errorf("detach mount moved away from %s: %w", added.containerPath(), detachErr)
+		return fmt.Errorf("detach mount moved away from %s: %w", added.ContainerPath(), detachErr)
 	}
 
-	return errors.New("the mount point " + added.containerPath() + " was moved while the mount was attached")
+	return errors.New("the mount point " + added.ContainerPath() + " was moved while the mount was attached")
 }
 
 // openUserNamespace opens the user namespace of the Workspace runtime
@@ -460,8 +462,8 @@ func (p *pass) openUserNamespace() (*os.File, error) {
 // detaches the mount, revalidates the mount point in the Workspace
 // container, and drops the attachment once nothing on the node holds its
 // file system. It reports whether the attachment is gone.
-func (p *pass) detach(key string, current *attachment) bool {
-	if current.State != stateDetached {
+func (p *pass) detach(key string, current *nodestate.Attachment) bool {
+	if current.State != nodestate.StateDetached {
 		err := p.detachMount(current)
 		if err != nil {
 			p.busy[key] = err.Error()
@@ -470,15 +472,15 @@ func (p *pass) detach(key string, current *attachment) bool {
 			return false
 		}
 
-		current.State = stateDetached
+		current.State = nodestate.StateDetached
 
 		p.save()
-		p.log.Info("Detached hot mount", "pod", p.record.Namespace+"/"+p.record.Name, "path", current.containerPath())
+		p.log.Info("Detached hot mount", "pod", p.record.Namespace+"/"+p.record.Name, "path", current.ContainerPath())
 	}
 
 	err := p.revalidate(current)
 	if err != nil {
-		p.busy[key] = "could not revalidate " + current.containerPath() + ": " + err.Error()
+		p.busy[key] = "could not revalidate " + current.ContainerPath() + ": " + err.Error()
 
 		return false
 	}
@@ -506,8 +508,8 @@ func (p *pass) detach(key string, current *attachment) bool {
 
 // detachMount lazily detaches the mount when it is still in the mount
 // table. A bus that kubelet already unpublished has no mounts left.
-func (p *pass) detachMount(a *attachment) error {
-	mounted, err := isMountPoint(p.mounts, filepath.Join(a.BusTarget, a.Rel))
+func (p *pass) detachMount(a *nodestate.Attachment) error {
+	mounted, err := hostmount.IsMountPoint(p.mounts, filepath.Join(a.BusTarget, a.Rel))
 	if err != nil || !mounted {
 		return err
 	}
@@ -520,7 +522,7 @@ func (p *pass) detachMount(a *attachment) error {
 
 	err = busRoot.DetachBeneath(a.Rel)
 	if err != nil && !errors.Is(err, safemount.ErrNotMountPoint) {
-		return fmt.Errorf("detach mount at %s: %w", a.containerPath(), err)
+		return fmt.Errorf("detach mount at %s: %w", a.ContainerPath(), err)
 	}
 
 	return nil
@@ -541,7 +543,7 @@ func (p *pass) detachMount(a *attachment) error {
 // Source: https://github.com/torvalds/linux/blob/v6.18/fs/fuse/dir.c#L198-L284
 // Source: https://github.com/torvalds/linux/blob/v6.18/fs/fuse/inode.c#L1755-L1765
 // Reference: evidence note of ADR 0018, "Kata with Docker".
-func (p *pass) revalidate(a *attachment) error {
+func (p *pass) revalidate(a *nodestate.Attachment) error {
 	for _, target := range revalidationTargets(p.pod, a) {
 		cmd := cliargs.New(target.rcKube, hotmount.RevalidateSubcommand).
 			String(hotmount.RevalidateFlagPath, target.path).
@@ -573,7 +575,7 @@ type revalidationTarget struct {
 // restartable init containers, that mount the bus volume of the detached
 // attachment's role without a sub path, with its mount point in each of
 // them.
-func revalidationTargets(pod *corev1.Pod, detached *attachment) []revalidationTarget {
+func revalidationTargets(pod *corev1.Pod, detached *nodestate.Attachment) []revalidationTarget {
 	if pod == nil {
 		return nil
 	}
@@ -638,7 +640,7 @@ func containerRCKube(container corev1.Container) string {
 
 // overlapping returns a recorded attachment of the same bus whose mount
 // point contains, or is contained in, the wanted one.
-func (p *pass) overlapping(w *wantedAttachment) *attachment {
+func (p *pass) overlapping(w *wantedAttachment) *nodestate.Attachment {
 	for _, a := range p.record.Attachments {
 		if a.Role == w.Role && (strings.HasPrefix(a.Rel, w.Rel+"/") || strings.HasPrefix(w.Rel, a.Rel+"/")) {
 			return a
@@ -701,7 +703,7 @@ func wantedAttachments(desired hotmount.Desired) (map[string]wantedAttachment, m
 		sig := mount.Signature()
 
 		if mount.SubPath != "" {
-			key := attachmentKey(hotmount.RoleRoots, mount.Worktree)
+			key := nodestate.AttachmentKey(hotmount.RoleRoots, mount.Worktree)
 			root, exists := wanted[key]
 
 			switch {
@@ -731,7 +733,7 @@ func wantedAttachments(desired hotmount.Desired) (map[string]wantedAttachment, m
 			wanted[key] = root
 		}
 
-		wanted[attachmentKey(hotmount.RoleWorkspace, mount.Path)] = wantedAttachment{
+		wanted[nodestate.AttachmentKey(hotmount.RoleWorkspace, mount.Path)] = wantedAttachment{
 			Role:      hotmount.RoleWorkspace,
 			Rel:       mount.Path,
 			ClaimName: mount.ClaimName,
@@ -752,7 +754,7 @@ func wantedAttachments(desired hotmount.Desired) (map[string]wantedAttachment, m
 // writable root left behind would give this Workspace a second write path.
 // A read-only root kept for a writable want only loses function, and is not
 // remounted under the processes that use it.
-func sameIdentity(a, w *attachment) bool {
+func sameIdentity(a, w *nodestate.Attachment) bool {
 	if a.ClaimName != w.ClaimName {
 		return false
 	}
@@ -779,10 +781,8 @@ func busVolumes(pod *corev1.Pod, kubeletDir string) map[string]busVolume {
 
 		role := v.CSI.VolumeAttributes[hotmount.AttributeRole]
 
-		uid, uidErr := parseID(v.CSI.VolumeAttributes, hotmount.AttributeUID)
-		gid, gidErr := parseID(v.CSI.VolumeAttributes, hotmount.AttributeGID)
-
-		if !isBusRole(role) || uidErr != nil || gidErr != nil || !isSafeName(v.Name) {
+		uid, gid, err := hotmount.ParseOwner(v.CSI.VolumeAttributes)
+		if !hotmount.IsRole(role) || err != nil || !hostmount.IsPathComponent(v.Name) {
 			continue
 		}
 
@@ -824,7 +824,7 @@ func isTerminating(pod *corev1.Pod) bool {
 	return pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed
 }
 
-func summarizeHolders(holders []holder) string {
+func summarizeHolders(holders []hostmount.Holder) string {
 	parts := make([]string, 0, min(len(holders), maxHolders))
 
 	for _, h := range holders[:min(len(holders), maxHolders)] {

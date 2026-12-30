@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/nekomeowww/rc/internal/common/hotmount"
+	"github.com/nekomeowww/rc/internal/rcnode/nodestate"
 )
 
 // fieldManager is the field manager of rc-node's Pod status patches.
@@ -97,15 +98,15 @@ func (p *pass) mountCondition(mount hotmount.Mount) corev1.PodCondition {
 		return condition
 	}
 
-	keys := []string{attachmentKey(hotmount.RoleWorkspace, mount.Path)}
+	keys := []string{nodestate.AttachmentKey(hotmount.RoleWorkspace, mount.Path)}
 	if mount.SubPath != "" {
-		keys = append(keys, attachmentKey(hotmount.RoleRoots, mount.Worktree))
+		keys = append(keys, nodestate.AttachmentKey(hotmount.RoleRoots, mount.Worktree))
 	}
 
 	attached := !slices.ContainsFunc(keys, func(key string) bool {
 		a, ok := p.record.Attachments[key]
 
-		return !ok || a.State != stateAttached || !slices.Contains(a.Users, sig)
+		return !ok || a.State != nodestate.StateAttached || !slices.Contains(a.Users, sig)
 	})
 	if attached {
 		condition.Status = corev1.ConditionTrue

@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package rcnode
+package hostmount
 
 import (
 	"fmt"
@@ -25,17 +25,18 @@ import (
 	"github.com/nekomeowww/rc/pkg/safemount"
 )
 
-func newMounter() mounter {
+// New returns the production Mounter.
+func New() Mounter {
 	return safeMounter{}
 }
 
-// safeMounter is the production mounter: pkg/safemount for every mount
+// safeMounter is the production Mounter: pkg/safemount for every mount
 // operation, and the mount table of rc-node's mount namespace. On systems
 // other than Linux every safemount operation fails with
 // errors.ErrUnsupported.
 type safeMounter struct{}
 
-func (safeMounter) OpenRoot(path string) (dirHandle, error) {
+func (safeMounter) OpenRoot(path string) (Dir, error) {
 	opened, err := safemount.OpenRoot(path)
 	if err != nil {
 		return nil, err
@@ -44,7 +45,7 @@ func (safeMounter) OpenRoot(path string) (dirHandle, error) {
 	return safeDir{dir: opened}, nil
 }
 
-func (safeMounter) CloneTree(src dirHandle) (treeHandle, error) {
+func (safeMounter) CloneTree(src Dir) (Tree, error) {
 	cloned, err := safemount.CloneTree(src.(safeDir).dir)
 	if err != nil {
 		return nil, err
@@ -53,7 +54,7 @@ func (safeMounter) CloneTree(src dirHandle) (treeHandle, error) {
 	return safeTree{tree: cloned}, nil
 }
 
-func (safeMounter) FindHolders(device uint64, root string) ([]holder, error) {
+func (safeMounter) FindHolders(device uint64, root string) ([]Holder, error) {
 	var opts []safemount.Option
 	if root != "" {
 		opts = append(opts, safemount.WithinTree(root))
@@ -68,11 +69,11 @@ func (safeMounter) FindHolders(device uint64, root string) ([]holder, error) {
 	// own handles on a source before it detaches, so its own entries are
 	// not holders of the guest view.
 	self := os.Getpid()
-	holders := make([]holder, 0, len(found))
+	holders := make([]Holder, 0, len(found))
 
 	for _, h := range found {
 		if h.PID != self {
-			holders = append(holders, holder{PID: h.PID, Comm: h.Comm, Kind: h.Kind})
+			holders = append(holders, Holder{PID: h.PID, Comm: h.Comm, Kind: h.Kind})
 		}
 	}
 
@@ -91,7 +92,7 @@ func (d safeDir) Close() error {
 	return d.dir.Close()
 }
 
-func (d safeDir) OpenBeneath(rel string) (dirHandle, error) {
+func (d safeDir) OpenBeneath(rel string) (Dir, error) {
 	opened, err := d.dir.OpenBeneath(rel)
 	if err != nil {
 		return nil, err
@@ -100,7 +101,7 @@ func (d safeDir) OpenBeneath(rel string) (dirHandle, error) {
 	return safeDir{dir: opened}, nil
 }
 
-func (d safeDir) MkdirAllBeneath(rel string, mode os.FileMode, uid, gid int) (dirHandle, error) {
+func (d safeDir) MkdirAllBeneath(rel string, mode os.FileMode, uid, gid int) (Dir, error) {
 	created, err := d.dir.MkdirAllBeneath(rel, mode, uid, gid)
 	if err != nil {
 		return nil, err
@@ -145,7 +146,7 @@ func (t safeTree) SetIDMap(userNamespace *os.File) error {
 	return t.tree.SetIDMap(userNamespace)
 }
 
-func (t safeTree) AttachTo(target dirHandle) error {
+func (t safeTree) AttachTo(target Dir) error {
 	return t.tree.AttachTo(target.(safeDir).dir)
 }
 

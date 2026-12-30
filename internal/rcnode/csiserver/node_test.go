@@ -16,56 +16,22 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package rcnode
+package csiserver
 
 import (
-	"context"
 	"errors"
 	"path/filepath"
-	"sync"
 	"testing"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
-	"github.com/go-logr/logr"
-	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/nekomeowww/rc/internal/common/hotmount"
+	"github.com/nekomeowww/rc/internal/rcnode/hostmount/hostmounttest"
 )
-
-func newTestNodeServer(t *testing.T, mounts *fakeMounter) *nodeServer {
-	t.Helper()
-
-	return &nodeServer{
-		nodeName: testNode,
-		stateDir: t.TempDir(),
-		mounts:   mounts,
-		busLock:  new(sync.Mutex),
-	}
-}
-
-func publishRequest(target string) *csi.NodePublishVolumeRequest {
-	return &csi.NodePublishVolumeRequest{
-		VolumeId:   testVolumeID,
-		TargetPath: target,
-		VolumeCapability: &csi.VolumeCapability{
-			AccessType: &csi.VolumeCapability_Mount{Mount: &csi.VolumeCapability_MountVolume{}},
-		},
-		VolumeContext: map[string]string{
-			volumeContextEphemeral:    "true",
-			volumeContextPodUID:       string(testPodUID),
-			volumeContextPodNamespace: testNamespace,
-			volumeContextPodName:      testPodName,
-			hotmount.AttributeRole:    hotmount.RoleWorkspace,
-			hotmount.AttributeUID:     "1000",
-			hotmount.AttributeGID:     "2000",
-		},
-	}
-}
 
 func TestNodePublishVolume(t *testing.T) {
 	t.Parallel()
@@ -73,21 +39,21 @@ func TestNodePublishVolume(t *testing.T) {
 	t.Run("binds an owned bus directory at the target", func(t *testing.T) {
 		t.Parallel()
 
-		mounts := newFakeMounter()
+		mounts := hostmounttest.New()
 		server := newTestNodeServer(t, mounts)
 		target := filepath.Join(t.TempDir(), "mount")
 
 		_, err := server.NodePublishVolume(t.Context(), publishRequest(target))
 		require.NoError(t, err)
 
-		busDir := filepath.Join(server.stateDir, busesDir, string(testPodUID), hotmount.RoleWorkspace)
-		assert.Equal(t, fakeMkdir{uid: 1000, gid: 2000}, mounts.mkdirs[busDir])
-		assert.Equal(t, fakeMount{source: busDir}, mounts.attached[target])
+		busDir := filepath.Join(server.busesDir, testPodUID, hotmount.RoleWorkspace)
+		assert.Equal(t, hostmounttest.Mkdir{UID: 1000, GID: 2000}, mounts.Mkdirs[busDir])
+		assert.Equal(t, hostmounttest.Mount{Source: busDir}, mounts.Attached[target])
 		assert.DirExists(t, target)
 
 		_, err = server.NodePublishVolume(t.Context(), publishRequest(target))
 		require.NoError(t, err)
-		assert.Equal(t, 1, mounts.attaches, "publishing a published target is a no-op")
+		assert.Equal(t, 1, mounts.Attaches, "publishing a published target is a no-op")
 	})
 
 	// ROOT CAUSE:
@@ -104,23 +70,23 @@ func TestNodePublishVolume(t *testing.T) {
 	t.Run("removes the record and bus directory of a failed publish", func(t *testing.T) {
 		t.Parallel()
 
-		mounts := newFakeMounter()
+		mounts := hostmounttest.New()
 		server := newTestNodeServer(t, mounts)
 		target := filepath.Join(t.TempDir(), "mount")
-		mounts.failAttach[target] = errors.New("invalid argument")
+		mounts.FailAttach[target] = errors.New("invalid argument")
 
 		_, err := server.NodePublishVolume(t.Context(), publishRequest(target))
 		assert.Equal(t, codes.Internal, status.Code(err))
 
-		assert.NoFileExists(t, server.volumePath(testVolumeID), "the volume record is removed")
-		assert.Equal(t, []string{filepath.Join(server.stateDir, busesDir, string(testPodUID), hotmount.RoleWorkspace)}, mounts.removed, "the bus directory is removed")
-		assert.False(t, mounts.isMounted(target))
+		assert.NoFileExists(t, server.volumes.Path(testVolumeID), "the volume record is removed")
+		assert.Equal(t, []string{filepath.Join(server.busesDir, testPodUID, hotmount.RoleWorkspace)}, mounts.Removed, "the bus directory is removed")
+		assert.False(t, mounts.IsMounted(target))
 	})
 
 	t.Run("rejects a volume that is not ephemeral", func(t *testing.T) {
 		t.Parallel()
 
-		server := newTestNodeServer(t, newFakeMounter())
+		server := newTestNodeServer(t, hostmounttest.New())
 		req := publishRequest(filepath.Join(t.TempDir(), "mount"))
 		req.VolumeContext[volumeContextEphemeral] = "false"
 
@@ -131,7 +97,7 @@ func TestNodePublishVolume(t *testing.T) {
 	t.Run("rejects an invalid role or owner", func(t *testing.T) {
 		t.Parallel()
 
-		server := newTestNodeServer(t, newFakeMounter())
+		server := newTestNodeServer(t, hostmounttest.New())
 
 		req := publishRequest(filepath.Join(t.TempDir(), "mount"))
 		req.VolumeContext[hotmount.AttributeRole] = "other"
@@ -156,113 +122,49 @@ func TestNodeUnpublishVolume(t *testing.T) {
 	t.Run("detaches hot mounts and the target before removing the bus directory", func(t *testing.T) {
 		t.Parallel()
 
-		mounts := newFakeMounter()
+		mounts := hostmounttest.New()
 		server := newTestNodeServer(t, mounts)
 		target := filepath.Join(t.TempDir(), "mount")
 
 		_, err := server.NodePublishVolume(t.Context(), publishRequest(target))
 		require.NoError(t, err)
 
-		mounts.mountPoints[target+"/a/deep"] = true
-		mounts.mountPoints[target+"/src"] = true
+		mounts.Mount(target + "/a/deep")
+		mounts.Mount(target + "/src")
 
 		_, err = server.NodeUnpublishVolume(t.Context(), &csi.NodeUnpublishVolumeRequest{VolumeId: testVolumeID, TargetPath: target})
 		require.NoError(t, err)
 
-		assert.Equal(t, []string{target + "/a/deep", target + "/src", target}, mounts.detached, "children first, deepest first")
-		assert.Equal(t, []string{filepath.Join(server.stateDir, busesDir, string(testPodUID), hotmount.RoleWorkspace)}, mounts.removed)
+		assert.Equal(t, []string{target + "/a/deep", target + "/src", target}, mounts.Detached, "children first, deepest first")
+		assert.Equal(t, []string{filepath.Join(server.busesDir, testPodUID, hotmount.RoleWorkspace)}, mounts.Removed)
 		assert.NoDirExists(t, target)
 	})
 
 	t.Run("refuses to remove anything while a hot mount stays", func(t *testing.T) {
 		t.Parallel()
 
-		mounts := newFakeMounter()
+		mounts := hostmounttest.New()
 		server := newTestNodeServer(t, mounts)
 		target := filepath.Join(t.TempDir(), "mount")
 
 		_, err := server.NodePublishVolume(t.Context(), publishRequest(target))
 		require.NoError(t, err)
 
-		mounts.mountPoints[target+"/src"] = true
-		mounts.failDetach[target+"/src"] = errors.New("device or resource busy")
+		mounts.Mount(target + "/src")
+		mounts.FailDetach[target+"/src"] = errors.New("device or resource busy")
 
 		_, err = server.NodeUnpublishVolume(t.Context(), &csi.NodeUnpublishVolumeRequest{VolumeId: testVolumeID, TargetPath: target})
 		require.Error(t, err, "kubelet retries")
-		assert.Empty(t, mounts.removed)
-		assert.True(t, mounts.isMounted(target))
+		assert.Empty(t, mounts.Removed)
+		assert.True(t, mounts.IsMounted(target))
 	})
 
 	t.Run("succeeds for a volume that is not published", func(t *testing.T) {
 		t.Parallel()
 
-		server := newTestNodeServer(t, newFakeMounter())
+		server := newTestNodeServer(t, hostmounttest.New())
 
 		_, err := server.NodeUnpublishVolume(t.Context(), &csi.NodeUnpublishVolumeRequest{VolumeId: testVolumeID, TargetPath: filepath.Join(t.TempDir(), "mount")})
 		require.NoError(t, err)
-	})
-}
-
-func TestLogCalls(t *testing.T) {
-	t.Parallel()
-
-	capture := func(verbosity int) (logr.Logger, *[]string) {
-		var lines []string
-
-		return funcr.New(func(prefix, args string) {
-			lines = append(lines, prefix+" "+args)
-		}, funcr.Options{Verbosity: verbosity}), &lines
-	}
-
-	publish := &grpc.UnaryServerInfo{FullMethod: "/csi.v1.Node/NodePublishVolume"}
-	req := &csi.NodePublishVolumeRequest{VolumeId: testVolumeID, TargetPath: "/target", Secrets: map[string]string{"token": "s3cr3t"}}
-
-	t.Run("logs a publish with its volume and target, never its secrets", func(t *testing.T) {
-		t.Parallel()
-
-		log, lines := capture(0)
-
-		_, err := logCalls(log)(t.Context(), req, publish, func(context.Context, any) (any, error) {
-			return &csi.NodePublishVolumeResponse{}, nil
-		})
-		require.NoError(t, err)
-
-		require.Len(t, *lines, 1)
-		assert.Contains(t, (*lines)[0], `"volumeID"="csi-0123"`)
-		assert.Contains(t, (*lines)[0], `"targetPath"="/target"`)
-		assert.Contains(t, (*lines)[0], `"code"="OK"`)
-		assert.NotContains(t, (*lines)[0], "s3cr3t")
-	})
-
-	t.Run("logs a failure with its code and returns the error unchanged", func(t *testing.T) {
-		t.Parallel()
-
-		log, lines := capture(0)
-		failure := status.Error(codes.FailedPrecondition, "mounts remain")
-
-		_, err := logCalls(log)(t.Context(), req, publish, func(context.Context, any) (any, error) {
-			return nil, failure
-		})
-		require.ErrorIs(t, err, failure)
-
-		require.Len(t, *lines, 1)
-		assert.Contains(t, (*lines)[0], `"code"="FailedPrecondition"`)
-	})
-
-	t.Run("logs probes only at V(4)", func(t *testing.T) {
-		t.Parallel()
-
-		probe := &grpc.UnaryServerInfo{FullMethod: "/csi.v1.Identity/Probe"}
-		handler := func(context.Context, any) (any, error) { return &csi.ProbeResponse{}, nil }
-
-		quiet, quietLines := capture(0)
-		_, err := logCalls(quiet)(t.Context(), &csi.ProbeRequest{}, probe, handler)
-		require.NoError(t, err)
-		assert.Empty(t, *quietLines)
-
-		verbose, verboseLines := capture(4)
-		_, err = logCalls(verbose)(t.Context(), &csi.ProbeRequest{}, probe, handler)
-		require.NoError(t, err)
-		assert.Len(t, *verboseLines, 1)
 	})
 }

@@ -50,7 +50,7 @@ func TestReleaseCarriers(t *testing.T) {
 		env := newTestEnv(t, defaultMounts(), carrier)
 
 		require.NoError(t, env.release())
-		assert.Contains(t, env.mounts.files, releaseFile())
+		assert.Contains(t, env.mounts.Files, releaseFile())
 	})
 
 	t.Run("keeps the last carrier of a claim a mount uses", func(t *testing.T) {
@@ -64,7 +64,7 @@ func TestReleaseCarriers(t *testing.T) {
 
 		env.updatePod("carrier-a", terminate)
 		require.NoError(t, env.release())
-		assert.NotContains(t, env.mounts.files, releaseFile())
+		assert.NotContains(t, env.mounts.Files, releaseFile())
 
 		m.Detach = true
 		env.setDesired(m)
@@ -72,7 +72,7 @@ func TestReleaseCarriers(t *testing.T) {
 		_, err = env.reconcile()
 		require.NoError(t, err)
 		require.NoError(t, env.release())
-		assert.Contains(t, env.mounts.files, releaseFile(), "a released mount frees the carrier")
+		assert.Contains(t, env.mounts.Files, releaseFile(), "a released mount frees the carrier")
 	})
 
 	t.Run("releases an old carrier once a running carrier publishes its claims", func(t *testing.T) {
@@ -88,12 +88,12 @@ func TestReleaseCarriers(t *testing.T) {
 
 		env.updatePod("carrier-a", terminate)
 		require.NoError(t, env.release())
-		assert.NotContains(t, env.mounts.files, releaseFile(), "a carrier that is not running does not count")
+		assert.NotContains(t, env.mounts.Files, releaseFile(), "a carrier that is not running does not count")
 
 		env.updatePod("carrier-b", func(pod *corev1.Pod) {
 			pod.Status.Phase = corev1.PodRunning
 		})
 		require.NoError(t, env.release())
-		assert.Contains(t, env.mounts.files, releaseFile())
+		assert.Contains(t, env.mounts.Files, releaseFile())
 	})
 }

@@ -108,3 +108,38 @@ func TestMountSignature(t *testing.T) {
 		assert.LessOrEqual(t, len(conditionType)-len(DriverName)-1, 63)
 	})
 }
+
+func TestIsRole(t *testing.T) {
+	t.Parallel()
+
+	assert.True(t, IsRole(RoleWorkspace))
+	assert.True(t, IsRole(RoleRoots))
+	assert.False(t, IsRole("other"))
+	assert.False(t, IsRole(""))
+}
+
+func TestParseOwner(t *testing.T) {
+	t.Parallel()
+
+	t.Run("reads the uid and gid", func(t *testing.T) {
+		t.Parallel()
+
+		uid, gid, err := ParseOwner(map[string]string{AttributeUID: "1000", AttributeGID: "2000"})
+		require.NoError(t, err)
+		assert.Equal(t, 1000, uid)
+		assert.Equal(t, 2000, gid)
+	})
+
+	t.Run("rejects a missing, negative, or too large id", func(t *testing.T) {
+		t.Parallel()
+
+		for _, attributes := range []map[string]string{
+			{AttributeGID: "2000"},
+			{AttributeUID: "-1", AttributeGID: "2000"},
+			{AttributeUID: "1000", AttributeGID: "4294967296"},
+		} {
+			_, _, err := ParseOwner(attributes)
+			assert.Error(t, err, attributes)
+		}
+	})
+}

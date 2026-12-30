@@ -264,27 +264,29 @@ func (p *pass) moveCarrier(current *nodestate.Attachment, want *wantedAttachment
 	p.save()
 }
 
-// resumeAttach finishes an attachment whose record says Attaching: the
-// mount is there if rc-node stopped after attaching it.
-func (p *pass) resumeAttach(key string, a *nodestate.Attachment, w *wantedAttachment) {
+// resumeAttach checks whether a recorded mount survived a restart.
+func (p *pass) resumeAttach(key string, a *nodestate.Attachment, want *wantedAttachment) {
 	mounted, err := p.host.attached(a)
 	if err != nil {
-		p.out.fail(w, err.Error())
+		p.out.fail(want, err.Error())
 
 		return
 	}
 
 	if mounted {
 		a.State = nodestate.StateAttached
-		a.Users = w.Users
+		a.Users = want.Users
 
 		p.save()
+		p.moveCarrier(a, want)
 
 		return
 	}
 
+	// A new attach may have to wait for kubelet to publish the bus.
 	delete(p.record.Attachments, key)
-	p.attach(key, w)
+	p.save()
+	p.attach(key, want)
 }
 
 // attach mounts a new attachment (ADR 0018 "Mounting"). The record is

@@ -184,7 +184,7 @@ footer:
   navLabel: Footer
   links:
     - text: Guide
-      link: /en/guide/
+      link: /en/guide/get-started/
     - text: Configuration
       link: /en/configuration/
     - text: Security

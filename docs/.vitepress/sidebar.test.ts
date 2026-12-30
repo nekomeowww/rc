@@ -17,6 +17,33 @@ function readLabels(locale: string): SidebarLabels {
   return parse(readFileSync(new URL(`./locales/${locale}/sidebar.yaml`, import.meta.url), 'utf8'))
 }
 
+function collectInternalLinks(value: unknown): string[] {
+  if (Array.isArray(value))
+    return value.flatMap(collectInternalLinks)
+  if (value == null || typeof value !== 'object')
+    return []
+
+  const links: string[] = []
+  for (const [key, child] of Object.entries(value)) {
+    if (key === 'link' && typeof child === 'string' && child.startsWith('/'))
+      links.push(child)
+    else
+      links.push(...collectInternalLinks(child))
+  }
+
+  return links
+}
+
+function hasContentPage(url: string): boolean {
+  const path = url.split('#')[0].replace(/^\//, '')
+  if (path.endsWith('/'))
+    return existsSync(join(contentDir, `${path}README.md`)) || existsSync(join(contentDir, `${path}index.md`))
+
+  return existsSync(join(contentDir, `${path}.md`))
+    || existsSync(join(contentDir, path, 'README.md'))
+    || existsSync(join(contentDir, path, 'index.md'))
+}
+
 describe('buildSidebar', () => {
   let root: string
 
@@ -152,5 +179,14 @@ describe('docs content', () => {
     ]
 
     expect(stale).toEqual([])
+  })
+
+  it.each(locales)('points every %s home page link at an existing page', (locale) => {
+    const text = readFileSync(join(contentDir, locale, 'index.md'), 'utf8')
+    const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)
+    const links = collectInternalLinks(parse(match?.[1] ?? ''))
+
+    expect(links.length).toBeGreaterThan(0)
+    expect(links.filter(link => !hasContentPage(link))).toEqual([])
   })
 })

@@ -87,6 +87,7 @@ status defines the observed state of Worktree
 | --- | --- | --- | --- | --- | --- |
 | `conditions` | [][Condition](https://pkg.go.dev/k8s.io/apimachinery/pkg/apis/meta/v1#Condition) | No | — | List type: `map` (keys: `type`) | conditions represent the current state of the Worktree resource. |
 | `jobName` | string | No | — | — | jobName is the bootstrap Job that initialized the cloned Repository root. It is empty when a Temporary Workspace runtime performs initialization. |
+| `observedBootstrapRetry` | string | No | — | — | observedBootstrapRetry records the latest bootstrap-retry annotation token that the controller has acted on. |
 | `observedGeneration` | integer (int64) | No | — | — | observedGeneration is the latest Worktree API generation reflected by this status. It is Kubernetes object bookkeeping, not a Repository data generation. |
 | `sourceVolumeClaimName` | string | No | — | — | sourceVolumeClaimName is the parent PVC cloned when this Worktree was created. |
 | `usedBy` | [][object](#worktree-status-usedby-items) | No | — | List type: `atomic` | usedBy mirrors the Worktree hold set: admitted Workspace mounts and writers. It is written by the Worktree controller and is not a lock. |

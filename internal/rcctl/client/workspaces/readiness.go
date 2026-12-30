@@ -17,6 +17,9 @@ type ReadinessState string
 const (
 	// ReadinessReady: the Workspace is Ready for the generation.
 	ReadinessReady ReadinessState = "Ready"
+	// ReadinessSuspended: the Workspace desired state is Suspended and the
+	// controller has confirmed suspension at or after the generation.
+	ReadinessSuspended ReadinessState = "Suspended"
 	// ReadinessPending: the controller is still working; keep waiting.
 	ReadinessPending ReadinessState = "Pending"
 	// ReadinessUnschedulable: the runtime Pod waits for a node. An
@@ -108,6 +111,10 @@ func ClassifyReadiness(workspace *workspacesv1alpha1.Workspace, generation int64
 	}
 
 	switch {
+	case workspace.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended &&
+		workspace.Status.ObservedGeneration >= generation &&
+		(ready.Reason == workspaceobj.ReasonSuspended || workspaceobj.IsSuspendedArchiveReason(ready.Reason)):
+		return Readiness{State: ReadinessSuspended, Condition: ready}
 	case ready.Reason == workspaceobj.ReasonWorktreeInUse:
 		return Readiness{State: ReadinessWorktreeInUse, Condition: ready}
 	case ready.Reason == workspacesv1alpha1.WorkspaceReasonAdmissionRejected:

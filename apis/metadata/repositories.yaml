@@ -129,3 +129,14 @@ annotations:
     description: >-
       Records the initialized repository mount path on a Worktree bootstrap
       Job.
+
+  - name: repositories.rc.ayaka.io/bootstrap-retry
+    const: AnnotationWorktreeBootstrapRetry
+    resources:
+      - Worktree
+      - Job
+    internalOnly: false
+    stage: Alpha
+    description: >-
+      Opaque token requesting a new Worktree bootstrap attempt after
+      BootstrapFailed.

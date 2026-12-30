@@ -1,6 +1,7 @@
 package repositories
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
@@ -306,4 +308,79 @@ func runGit(t *testing.T, directory string, arguments ...string) string {
 	require.NoError(t, err, string(output))
 
 	return strings.TrimSpace(string(output))
+}
+
+func TestBuildWorktreeBootstrapJobRetryPolicy(t *testing.T) {
+	t.Parallel()
+
+	wt := newBootstrapWorktree("retry-feature", "uid-feature", false)
+	wt.Annotations = map[string]string{
+		worktreeobj.BootstrapRetryAnnotation: "retry-1",
+	}
+
+	job := BuildWorktreeBootstrapJob(wt, "claim", "runner:test")
+	require.NotNil(t, job.Spec.BackoffLimit)
+	assert.Equal(t, WorktreeBootstrapBackoffLimit, *job.Spec.BackoffLimit)
+	require.NotNil(t, job.Spec.PodFailurePolicy)
+	require.Len(t, job.Spec.PodFailurePolicy.Rules, 1)
+	rule := job.Spec.PodFailurePolicy.Rules[0]
+	assert.Equal(t, batchv1.PodFailurePolicyActionFailJob, rule.Action)
+	require.NotNil(t, rule.OnExitCodes)
+	assert.Equal(t, WorktreeBootstrapContainer, *rule.OnExitCodes.ContainerName)
+	assert.Equal(t, []int32{WorktreeBootstrapExitGitError}, rule.OnExitCodes.Values)
+	assert.Equal(t, "retry-1", job.Annotations[worktreeobj.BootstrapRetryAnnotation])
+}
+
+func TestWorktreeBootstrapScriptRetriesAndFastFail(t *testing.T) {
+	t.Parallel()
+
+	t.Run("exits 64 on deterministic bad ref", func(t *testing.T) {
+		t.Parallel()
+
+		wt := newBootstrapWorktree("bad-ref", "uid-bad-ref", false)
+		wt.Spec.Branch = "retry-feature"
+		wt.Spec.Ref = "does-not-exist"
+		root := newBootstrapRepository(t)
+
+		output, err := runBootstrapJobCommand(t, wt, root)
+		require.Error(t, err, output)
+
+		exitErr, ok := errors.AsType[*exec.ExitError](err)
+		require.True(t, ok, output)
+		assert.Equal(t, int(WorktreeBootstrapExitGitError), exitErr.ExitCode(), output)
+	})
+
+	t.Run("cleans stale index.lock on retry", func(t *testing.T) {
+		t.Parallel()
+
+		wt := newBootstrapWorktree("lock-retry", "uid-lock-retry", false)
+		wt.Spec.Branch = "retry-branch"
+		root := newBootstrapRepository(t)
+		gitDir := runGit(t, root, "rev-parse", "--absolute-git-dir")
+		require.NoError(t, os.WriteFile(filepath.Join(gitDir, "index.lock"), []byte("stale"), 0o600))
+
+		runBootstrapJob(t, wt, root)
+		assert.Equal(t, "retry-branch", runGit(t, root, "symbolic-ref", "--short", "HEAD"))
+		assert.NoFileExists(t, filepath.Join(gitDir, "index.lock"))
+	})
+
+	t.Run("does not wipe user staged files on legacy noCheckout volume", func(t *testing.T) {
+		t.Parallel()
+
+		wt := newBootstrapWorktree("legacy-nc-staged", "uid-legacy-nc", true)
+		wt.Spec.Branch = "legacy-nc"
+		wt.Spec.Ref = "v1"
+		root := newBootstrapRepository(t)
+		runGit(t, root, "checkout", "-b", "legacy-nc", "v1")
+		runGit(t, root, "read-tree", "--empty")
+		runGit(t, root, "clean", "-ffdx")
+
+		staged := filepath.Join(root, "wip.txt")
+		require.NoError(t, os.WriteFile(staged, []byte("keep me\n"), 0o600))
+		runGit(t, root, "add", "wip.txt")
+
+		_, err := runBootstrapJobCommand(t, wt, root)
+		require.Error(t, err, "must fail cleanly rather than wiping staged user files")
+		assert.FileExists(t, staged)
+	})
 }

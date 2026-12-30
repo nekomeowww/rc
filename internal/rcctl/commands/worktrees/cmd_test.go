@@ -133,6 +133,7 @@ func TestRunWorktreeDeleteRejectsMountedWorktree(t *testing.T) {
 
 	requirements.Error(err, "reject deletion while a Workspace references the Worktree")
 	require.ErrorContains(t, err, `mounted by Workspace "dev"`, "identify the blocking Workspace")
+	require.ErrorContains(t, err, "rcctl workspace unmount dev "+testWorktreeName, "include the exact unmount command")
 
 	persisted := new(repositoriesv1alpha1.Worktree)
 	requirements.NoError(kubeClient.Get(context.Background(), types.NamespacedName{
@@ -220,4 +221,16 @@ func TestAddRejectsInvalidLabelsBeforeConnecting(t *testing.T) {
 	err := command.Execute()
 
 	require.ErrorContains(t, err, "reserved for rc", "fail on the label, not on the cluster connection")
+}
+
+func TestWorktreeRetryCommandFlags(t *testing.T) {
+	t.Parallel()
+
+	command := newRetryCommand(kubeconfig.NewFlags())
+	assert.Equal(t, "true", command.Flag("wait").Value.String(), "wait defaults to true like worktree add")
+	require.NoError(t, command.ParseFlags([]string{"--wait=false", testWorktreeName}))
+	require.NoError(t, command.Args(command, command.Flags().Args()))
+	assert.Equal(t, "false", command.Flag("wait").Value.String())
+	assert.Equal(t, []string{testWorktreeName}, command.Flags().Args())
+	require.Error(t, command.Args(command, nil))
 }

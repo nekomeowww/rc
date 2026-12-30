@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -18,6 +19,7 @@ import (
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/objects/repositories/volumeaccess"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -101,7 +103,48 @@ func (c *WorktreeClient) Start(ctx context.Context, request WorktreeAddRequest) 
 	return worktree, nil
 }
 
-// Wait waits for the isolated checkout bootstrap to complete.
+// Retry requests a new bootstrap attempt on a Worktree whose bootstrap failed.
+func (c *WorktreeClient) Retry(ctx context.Context, namespace, name string) (*repositoriesv1alpha1.Worktree, error) {
+	worktree := new(repositoriesv1alpha1.Worktree)
+
+	err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, worktree)
+	if err != nil {
+		return nil, fmt.Errorf("get Worktree %q: %w", name, err)
+	}
+
+	if !worktree.DeletionTimestamp.IsZero() {
+		return nil, fmt.Errorf("worktree %q is deleting", name)
+	}
+
+	if worktreeobj.Deferred(worktree) {
+		return nil, fmt.Errorf("worktree %q uses deferred Workspace checkout and has no standalone bootstrap Job to retry", name)
+	}
+
+	if meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionCheckoutReady) {
+		return nil, fmt.Errorf("worktree %q has already completed bootstrap checkout", name)
+	}
+
+	checkout := meta.FindStatusCondition(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionCheckoutReady)
+	if checkout == nil || checkout.Reason != string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed) {
+		return nil, fmt.Errorf("worktree %q is not in %s state", name, repositoriesv1alpha1.WorktreeReasonBootstrapFailed)
+	}
+
+	before := worktree.DeepCopy()
+	if worktree.Annotations == nil {
+		worktree.Annotations = make(map[string]string, 1)
+	}
+
+	worktree.Annotations[worktreeobj.BootstrapRetryAnnotation] = uuid.NewString()
+
+	err = c.Patch(ctx, worktree, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	if err != nil {
+		return nil, fmt.Errorf("request bootstrap retry on Worktree %q: %w", name, err)
+	}
+
+	return worktree, nil
+}
+
+// Wait waits for the isolated checkout bootstrap (or a pending retry) to complete.
 func (c *WorktreeClient) Wait(ctx context.Context, worktree *repositoriesv1alpha1.Worktree, output io.Writer) error {
 	var result *repositoriesv1alpha1.Worktree
 
@@ -111,6 +154,10 @@ func (c *WorktreeClient) Wait(ctx context.Context, worktree *repositoriesv1alpha
 		err := c.Get(ctx, client.ObjectKeyFromObject(worktree), current)
 		if err != nil {
 			return false, fmt.Errorf("get Worktree: %w", err)
+		}
+
+		if _, pending := worktreeobj.BootstrapRetryPending(current); pending {
+			return false, nil
 		}
 
 		condition := meta.FindStatusCondition(current.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady)

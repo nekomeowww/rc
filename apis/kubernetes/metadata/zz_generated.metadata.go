@@ -132,6 +132,9 @@ const (
 	// AnnotationRepositoryAccess: Stores the JSON hold set coordinating exclusive
 	// write, shared mount, and shared clone access on a Repository access Lease.
 	AnnotationRepositoryAccess = "repositories.rc.ayaka.io/access"
+	// AnnotationWorktreeBootstrapRetry: Opaque token requesting a new Worktree
+	// bootstrap attempt after BootstrapFailed.
+	AnnotationWorktreeBootstrapRetry = "repositories.rc.ayaka.io/bootstrap-retry"
 	// AnnotationWorktreeExpandTo: Records the target storage size to expand a
 	// cloned Worktree PersistentVolumeClaim to after it binds.
 	AnnotationWorktreeExpandTo = "repositories.rc.ayaka.io/expand-to"
@@ -532,6 +535,14 @@ var allAnnotations = []Instance{
 		Name:         AnnotationRepositoryAccess,
 		Resources:    []string{"Lease"},
 		Stage:        StageAlpha,
+	},
+	{
+		Description: "Opaque token requesting a new Worktree bootstrap attempt after BootstrapFailed.",
+		Group:       "repositories",
+		Kind:        KindAnnotation,
+		Name:        AnnotationWorktreeBootstrapRetry,
+		Resources:   []string{"Worktree", "Job"},
+		Stage:       StageAlpha,
 	},
 	{
 		Description:  "Records the target storage size to expand a cloned Worktree PersistentVolumeClaim to after it binds.",

@@ -88,6 +88,7 @@
 | [`rcctl worktree exec`](#rcctl-worktree-exec) | Execute an exact command in an isolated Worktree Job |
 | [`rcctl worktree get`](#rcctl-worktree-get) | Show a Worktree |
 | [`rcctl worktree list`](#rcctl-worktree-list) | List Worktrees in the current namespace |
+| [`rcctl worktree retry`](#rcctl-worktree-retry) | Retry bootstrap checkout for a failed Worktree |
 
 ## Global flags of `rcctl` {#rcctl-global-flags}
 
@@ -1404,7 +1405,7 @@ rcctl worktree [command]
 
 Aliases: `worktrees`
 
-Subcommands: [`add`](#rcctl-worktree-add), [`adopt`](#rcctl-worktree-adopt), [`delete`](#rcctl-worktree-delete), [`detach`](#rcctl-worktree-detach), [`exec`](#rcctl-worktree-exec), [`get`](#rcctl-worktree-get), [`list`](#rcctl-worktree-list)
+Subcommands: [`add`](#rcctl-worktree-add), [`adopt`](#rcctl-worktree-adopt), [`delete`](#rcctl-worktree-delete), [`detach`](#rcctl-worktree-detach), [`exec`](#rcctl-worktree-exec), [`get`](#rcctl-worktree-get), [`list`](#rcctl-worktree-list), [`retry`](#rcctl-worktree-retry)
 
 
 ## rcctl worktree add {#rcctl-worktree-add}
@@ -1517,3 +1518,17 @@ Flags:
 | Flag | Shorthand | Type | Default | Description |
 | --- | --- | --- | --- | --- |
 | `--output` | `-o` | string | — | Output format: table, wide, json, or yaml |
+
+## rcctl worktree retry {#rcctl-worktree-retry}
+
+Retry bootstrap checkout for a failed Worktree
+
+```text
+rcctl worktree retry NAME [flags]
+```
+
+Flags:
+
+| Flag | Shorthand | Type | Default | Description |
+| --- | --- | --- | --- | --- |
+| `--wait` | — | bool | `true` | Wait for the retried bootstrap checkout to complete |

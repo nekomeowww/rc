@@ -37,6 +37,8 @@ import (
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
 	"github.com/nekomeowww/rc/internal/controllers/repositories/repotest"
 	repoobj "github.com/nekomeowww/rc/internal/objects/repositories"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
+	"github.com/nekomeowww/rc/internal/testutil/k8stest"
 	"github.com/nekomeowww/rc/pkg/k8s/volumeclaim"
 )
 
@@ -327,4 +329,165 @@ func TestCheckoutWaitsForBootstrapVolumeAttachmentDetach(t *testing.T) {
 	require.NoError(t, c.Get(ctx, req.NamespacedName, worktree))
 	assert.True(t, meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionCheckoutReady))
 	assert.True(t, meta.IsStatusConditionTrue(worktree.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady))
+}
+
+func TestBootstrapFailedTTLAndExplicitRetry(t *testing.T) {
+	t.Parallel()
+
+	const previousCheckoutFailedMessage = "previous checkout failed"
+
+	t.Run("does not phantom-retry when failed bootstrap Job expires after TTL", func(t *testing.T) {
+		t.Parallel()
+
+		repository, source := phaseRepository(t)
+		worktree := phaseWorktreeObject()
+		claim := childClaim(t, worktree)
+		worktree.Status.VolumeClaimName = claim.Name
+		worktree.Status.Conditions = []metav1.Condition{
+			{
+				Type:               repositoriesv1alpha1.WorktreeConditionVolumeReady,
+				Status:             metav1.ConditionTrue,
+				Reason:             reasonVolumeReady,
+				ObservedGeneration: 1,
+			},
+			{
+				Type:               repositoriesv1alpha1.WorktreeConditionCheckoutReady,
+				Status:             metav1.ConditionFalse,
+				Reason:             string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed),
+				Message:            previousCheckoutFailedMessage,
+				ObservedGeneration: 1,
+			},
+		}
+
+		kube := repotest.FakeBuilder(t, repository, source, claim, worktree).Build()
+		reconcileWorktree(t, newReconciler(t, kube, kube), worktree)
+
+		current := currentWorktree(t, kube, worktree)
+		checkout := conditionOf(t, current, repositoriesv1alpha1.WorktreeConditionCheckoutReady)
+		assert.Equal(t, metav1.ConditionFalse, checkout.Status)
+		assert.Equal(t, string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed), checkout.Reason)
+
+		jobErr := kube.Get(t.Context(), client.ObjectKey{Namespace: phaseNamespace, Name: repoobj.WorktreeBootstrapJobName(worktree)}, new(batchv1.Job))
+		assert.Error(t, jobErr, "must not recreate bootstrap Job without an explicit retry annotation")
+	})
+
+	t.Run("checkout retry deletes failed Job, creates retry Job, and records observedBootstrapRetry", func(t *testing.T) {
+		t.Parallel()
+
+		repository, source := phaseRepository(t)
+		worktree := phaseWorktreeObject()
+		claim := childClaim(t, worktree)
+		oldJob := repoobj.BuildWorktreeBootstrapJob(worktree, claim.Name, repotest.RunnerImage)
+		require.NoError(t, ctrl.SetControllerReference(worktree, oldJob, k8stest.NewScheme(t)))
+		oldJob.Status.Conditions = []batchv1.JobCondition{{
+			Type:   batchv1.JobFailed,
+			Status: corev1.ConditionTrue,
+		}}
+
+		retryVal := "tok-retry-1"
+		worktree.Annotations = map[string]string{
+			worktreeobj.BootstrapRetryAnnotation: retryVal,
+		}
+		worktree.Status.VolumeClaimName = claim.Name
+		worktree.Status.Conditions = []metav1.Condition{
+			{
+				Type:               repositoriesv1alpha1.WorktreeConditionVolumeReady,
+				Status:             metav1.ConditionTrue,
+				Reason:             reasonVolumeReady,
+				ObservedGeneration: 1,
+			},
+			{
+				Type:               repositoriesv1alpha1.WorktreeConditionCheckoutReady,
+				Status:             metav1.ConditionFalse,
+				Reason:             string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed),
+				Message:            previousCheckoutFailedMessage,
+				ObservedGeneration: 1,
+			},
+		}
+
+		kube := repotest.FakeBuilder(t, repository, source, claim, oldJob, worktree).Build()
+		r := newReconciler(t, kube, kube)
+
+		// Pass 1 deletes the old failed Job.
+		reconcileWorktree(t, r, worktree)
+		err := kube.Get(t.Context(), client.ObjectKeyFromObject(oldJob), new(batchv1.Job))
+		require.Error(t, err, "old failed Job must be deleted")
+
+		// Pass 2 creates the new retry Job and records ObservedBootstrapRetry.
+		reconcileWorktree(t, r, worktree)
+		current := currentWorktree(t, kube, worktree)
+		assert.Equal(t, retryVal, current.Status.ObservedBootstrapRetry)
+
+		newJob := new(batchv1.Job)
+		require.NoError(t, kube.Get(t.Context(), client.ObjectKeyFromObject(oldJob), newJob))
+		assert.Equal(t, retryVal, newJob.Annotations[worktreeobj.BootstrapRetryAnnotation])
+	})
+
+	t.Run("does not expire a completed retry Job before ObservedBootstrapRetry commits", func(t *testing.T) {
+		t.Parallel()
+
+		repository, source := phaseRepository(t)
+		worktree := phaseWorktreeObject()
+		claim := childClaim(t, worktree)
+
+		retryVal := "tok-retry-ttl"
+		worktree.Annotations = map[string]string{
+			worktreeobj.BootstrapRetryAnnotation: retryVal,
+		}
+		worktree.Status.VolumeClaimName = claim.Name
+		worktree.Status.Conditions = []metav1.Condition{
+			{
+				Type:               repositoriesv1alpha1.WorktreeConditionVolumeReady,
+				Status:             metav1.ConditionTrue,
+				Reason:             reasonVolumeReady,
+				ObservedGeneration: 1,
+			},
+			{
+				Type:               repositoriesv1alpha1.WorktreeConditionCheckoutReady,
+				Status:             metav1.ConditionFalse,
+				Reason:             string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed),
+				Message:            previousCheckoutFailedMessage,
+				ObservedGeneration: 1,
+			},
+		}
+
+		retryJob := repoobj.BuildWorktreeBootstrapJob(worktree, claim.Name, repotest.RunnerImage)
+		require.NoError(t, ctrl.SetControllerReference(worktree, retryJob, k8stest.NewScheme(t)))
+		retryJob.Status.Conditions = []batchv1.JobCondition{{
+			Type:   batchv1.JobComplete,
+			Status: corev1.ConditionTrue,
+		}}
+
+		kube := repotest.FakeBuilder(t, repository, source, claim, retryJob, worktree).Build()
+		r := newReconciler(t, kube, kube)
+
+		// Pass 1 observes the retry Job's completion and commits status; TTL must wait for the next pass.
+		reconcileWorktree(t, r, worktree)
+
+		persistedJob := new(batchv1.Job)
+		require.NoError(t, kube.Get(t.Context(), client.ObjectKeyFromObject(retryJob), persistedJob))
+		assert.Nil(t, persistedJob.Spec.TTLSecondsAfterFinished, "must not set TTL before ObservedBootstrapRetry was persisted at pass start")
+
+		// Pass 2 now sees recordedBootstrapRetry == retryVal and sets TTL.
+		reconcileWorktree(t, r, worktree)
+		require.NoError(t, kube.Get(t.Context(), client.ObjectKeyFromObject(retryJob), persistedJob))
+		require.NotNil(t, persistedJob.Spec.TTLSecondsAfterFinished)
+	})
+
+	t.Run("ignores retry annotation on an already checked-out Worktree", func(t *testing.T) {
+		t.Parallel()
+
+		repository, source := phaseRepository(t)
+		worktree, claim, job := readyWorktree(t)
+		worktree.Annotations = map[string]string{
+			worktreeobj.BootstrapRetryAnnotation: "should-ignore",
+		}
+
+		kube := repotest.FakeBuilder(t, repository, source, claim, job, worktree).Build()
+		reconcileWorktree(t, newReconciler(t, kube, kube), worktree)
+
+		current := currentWorktree(t, kube, worktree)
+		assert.True(t, meta.IsStatusConditionTrue(current.Status.Conditions, repositoriesv1alpha1.WorktreeConditionReady))
+		require.NoError(t, kube.Get(t.Context(), client.ObjectKeyFromObject(claim), new(corev1.PersistentVolumeClaim)))
+	})
 }

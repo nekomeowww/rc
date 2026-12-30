@@ -48,6 +48,15 @@ const (
 	worktreeManagedByLabel     = "app.kubernetes.io/managed-by"
 	worktreeManagedByValue     = "rc"
 	GitCheckoutSubcommand      = "checkout"
+	// WorktreeBootstrapContainer names the bootstrap checkout container.
+	WorktreeBootstrapContainer = "bootstrap"
+	// WorktreeBootstrapBackoffLimit retries transient Pod or volume mount
+	// failures during bootstrap while PodFailurePolicy fails fast on
+	// deterministic Git argument or branch errors.
+	WorktreeBootstrapBackoffLimit int32 = 3
+	// WorktreeBootstrapExitGitError signals a deterministic Git checkout error
+	// that retrying the same command on the same volume cannot resolve.
+	WorktreeBootstrapExitGitError int32 = 64
 )
 
 // WorktreeVolumeClaim builds the clone of sourceClaimName that plan describes.
@@ -75,7 +84,9 @@ func WorktreeVolumeClaim(
 
 	if expandable && plan.Size.Cmp(plan.SourceSize) > 0 {
 		size = plan.SourceSize.DeepCopy()
-		annotations = map[string]string{WorktreeExpandToAnnotation: plan.Size.String()}
+		annotations = map[string]string{
+			WorktreeExpandToAnnotation: plan.Size.String(),
+		}
 	}
 
 	return &corev1.PersistentVolumeClaim{
@@ -213,15 +224,19 @@ func BuildWorktreeBootstrapJob(worktree *repositoriesv1alpha1.Worktree, claimNam
 	volumeRootMountPath := worktreeobj.VolumeRootMountPath(worktree.Name)
 	noCheckout := strconv.FormatBool(worktree.Spec.NoCheckout)
 
-	backoffLimit := int32(0)
 	allowPrivilegeEscalation := false
+	annotations := map[string]string{
+		WorktreePathAnnotation: WorkerMountPath,
+	}
+
+	if token := worktreeobj.BootstrapRetryToken(worktree); token != "" {
+		annotations[worktreeobj.BootstrapRetryAnnotation] = token
+	}
 
 	return &batchv1.Job{
-		Name:      WorktreeBootstrapJobName(worktree),
-		Namespace: worktree.Namespace,
-		Annotations: map[string]string{
-			WorktreePathAnnotation: WorkerMountPath,
-		},
+		Name:        WorktreeBootstrapJobName(worktree),
+		Namespace:   worktree.Namespace,
+		Annotations: annotations,
 		Labels: map[string]string{
 			worktreeManagedByLabel:  worktreeManagedByValue,
 			worktreeRepositoryLabel: worktree.Spec.RepositoryRef.Name,
@@ -229,24 +244,48 @@ func BuildWorktreeBootstrapJob(worktree *repositoriesv1alpha1.Worktree, claimNam
 		},
 		Spec: batchv1.JobSpec{
 			// Keep the checkout result until the controller records it in Worktree status.
-			BackoffLimit: &backoffLimit,
+			BackoffLimit: new(WorktreeBootstrapBackoffLimit),
+			PodFailurePolicy: &batchv1.PodFailurePolicy{
+				Rules: []batchv1.PodFailurePolicyRule{{
+					Action: batchv1.PodFailurePolicyActionFailJob,
+					OnExitCodes: &batchv1.PodFailurePolicyOnExitCodesRequirement{
+						ContainerName: new(WorktreeBootstrapContainer),
+						Operator:      batchv1.PodFailurePolicyOnExitCodesOpIn,
+						Values: []int32{
+							WorktreeBootstrapExitGitError,
+						},
+					},
+				}},
+			},
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{WorktreeUIDLabel: string(worktree.UID)}},
+				ObjectMeta: metav1.ObjectMeta{
+					Labels: map[string]string{
+						WorktreeUIDLabel: string(worktree.UID),
+					},
+				},
 				Spec: corev1.PodSpec{
 					RestartPolicy:   corev1.RestartPolicyNever,
 					SecurityContext: podspec.AgentPodSecurityContext(),
 					Containers: []corev1.Container{{
-						Name:       "bootstrap",
+						Name:       WorktreeBootstrapContainer,
 						Image:      runnerImage,
 						Command:    []string{"sh"},
 						Args:       append([]string{"-ceu", WorktreeBootstrapScript, "worktree-bootstrap", string(worktree.UID), noCheckout}, gitArgs...),
 						WorkingDir: volumeRootMountPath,
-						Env:        []corev1.EnvVar{{Name: "HOME", Value: "/tmp"}},
+						Env: []corev1.EnvVar{{
+							Name:  "HOME",
+							Value: "/tmp",
+						}},
 						SecurityContext: &corev1.SecurityContext{
 							AllowPrivilegeEscalation: &allowPrivilegeEscalation,
-							Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{allCapabilitiesDrop}},
+							Capabilities: &corev1.Capabilities{
+								Drop: []corev1.Capability{allCapabilitiesDrop},
+							},
 						},
-						VolumeMounts: []corev1.VolumeMount{{Name: WorkerVolumeName, MountPath: volumeRootMountPath}},
+						VolumeMounts: []corev1.VolumeMount{{
+							Name:      WorkerVolumeName,
+							MountPath: volumeRootMountPath,
+						}},
 					}},
 					Volumes: []corev1.Volume{{
 						Name: WorkerVolumeName,
@@ -322,11 +361,13 @@ git config --global --add safe.directory "$PWD"
 worktree_uid="$1"
 no_checkout="$2"
 shift 2
-record="$(git -C "$PWD" rev-parse --absolute-git-dir)/rc-worktree-checkout"
+git_dir="$(git -C "$PWD" rev-parse --absolute-git-dir)"
+record="$git_dir/rc-worktree-checkout"
 if [ -f "$record" ] && [ "$(cat "$record")" = "$worktree_uid" ]; then
   echo "Worktree $worktree_uid is already checked out in this volume"
   exit 0
 fi
+rm -f "$git_dir/index.lock"
 create_branch=""
 prev=""
 for arg in "$@"; do
@@ -334,6 +375,7 @@ for arg in "$@"; do
   prev="$arg"
 done
 if [ ! -f "$record" ] && [ -n "$create_branch" ] &&
+  ([ "$no_checkout" != "true" ] || [ -z "$(git -C "$PWD" ls-files)" ]) &&
   [ "$(git -C "$PWD" symbolic-ref --quiet --short HEAD 2>/dev/null || true)" = "$create_branch" ]; then
   first_entry="unborn"
   if git -C "$PWD" rev-parse --verify --quiet "refs/heads/$create_branch" >/dev/null; then
@@ -347,7 +389,16 @@ if [ ! -f "$record" ] && [ -n "$create_branch" ] &&
     ;;
   esac
 fi
-git -C "$PWD" -c checkout.workers=8 -c checkout.thresholdForParallelism=100 "$@"
+err_file="$HOME/rc-worktree-checkout.err"
+status=0
+git -C "$PWD" -c checkout.workers=8 -c checkout.thresholdForParallelism=100 "$@" 2>"$err_file" || status=$?
+cat "$err_file" >&2
+if [ "$status" -ne 0 ]; then
+  if grep -Eqi 'invalid reference|did not match any file|not a valid branch name|already exists|not a commit|cannot be used with|fatal: option' "$err_file"; then
+    exit 64
+  fi
+  exit "$status"
+fi
 if [ "$no_checkout" = "true" ]; then
   git -C "$PWD" read-tree --empty
   git -C "$PWD" clean -ffdx

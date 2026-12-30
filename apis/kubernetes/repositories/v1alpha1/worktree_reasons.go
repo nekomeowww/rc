@@ -76,9 +76,9 @@ const (
 )
 
 // IsTerminal reports whether a Ready=False condition with reason r stays
-// False until the user recreates the Worktree or fixes what it references, so
-// a client waiting for the Worktree stops. The spec is immutable, so a
-// rejected clone plan or a failed checkout is never retried.
+// False until the user intervenes (recreating the Worktree, fixing what it
+// references, or requesting an explicit bootstrap retry), so a client waiting
+// for the Worktree stops.
 func (r WorktreeReason) IsTerminal() bool {
 	switch r {
 	case WorktreeReasonCloneSizeTooSmall,

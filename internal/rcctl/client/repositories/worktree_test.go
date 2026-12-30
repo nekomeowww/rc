@@ -3,7 +3,9 @@ package repositories
 import (
 	"context"
 	"io"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -13,9 +15,12 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	kubernetesfake "k8s.io/client-go/kubernetes/fake"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	repositoriesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/repositories/v1alpha1"
+	worktreeobj "github.com/nekomeowww/rc/internal/objects/repositories/worktree"
 )
 
 func TestWorktreeClientWaitWritesBootstrapLogsBeforeReturningFailure(t *testing.T) {
@@ -234,4 +239,82 @@ func TestWorktreeClientStartSetsLabels(t *testing.T) {
 	persisted := new(repositoriesv1alpha1.Worktree)
 	require.NoError(t, kubeClient.Get(context.Background(), types.NamespacedName{Namespace: worktree.Namespace, Name: worktree.Name}, persisted))
 	assert.Equal(t, labels, persisted.Labels, "copy --label values into metadata.labels")
+}
+
+func TestWorktreeClientRetryAndWait(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		scheme := runtime.NewScheme()
+		require.NoError(t, repositoriesv1alpha1.AddToScheme(scheme))
+
+		failed := &repositoriesv1alpha1.Worktree{
+			Name:      "wt-failed",
+			Namespace: execTestNamespace,
+			Status: repositoriesv1alpha1.WorktreeStatus{
+				Conditions: []metav1.Condition{
+					{
+						Type:    repositoriesv1alpha1.WorktreeConditionCheckoutReady,
+						Status:  metav1.ConditionFalse,
+						Reason:  string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed),
+						Message: "old failure",
+					},
+					{
+						Type:    repositoriesv1alpha1.WorktreeConditionReady,
+						Status:  metav1.ConditionFalse,
+						Reason:  string(repositoriesv1alpha1.WorktreeReasonBootstrapFailed),
+						Message: "old failure",
+					},
+				},
+			},
+		}
+
+		var polls atomic.Int32
+
+		kube := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(failed).
+			WithObjects(failed).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, c ctrlclient.WithWatch, key ctrlclient.ObjectKey, obj ctrlclient.Object, opts ...ctrlclient.GetOption) error {
+					err := c.Get(ctx, key, obj, opts...)
+					if err != nil {
+						return err
+					}
+
+					wt, ok := obj.(*repositoriesv1alpha1.Worktree)
+					if !ok || worktreeobj.BootstrapRetryToken(wt) == "" {
+						return nil
+					}
+
+					// First poll still shows the stale BootstrapFailed status;
+					// second poll reflects controller convergence.
+					if polls.Add(1) >= 2 {
+						wt.Status.ObservedBootstrapRetry = worktreeobj.BootstrapRetryToken(wt)
+						wt.Status.Conditions = []metav1.Condition{
+							{
+								Type:   repositoriesv1alpha1.WorktreeConditionCheckoutReady,
+								Status: metav1.ConditionTrue,
+							},
+							{
+								Type:   repositoriesv1alpha1.WorktreeConditionReady,
+								Status: metav1.ConditionTrue,
+							},
+						}
+					}
+
+					return nil
+				},
+			}).
+			Build()
+
+		c := &WorktreeClient{Client: kube}
+
+		updated, err := c.Retry(t.Context(), execTestNamespace, failed.Name)
+		require.NoError(t, err)
+		assert.NotEmpty(t, worktreeobj.BootstrapRetryToken(updated))
+
+		require.NoError(t, c.Wait(t.Context(), updated, io.Discard))
+		assert.GreaterOrEqual(t, polls.Load(), int32(2), "Wait must keep polling past stale BootstrapFailed until ObservedBootstrapRetry matches")
+	})
 }

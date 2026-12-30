@@ -33,6 +33,10 @@ type pass struct {
 	// recordedCheckout is CheckoutReady as read at the start of the pass, or
 	// nil.
 	recordedCheckout *metav1.Condition
+	// recordedBootstrapRetry is status.observedBootstrapRetry as read at the
+	// start of the pass, so ExpireBootstrapJob never expires a retry Job before
+	// status commits.
+	recordedBootstrapRetry string
 	// claim is the child volume VolumeReady found. It is set whenever
 	// VolumeReady is healthy.
 	claim *corev1.PersistentVolumeClaim
@@ -42,8 +46,9 @@ func newPass(p *reconcilex.Pass[*repositoriesv1alpha1.Worktree]) *pass {
 	recordedCheckout := meta.FindStatusCondition(p.Object().Status.Conditions, repositoriesv1alpha1.WorktreeConditionCheckoutReady)
 
 	return &pass{
-		Pass:             p,
-		recordedCheckout: recordedCheckout.DeepCopy(),
+		Pass:                   p,
+		recordedCheckout:       recordedCheckout.DeepCopy(),
+		recordedBootstrapRetry: p.Object().Status.ObservedBootstrapRetry,
 	}
 }
 

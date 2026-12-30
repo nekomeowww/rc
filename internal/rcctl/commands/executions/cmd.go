@@ -111,17 +111,13 @@ func newRunCommand(kubeconfigFlags *kubeconfig.Flags, createWorkspace bool) *cob
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !createWorkspace {
-				options.workspace = args[0]
-				args = args[1:]
-				// With interspersed flag parsing disabled, a separator after
-				// WORKSPACE is part of the positional arguments.
-				if len(args) > 0 && args[0] == "--" {
-					args = args[1:]
+				workspace, commandArgs, err := resolveExecArgs(cmd, args)
+				if err != nil {
+					return err
 				}
 
-				if len(args) == 0 || args[0] == "" {
-					return errors.New("exec requires WORKSPACE and COMMAND")
-				}
+				options.workspace = workspace
+				args = commandArgs
 			}
 
 			return runProcess(cmd, kubeconfigFlags, args, *options)
@@ -131,7 +127,7 @@ func newRunCommand(kubeconfigFlags *kubeconfig.Flags, createWorkspace bool) *cob
 		cmd.Use = "exec [flags] WORKSPACE -- COMMAND [ARG...]"
 		cmd.Short = "Run a command in an existing Workspace"
 		cmd.Long = cmd.Short
-		cmd.Args = cobra.MinimumNArgs(2)
+		cmd.Args = cobra.MinimumNArgs(1)
 	}
 
 	addRunFlags(cmd, options)
@@ -141,6 +137,51 @@ func newRunCommand(kubeconfigFlags *kubeconfig.Flags, createWorkspace bool) *cob
 	cmd.Flags().SetInterspersed(false)
 
 	return cmd
+}
+
+// resolveExecArgs parses rcctl exec arguments while keeping SetInterspersed(false)
+// semantics for remote command flags. Flags may appear either before WORKSPACE
+// or between WORKSPACE and the remote COMMAND (with an optional "--" separator).
+func resolveExecArgs(cmd *cobra.Command, args []string) (string, []string, error) {
+	if len(args) == 0 || args[0] == "" {
+		return "", nil, errors.New("exec requires WORKSPACE and COMMAND")
+	}
+
+	workspace := args[0]
+	rest := args[1:]
+
+	// If "--" already terminated flag parsing before WORKSPACE, keep the
+	// remaining positional arguments untouched.
+	if cmd.ArgsLenAtDash() != 0 {
+		switch {
+		case len(rest) > 0 && rest[0] == "--":
+			rest = rest[1:]
+		case len(rest) > 0 && strings.HasPrefix(rest[0], "-"):
+			// Second-stage parse with SetInterspersed(false) parses rcctl flags
+			// placed between WORKSPACE and COMMAND (or "--") without consuming
+			// flags that follow the remote binary name.
+			err := cmd.ParseFlags(rest)
+			if err != nil {
+				if errors.Is(err, pflag.ErrHelp) {
+					return "", nil, pflag.ErrHelp
+				}
+
+				return "", nil, fmt.Errorf("parse exec flags: %w", err)
+			}
+
+			if help, _ := cmd.Flags().GetBool("help"); help {
+				return "", nil, pflag.ErrHelp
+			}
+
+			rest = cmd.Flags().Args()
+		}
+	}
+
+	if len(rest) == 0 || rest[0] == "" {
+		return "", nil, errors.New("exec requires WORKSPACE and COMMAND")
+	}
+
+	return workspace, rest, nil
 }
 
 func addRunFlags(cmd *cobra.Command, options *runOptions) {

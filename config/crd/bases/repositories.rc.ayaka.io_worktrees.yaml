@@ -234,6 +234,11 @@ spec:
                   jobName is the bootstrap Job that initialized the cloned Repository root.
                   It is empty when a Temporary Workspace runtime performs initialization.
                 type: string
+              observedBootstrapRetry:
+                description: |-
+                  observedBootstrapRetry records the latest bootstrap-retry annotation
+                  token that the controller has acted on.
+                type: string
               observedGeneration:
                 description: |-
                   observedGeneration is the latest Worktree API generation reflected by

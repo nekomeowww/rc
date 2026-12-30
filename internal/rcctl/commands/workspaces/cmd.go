@@ -1605,6 +1605,12 @@ func waitWorkspaceGenerationReady(ctx context.Context, kubeClient client.Client,
 		switch readiness.State {
 		case workspaceclient.ReadinessReady:
 			return true, nil
+		case workspaceclient.ReadinessSuspended:
+			if workspace.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended {
+				return true, nil
+			}
+
+			return false, fmt.Errorf("workspace %q runtime failed for generation %d: %s", current.Name, generation, readiness.Condition.Message)
 		case workspaceclient.ReadinessWorktreeInUse:
 			return false, &worktreeInUseError{workspace: current.Name, message: readiness.Condition.Message}
 		case workspaceclient.ReadinessAdmissionRejected:
@@ -1692,6 +1698,17 @@ func finishTopologyChange(cmd *cobra.Command, kubeClient client.Client, result w
 		}
 
 		return err
+	}
+
+	if result.workspace.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended {
+		indicator.Stop()
+
+		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "workspace/%s topology updated (suspended)\n", result.workspace.Name)
+		if err != nil {
+			return fmt.Errorf("fprintf: %w", err)
+		}
+
+		return nil
 	}
 
 	current := new(workspacesv1alpha1.Workspace)

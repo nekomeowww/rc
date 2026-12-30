@@ -94,8 +94,10 @@ an uncached read, because cached reads never reach the API server.
 
 ## Continuous benchmarks
 
-The [Benchmark workflow](../../../../.github/workflows/bench.yml) runs Go
-benchmarks on relevant pull requests, pushes to main and a daily UTC schedule.
+The [Go benchmark workflow](../../../../.github/workflows/bench-go.yml) runs on
+[relevant pull requests](../../../../.github/workflows/bench-pr.yml),
+[pushes to main](../../../../.github/workflows/bench-main.yml) and a
+[daily UTC schedule](../../../../.github/workflows/bench.yml).
 The job summary and artifact contain the report and samples. On same-repository
 PRs, a separate job updates one bot comment after checking the current head SHA.
 Fork and Dependabot PRs use the read-only summary.
@@ -171,8 +173,8 @@ The HTTP clients reuse connections. File transfers use 64 KiB payloads.
 | execd | Ping, upload, download, directory list, search, command through the SSE completion event |
 | SSH | Fresh mTLS and SSH handshake, exec on an existing connection, SFTP stat, read and write |
 
-Run the workflow manually with `go`, `profile`, `kwok`, `kind`, `archive`, or
-`all`. The [profile job](../../../../hack/bench/profile.sh) collects Go execution
+Run [Benchmark (manual)](../../../../.github/workflows/bench-manual.yml) with
+`go`, `profile`, `kwok`, `kind`, `archive`, or `all`. The [profile job](../../../../hack/bench/profile.sh) collects Go execution
 traces, CPU, heap, blocking and mutex profiles for the three servers and
 reconcilex. Timings under instrumentation stay out of the PR comparison.
 Use `go tool trace trace.out` and `go tool pprof bench.test cpu.pprof`

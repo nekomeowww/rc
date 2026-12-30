@@ -1,0 +1,60 @@
+name: Benchmark (PR)
+
+on:
+  pull_request:
+    paths:
+      - '**/*.go'
+      - 'go.*'
+      - 'hack/bench-go.sh'
+      - 'hack/bench/**'
+      - 'enva/go.*'
+      - '.github/workflows/bench*.yml'
+
+permissions:
+  contents: read
+  actions: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: bench-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    uses: ./.github/workflows/bench-go.yml
+
+  comment:
+    needs: go
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      # Do not check out or execute PR code with a write token.
+      - uses: actions/download-artifact@v8
+        with:
+          name: go-benchmarks
+          path: results
+      - name: Refresh the benchmark comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          marker='<!-- rc-go-benchmarks -->'
+          [[ "$(gh api "$repo/pulls/$PR" --jq .head.sha)" == "$SHA" ]] || exit 0
+          endpoint="$repo/issues/$PR/comments"
+          id=$(gh api --paginate "$endpoint" --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- rc-go-benchmarks -->"))) | .id' | sed -n '1p')
+          method=POST
+          if [[ -n "$id" ]]; then
+            endpoint="$repo/issues/comments/$id"
+            method=PATCH
+          fi
+          jq -n --arg marker "$marker" --rawfile report results/comment.md \
+            '{body: ($marker + "\n" + $report)}' | gh api -X "$method" "$endpoint" --input - --silent

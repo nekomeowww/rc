@@ -1,0 +1,111 @@
+name: Benchmark (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Benchmark suite
+        type: choice
+        options: [go, profile, kwok, kind, archive, all]
+        default: go
+
+permissions:
+  contents: read
+  actions: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: bench-${{ github.event_name }}-${{ github.ref }}-${{ inputs.suite }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    if: inputs.suite == 'go' || inputs.suite == 'all'
+    uses: ./.github/workflows/bench-go.yml
+
+  profile:
+    if: inputs.suite == 'profile' || inputs.suite == 'all'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Capture profiles separately from timings
+        run: bash hack/bench/profile.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: go-profiles
+          path: bin/profiles/
+          retention-days: 7
+
+  archive:
+    if: inputs.suite == 'archive' || inputs.suite == 'all'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify five cold Kopia round trips
+        run: |
+          echo '## Kopia on local S3, 64 MiB per snapshot' >> "$GITHUB_STEP_SUMMARY"
+          bash hack/bench-archive.sh | tee archive.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: archive-benchmark
+          path: archive.md
+
+  lifecycle:
+    if: inputs.suite == 'kind' || inputs.suite == 'kwok' || inputs.suite == 'all'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(inputs.suite == 'all' && '["kwok","kind"]' || format('["{0}"]', inputs.suite)) }}
+    env:
+      SUITE: ${{ matrix.suite }}
+      KUBECONFIG: ${{ github.workspace }}/bin/bench-kubeconfig
+      E2E_SKIP_CLEANUP: '1'
+      E2E_IMAGE_TAG: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Install Kind with kubeadm v1beta4 support
+        run: |
+          mkdir -p bin
+          go install sigs.k8s.io/kind@v0.32.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Run audited lifecycle suite
+        run: make "bench-e2e-$SUITE"
+      - name: Measure cold and hot commands on real Pods
+        if: matrix.suite == 'kind'
+        run: |
+          go build -o bin/rcctl ./cmd/rcctl
+          go run ./test/bench/command | tee bin/bench/kind/commands.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Delete the isolated cluster
+        if: always()
+        run: kind delete cluster --name "rc-bench-$SUITE"
+      - name: Summarize measured phases
+        if: always()
+        run: |
+          if [[ -f "bin/bench/$SUITE/results.md" ]]; then
+            cat "bin/bench/$SUITE/results.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lifecycle-${{ matrix.suite }}
+          path: bin/bench/

@@ -1,0 +1,83 @@
+name: Go benchmarks
+
+on:
+  workflow_call:
+    outputs:
+      prefix:
+        value: ${{ jobs.measure.outputs.prefix }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      prefix: ${{ steps.prefix.outputs.url }}
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: head
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
+        with:
+          path: base
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: head/go.mod
+          cache-dependency-path: head/go.sum
+      - name: Select benchmark tools
+        run: |
+          # An older PR can inherit this workflow from main without its tooling.
+          tools="head"
+          if [[ ! -f head/hack/bench/compare.sh && -f base/hack/bench/compare.sh ]]; then
+            tools="base"
+          fi
+          echo "BENCH_TOOLS=$tools" >> "$GITHUB_ENV"
+      - name: Test report calculations
+        run: cd "$BENCH_TOOLS" && go test ./test/bench/...
+      - id: prefix
+        name: Resolve the public benchmark prefix
+        env:
+          PUBLIC_URL: ${{ vars.CB_DATA_URL }}
+        run: |
+          url=${PUBLIC_URL%/}
+          if [[ "$url" =~ ^https://[^/]+$ ]]; then
+            url="$url/benchmarks"
+          fi
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "CB_DATA_URL=$url" >> "$GITHUB_ENV"
+      - name: Fetch daily baselines
+        if: github.event_name == 'pull_request' || github.event_name == 'schedule'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash "$BENCH_TOOLS/hack/bench/history.sh"
+      - name: Measure both revisions on this runner
+        run: |
+          bash "$BENCH_TOOLS/hack/bench/compare.sh"
+          cat results/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+        with:
+          name: main-daily
+          path: results/daily.json
+          retention-days: 14
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: go-benchmarks
+          path: results/

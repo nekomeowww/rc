@@ -41,6 +41,7 @@ jobs:
           helm lint --strict charts/rc -f charts/rc/examples/values-baremetal-kata.yaml
           helm lint --strict charts/rc -f charts/rc/examples/values-baremetal-full-stack.yaml
           helm lint --strict charts/rc -f charts/rc/examples/values-eks-production.yaml
+          ./hack/check-helm-chart.sh
 
       - name: Package and push OCI Helm chart to GHCR
         env:

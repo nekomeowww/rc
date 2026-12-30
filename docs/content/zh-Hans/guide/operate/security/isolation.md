@@ -65,26 +65,24 @@ Kubernetes 默认运行时，依赖 <TechLinux /> 命名空间、cgroup 与上�
 
 若希望未显式指定 `runtimeClassName` 的 Docker <TechLinux /> Workspace 自动落到安全运行时，请配置 `docker.runtimeClass`（例如指向 Kata <KubernetesRuntimeClass />）。
 
-## 特权热挂载辅助 Pod {#privileged-hot-mount-helper}
+## 热挂载节点插件 {#hot-mount-node-plugin}
 
-在 <TechLinux /> 上，rc 支持在不重建 <KubernetesPod /> 的前提下将 <RcWorktree /> 热挂载到运行中的 <RcWorkspace />。运行时 Pod 在 `/workspace` 挂载带 `HostToContainer` 传播的宿主机目录；每新增一个热挂载 Worktree，控制器会在同一<KubernetesNode>节点</KubernetesNode>拉起一个辅助 Pod，挂载 Worktree <KubernetesPVC /> 并将其 bind mount 至该宿主机目录（[Workspace 运行时设计](../../../../../design/workspace-runtime.md)）。
+在 <TechLinux /> 上，rc 支持在不重建 <KubernetesPod /> 的前提下将 <RcWorktree /> 热挂载到运行中的 <RcWorkspace />（[ADR 0018](../../../../../adr/0018-hot-mount-worktrees-through-a-node-plugin.md)、[Workspace 运行时设计](../../../../../design/workspace-runtime.md)）。特权部分运行在 Workspace <KubernetesNamespace>命名空间</KubernetesNamespace>之外：
 
-辅助 Pod 规格（[`internal/objects/workspaces/hot_mount.go`](../../../../../../internal/objects/workspaces/hot_mount.go)）：
+| 组件 | 运行位置 | 权限 |
+| --- | --- | --- |
+| 热挂载总线 | Workspace Pod 上 `hotmounts.workspaces.rc.ayaka.io` 驱动的两个内联 CSI 卷，位于 `/workspace` 与 `/mnt/rc/worktrees`，使用 `HostToContainer` 传播 | 无特权，不使用 `hostPath` |
+| Carrier Pod | Workspace 命名空间，与 Workspace Pod 位于同一<KubernetesNode>节点</KubernetesNode> | Pod 安全 `restricted` 级别 |
+| `rc-node` | rc 系统命名空间中的 DaemonSet | 特权，负责在总线中挂载与卸载 Worktree |
 
-- 运行于 Workspace 所在<KubernetesNamespace>命名空间</KubernetesNamespace>，使用 root、`privileged: true` 与 `allowPrivilegeEscalation: true`。
-- 使用 `Unconfined` seccomp 配置。
-- 以 `Bidirectional` 挂载传播挂载 `/var/lib/rc/hot-mounts/<namespace>/<workspace UID>` 下的 `hostPath` 目录。
+Carrier Pod 规格（[`internal/models/carrierpods/carrierpods.go`](../../../../../../internal/models/carrierpods/carrierpods.go)）：
+
+- 引用被热挂载的 Worktree <KubernetesPVC />，使 kubelet 在节点上准备这些卷；自身容器并不挂载它们。
+- 以非 root 用户运行，`allowPrivilegeEscalation: false`，丢弃全部 capability，根文件系统只读，使用 `RuntimeDefault` seccomp 配置。
 - 不挂载 <KubernetesServiceAccount /> 令牌。
-- 使用 Workspace 的 <RcRunnerImage>runner 镜像</RcRunnerImage>。
+- 使用 rc-kube 镜像。
 
-若辅助 Pod 在卸载前异常退出，控制器会使用相同宿主机路径启动特权清理 Pod，移除残留挂载点。
-
-**安全权衡：** 热挂载可在不中断 Workspace 进程的前提下动态增删 Worktree，但伴随两项代价：
-
-- Workspace 命名空间必须放行带 `hostPath` 的特权 Pod（`baseline` 与 `restricted` 级别 Pod 安全准入会拒绝调度）。
-- 凡有权在该命名空间创建 Pod 的主体均可创建特权 Pod——包括默认 `rc-workspace` Role 下 Workspace 内部的进程。
-
-在允许特权 Pod 的命名空间中运行不受信任的 Agent 前请充分评估此风险。若在创建 Workspace 时即声明 Worktree 挂载，则直接写入 Pod spec，无需辅助 Pod。
+热挂载不再要求 Workspace 命名空间放行特权 Pod 或 `hostPath` 卷；若没有其他功能需要更高权限，该命名空间可以强制 `restricted` 级别 Pod 安全准入。其他功能仍可能需要更高权限，例如 [LXCFS](../../deploy/features/lxcfs.md) 或部分运行时上的 Docker。RuntimeDefinition 可通过 `storage.hotMount.supported: false` 关闭热挂载；此时 Worktree 挂载改为静态 Pod 卷，挂载变更会替换运行时 Pod。
 
 ## Block 卷 sidecar {#block-volume-sidecar}
 

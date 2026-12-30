@@ -1,0 +1,64 @@
+{{- include "rc.requireRCNodeValues" . }}
+{{- if .Values.rcNode.enabled }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "rc.rcNodeName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rc.rcNodeLabels" . | nindent 4 }}
+---
+# rc-node watches the Workspace and carrier Pods of its node, gets the
+# claims and volumes they reference, and writes the per-mount Pod conditions
+# of ADR 0018 and their events.k8s.io Events.
+# NOTICE: RBAC cannot limit pods/status patch to the Pods of one node.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "rc.rcNodeName" . }}
+  labels:
+    {{- include "rc.rcNodeLabels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - list
+      - watch
+  - apiGroups:
+      - ""
+    resources:
+      - persistentvolumeclaims
+      - persistentvolumes
+    verbs:
+      - get
+  - apiGroups:
+      - ""
+    resources:
+      - pods/status
+    verbs:
+      - patch
+  - apiGroups:
+      - events.k8s.io
+    resources:
+      - events
+    verbs:
+      - create
+      - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "rc.rcNodeName" . }}
+  labels:
+    {{- include "rc.rcNodeLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "rc.rcNodeName" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "rc.rcNodeName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

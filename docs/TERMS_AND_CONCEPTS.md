@@ -278,6 +278,25 @@ See [ADR 0007](adr/0007-workspace-lifetimes.md).
 A named association between a Workspace path and either a writable Worktree or
 a read-only Repository.
 
+### Hot Mount
+
+A Worktree mount added to or removed from a running Linux Workspace Pod
+without replacing the Pod. Worktrees declared when the Workspace is created
+are hot-mounted too, once the Pod runs; Worktree mounts are static Pod volumes
+only where hot mounts are off.
+
+Hot Mounts follow [ADR 0018](adr/0018-hot-mount-worktrees-through-a-node-plugin.md):
+
+- **Hot-Mount Bus**: the inline CSI volumes of `rc-node` in the Workspace
+  Pod that receive Hot Mounts.
+- **Carrier Pod**: an unprivileged Pod on the Workspace Pod's node that
+  references the hot-mounted PVCs so kubelet stages them. It replaced the
+  per-mount helper Pod.
+- **rc-node** (**proposed**, no binary in the code yet): the privileged node
+  plugin that attaches and detaches Hot Mounts.
+
+*Avoid*: hot-mount helper (the per-mount privileged Pod that Carrier Pods replaced).
+
 ### Workspace Exec
 
 An rc-managed, at-most-once command running against a Workspace or Environment

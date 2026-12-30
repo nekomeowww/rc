@@ -72,6 +72,11 @@ sync-helm-crds: ## Sync generated CRDs from config/crd/bases/ into charts/rc/fil
 sync-helm-deps: ## Download optional community Helm subchart dependencies into charts/rc/charts/.
 	./hack/sync-helm-deps.sh
 
+.PHONY: check-helm-chart
+check-helm-chart: sync-helm-deps ## Lint charts/rc and check what it renders for the rc-node values cases.
+	helm lint --strict charts/rc
+	./hack/check-helm-chart.sh
+
 .PHONY: generate
 generate: controller-gen ## Generate metadata registry, typed configuration resolvers, Kubernetes DeepCopy methods, and the docs reference pages.
 	go generate ./apis/kubernetes/metadata ./internal/managerconfig ./cmd/rc-manager

@@ -46,6 +46,7 @@ Default images and host directories for <RcWorkspacePod>Workspace Pods</RcWorksp
 | `runtime.rcKubeImage` | string | `ghcr.io/nekomeowww/rc/rc-kube:<release>` (`latest` for development builds) | `--rc-kube-image` | Image mounted via <KubernetesImageVolume /> to inject `rc-kube` and `tini` into Linux Pods. |
 | `runtime.envToolsImage` | string | `ghcr.io/nekomeowww/rc/env-tools:<release>` (`latest` for development builds) | `--env-tools-image` | Image mounted into <RcWorkspaceEnvironment /> build Pods. |
 | `runtime.podLevelResources` | bool | `false` | `--enable-pod-level-resources` | Sets Pod-level `spec.resources` on Workspace Pods so runtime and sidecars share one Pod budget (requires Kubernetes Pod-level resources support). |
+| `runtime.hotMounts` | bool | `false` (the Helm chart sets it from `rcNode.enabled`) | `--enable-hot-mounts` | Adds the hot-mount bus of `rc-node` to Linux Workspace Pods whose runtime supports Worktree hot mounts ([ADR 0018](../../../adr/0018-hot-mount-worktrees-through-a-node-plugin.md)). Turn it on only when `rc-node` runs on every node that runs Linux Workspaces: kubelet cannot start a Pod with the bus on a node without `rc-node`. When off, Worktree mounts are static Pod volumes. |
 
 Setting `lxcfsDir` on nodes without LXCFS causes `FailedMount`; disable per runtime with [`rollouts.lxcfsDir`](#rollouts).
 

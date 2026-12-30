@@ -129,7 +129,7 @@ Select your role and workload requirements to generate a runtime choice, a <Tech
 - **Node and storage inventory:** Check available <KubernetesRuntimeClass>RuntimeClasses</KubernetesRuntimeClass> (`kubectl get runtimeclass`) and identify which <KubernetesStorageClass>StorageClasses</KubernetesStorageClass> support `volumeMode: Block`.
 
 ::: tip Related guides
-- **Runtimes & cluster features:** [Choose a Runtime](runtimes/README.md), [GPUs](features/gpu.md), [Docker (DinD)](features/docker.md), [LXCFS](features/lxcfs.md), and [Devices & Runtimes](targets/devices.md).
+- **Runtimes & cluster features:** [Choose a Runtime](runtimes/README.md), [GPUs](features/gpu.md), [Docker (DinD)](features/docker.md), [LXCFS](features/lxcfs.md), [Worktree hot mounts](features/hot-mounts.md),and [Devices & Runtimes](targets/devices.md).
 - **Day-two operations:** [Operate](../operate/README.md), [Storage volumes](../operate/storage-volumes.md), [Storage archives](../operate/storage-archive.md), [Warm pools](../operate/warm-pools.md), and [Registries and upgrades](../operate/registries-and-upgrades.md).
 :::
 

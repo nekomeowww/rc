@@ -435,7 +435,7 @@ A runtime Pod the scheduler cannot place makes the Workspace report
 `spec.podMetadata.labels` and `spec.podMetadata.annotations` add labels and
 annotations to the Workspace runtime Pod, for example a node-consolidation
 opt-out, NetworkPolicy selectors, or cost-attribution labels. They do not apply
-to Environment editor Pods, hot-mount helper Pods, or one-shot helper Pods.
+to Environment editor Pods, hot-mount carrier Pods, or one-shot helper Pods.
 Every label and annotation that rc sets on its Pods uses an `rc.ayaka.io` or
 `*.rc.ayaka.io` key prefix. Those prefixes are reserved: the CRD rejects such
 keys, and the controller reports `ReservedPodMetadataKey` and keeps rc's values
@@ -475,7 +475,7 @@ Named Workspaces default to `Running` when created.
 stop is rejected while a process is active. A forced stop terminates the
 processes and then suspends the Workspace.
 
-The API server can refuse the runtime Pod, the home PVC, or a hot-mount helper
+The API server can refuse the runtime Pod, the home PVC, or a hot-mount carrier
 Pod on policy grounds: a ResourceQuota or LimitRange, Pod Security admission,
 or an admission webhook or ValidatingAdmissionPolicy. A `Forbidden` or
 `Invalid` create error sets Ready to False with reason `AdmissionRejected`,
@@ -502,25 +502,41 @@ Pod. Repository mount changes and Windows Worktree mount changes also replace
 the runtime Pod. A change is rejected while processes are active unless the
 caller explicitly forces termination.
 
-Linux Workspace Pods use hot Worktree mounts. The runtime
-Pod pre-mounts a hostPath under `/workspace` with `HostToContainer` propagation.
+Linux Workspace Pods use hot Worktree mounts
+([ADR 0018](../adr/0018-hot-mount-worktrees-through-a-node-plugin.md)). The
+runtime Pod carries two inline CSI volumes of the `rc-node` driver
+(`hotmounts.workspaces.rc.ayaka.io`), the hot-mount bus: one at `/workspace`
+and one at `/mnt/rc/worktrees`, both with `HostToContainer` propagation. Warm
+pool Pods carry the same bus, so a claimed Pod can receive hot mounts.
 Generated Worktrees initialized in the Workspace Pod keep their initial PVC
-mount. Later Worktree mounts use the shared host path.
-For each Worktree mount, the controller creates a privileged helper Pod on the
-same node. The helper mounts that Worktree's independent PVC and bind-mounts it
-into the shared host path with `Bidirectional` propagation. Adding a Worktree
-does not change the runtime Pod or its Environment. The controller keeps the
-Workspace's holder on the Worktree, waits for helper readiness, and removes helpers before
-suspending or replacing the runtime. Unmounting still requires idle processes.
-Host path mounts and privileged helpers require a cluster that permits them.
-If a helper exits without unmounting, the controller
-starts a privileged cleanup Pod on that node. It removes stale bind mounts
-without mounting the PVC. After cleanup succeeds, the controller deletes the
-exited helper and its cleanup Pod and starts a new helper, so a node reboot that
-restarts the runtime container in place gets its Worktree mounts back. The
-Workspace reports `HotMountFailed` while the mount is being replaced. Active
-processes do not block this, because the old mount is already gone. If cleanup fails, the controller keeps the
-Worktree holder and reports `HotMountCleanup`. An operator must clear a busy mount.
+mount. Later Worktree mounts go through the bus.
+
+For each set of Worktree PVCs, the controller creates a carrier Pod named
+`<workspace>-hot-<hash>` on the runtime Pod's node. The carrier runs as a
+non-root user with every capability dropped and passes the `restricted` Pod
+Security level. It only references the PVCs so kubelet stages them on the node,
+and it holds no mount itself. RWO and RWX claims share one carrier; each RWOP
+claim gets its own. The carrier is owned by the Workspace and also lists the
+runtime Pod as a non-controller owner, so it never outlives that Pod. When the
+claim set changes, the controller starts the new carrier first and deletes the
+old one only after the new one runs.
+
+The controller writes the desired mounts into the runtime Pod annotation
+`workspaces.rc.ayaka.io/hot-mounts`. `rc-node` bind-mounts each staged PVC into
+the bus and reports the result as a Pod condition per mount
+(`Attached`, `Busy`, `Released`, or `Failed`). The Workspace reads those
+conditions from its Pod watch and reports `Mounting`, `HotMountFailed`, or
+`HotUnmountBlocked`. Adding a Worktree does not change the runtime Pod or its
+Environment. To remove a mount, the controller marks it for detach; it drops the
+entry and its carrier only after `rc-node` reports `Released`, and keeps the
+Workspace's holder on the Worktree until then. Unmounting still requires idle
+processes: a busy mount reports `HotUnmountBlocked`. Deleting the runtime Pod
+removes its bus mounts, so suspend and replacement delete the Pod first and
+remove the carriers after it is gone.
+
+A RuntimeDefinition can turn hot mounts off with `storage.hotMount.supported:
+false`. Every built-in preset supports them. Without hot mounts, Worktree mounts
+fall back to static Pod volumes, and a mount change replaces the runtime Pod.
 
 Retained Workspaces remain running unless stopped or configured with
 `spec.idleTimeout` or `spec.maxRunDuration`.

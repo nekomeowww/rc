@@ -1,3 +1,4 @@
+{{- include "rc.requireRCNodeValues" . }}
 {{- if .Values.rcNode.enabled }}
 apiVersion: v1
 kind: ServiceAccount

@@ -1,3 +1,4 @@
+{{- include "rc.requireRCNodeValues" . }}
 {{- if .Values.rcNode.enabled }}
 {{- $kubeletDir := .Values.rcNode.kubeletDir | trimSuffix "/" }}
 {{- $pluginDir := printf "%s/plugins/hotmounts.workspaces.rc.ayaka.io" $kubeletDir }}

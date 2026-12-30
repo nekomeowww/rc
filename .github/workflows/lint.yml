@@ -45,3 +45,23 @@ jobs:
         run: make lint-config
       - name: Run linter
         run: make lint
+
+  helm-chart:
+    permissions:
+      contents: read
+    name: Check the Helm chart
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Helm
+        uses: azure/setup-helm@v5
+
+      - name: Sync CRDs into the Helm chart
+        run: ./hack/sync-helm-crds.sh
+
+      - name: Lint and render the Helm chart
+        run: make check-helm-chart

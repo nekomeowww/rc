@@ -154,6 +154,21 @@ rc-node name, used for its DaemonSet, ServiceAccount, and RBAC.
 {{- end }}
 
 {{/*
+rc.requireRCNodeValues fails the render when the values carry no rcNode
+defaults.
+NOTICE: `helm upgrade --reuse-values` renders a new chart with only the values
+of the old release, so after an upgrade from a release that predates rcNode
+`.Values.rcNode.enabled` would fail with a nil pointer, or rc-node would
+silently disappear. Templates cannot read the chart's values.yaml (Helm keeps
+it out of .Files), so the defaults cannot be filled in here.
+*/}}
+{{- define "rc.requireRCNodeValues" -}}
+{{- if not (hasKey (.Values.rcNode | default dict) "enabled") -}}
+{{- fail "rcNode values are missing, usually because `helm upgrade --reuse-values` kept only the values of a release that predates rc-node. Upgrade with --reset-then-reuse-values, or pass your values file with -f, so the chart defaults apply." -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 rc-node image: the rc-kube image unless rcNode.image.reference is set.
 */}}
 {{- define "rc.rcNodeImage" -}}

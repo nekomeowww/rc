@@ -363,7 +363,23 @@ rcNode:
   # publish its hot-mount bus.
   tolerations:
     - operator: Exists
-  affinity: {}
+  # Skip virtual-kubelet nodes: they accept the Pod but never run it, so the
+  # DaemonSet never becomes available and `helm upgrade --wait` times out.
+  # To skip another node pool that is not backed by a real kubelet, add a
+  # NotIn match expression on one of its labels (such as
+  # node.kubernetes.io/instance-type) to the same term; the expressions of one
+  # term must all match.
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              # Source: https://github.com/virtual-kubelet/virtual-kubelet/blob/7e1e44b5e4fb092f6a1f9c1449e555a0a7088515/node/nodeutil/controller.go#L314-L318
+              # NOTICE: nodeutil.NewNode labels every virtual-kubelet node type=virtual-kubelet.
+              - key: type
+                operator: NotIn
+                values:
+                  - virtual-kubelet
   # The node-driver-registrar sidecar that registers rc-node with kubelet.
   nodeDriverRegistrar:
     image:

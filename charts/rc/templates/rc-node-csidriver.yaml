@@ -1,3 +1,4 @@
+{{- include "rc.requireRCNodeValues" . }}
 {{- if .Values.rcNode.enabled }}
 # The CSI driver of the Workspace Pod hot-mount bus (ADR 0018). The name is
 # hotmount.DriverName in internal/common/hotmount and must match exactly.

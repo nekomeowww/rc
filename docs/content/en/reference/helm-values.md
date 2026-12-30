@@ -291,7 +291,10 @@ rc-node, the Worktree hot-mount node plugin (ADR 0018). A privileged DaemonSet i
 | `rcNode.resources.limits.memory` | string | `"256Mi"` | — |
 | `rcNode.nodeSelector` | object | `{"kubernetes.io/os":"linux"}` | — |
 | `rcNode.tolerations` | list | `[{"operator":"Exists"}]` | Run on every node, including tainted ones, so every Workspace Pod can publish its hot-mount bus. |
-| `rcNode.affinity` | object | `{}` | — |
+| `rcNode.affinity` | object | — | Skip virtual-kubelet nodes: they accept the Pod but never run it, so the DaemonSet never becomes available and `helm upgrade --wait` times out. To skip another node pool that is not backed by a real kubelet, add a NotIn match expression on one of its labels (such as node.kubernetes.io/instance-type) to the same term; the expressions of one term must all match. |
+| `rcNode.affinity.nodeAffinity` | object | — | — |
+| `rcNode.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution` | object | — | — |
+| `rcNode.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms` | list | `[{"matchExpressions":[{"key":"type","operator":"NotIn","values":["virtual-kubelet"]}]}]` | — |
 | `rcNode.nodeDriverRegistrar` | object | — | The node-driver-registrar sidecar that registers rc-node with kubelet. |
 | `rcNode.nodeDriverRegistrar.image` | object | — | — |
 | `rcNode.nodeDriverRegistrar.image.repository` | string | `"registry.k8s.io/sig-storage/csi-node-driver-registrar"` | Source: https://github.com/kubernetes-csi/node-driver-registrar/releases/tag/v2.13.0 |

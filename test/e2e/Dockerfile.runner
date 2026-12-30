@@ -2,7 +2,8 @@
 
 # Minimal Workspace runtime image for the Kind e2e suite. It holds only a POSIX
 # shell, Git, and the agent user. Git serves the in-cluster remote of the
-# hot-mount spec and runs its Repository checkout and Worktree bootstrap Jobs,
+# hot-mount spec (Alpine ships `git daemon` in the separate git-daemon
+# package) and runs its Repository checkout and Worktree bootstrap Jobs,
 # which use the runner image. It has no rc-kube and no tini: the controller
 # injects both from the rc-kube image, and rc-kube run re-executes itself
 # under the injected tini when it runs as PID 1. The controller runs the
@@ -18,7 +19,7 @@ FROM alpine:3.23 AS e2e-runner
 
 RUN <<'EOF'
 set -eu
-apk add --no-cache git
+apk add --no-cache git git-daemon
 addgroup -g 1000 agent
 adduser -D -u 1000 -G agent -h /home/agent -s /bin/sh agent
 install -d -m 0755 -o 1000 -g 1000 /workspace

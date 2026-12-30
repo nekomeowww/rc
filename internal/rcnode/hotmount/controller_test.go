@@ -16,7 +16,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package rcnode
+package hotmountctrl
 
 import (
 	"testing"
@@ -44,7 +44,7 @@ func TestNewController(t *testing.T) {
 		require.Contains(t, env.ctrl.records, testPodUID)
 		assert.True(t, env.ctrl.claimInUse(testNamespace, testClaim), "a reloaded record keeps its claim in use")
 
-		env.ctrl.enqueueRecords()
+		env.ctrl.EnqueueRecords()
 		assert.Equal(t, 2, env.ctrl.queue.Len(), "the Pod and the release check of its namespace are queued")
 
 		_, err = env.reconcile()
@@ -52,14 +52,6 @@ func TestNewController(t *testing.T) {
 		assert.False(t, env.mounts.IsMounted(testWorkspaceBus+"/src"))
 		assert.Empty(t, env.ctrl.records)
 	})
-}
-
-func TestIsWorkspacePod(t *testing.T) {
-	t.Parallel()
-
-	assert.True(t, isWorkspacePod(workspacePod()))
-	assert.False(t, isWorkspacePod(carrierPod("carrier-a", "carrier-uid-a", testClaim)))
-	assert.True(t, isCarrier(carrierPod("carrier-a", "carrier-uid-a", testClaim)))
 }
 
 // ROOT CAUSE:

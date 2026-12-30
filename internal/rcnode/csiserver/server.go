@@ -33,11 +33,12 @@ import (
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"github.com/go-logr/logr"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/status"
-
+	"github.com/nekomeowww/rc/internal/common/hotmount"
 	"github.com/nekomeowww/rc/internal/rcnode/hostmount"
 	"github.com/nekomeowww/rc/internal/rcnode/nodestate"
+	"github.com/nekomeowww/rc/internal/version"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/status"
 )
 
 // Config configures the CSI services.
@@ -131,4 +132,31 @@ func logCalls(log logr.Logger) grpc.UnaryServerInterceptor {
 
 		return resp, err
 	}
+}
+
+// identityServer is the CSI Identity service of the bus driver.
+type identityServer struct {
+	csi.UnimplementedIdentityServer
+}
+
+func (identityServer) GetPluginInfo(context.Context, *csi.GetPluginInfoRequest) (*csi.GetPluginInfoResponse, error) {
+	vendorVersion := version.Version
+	if vendorVersion == "" {
+		vendorVersion = "dev"
+	}
+
+	return &csi.GetPluginInfoResponse{
+		Name:          hotmount.DriverName,
+		VendorVersion: vendorVersion,
+	}, nil
+}
+
+// GetPluginCapabilities reports no capabilities: the driver has no
+// Controller service and no topology.
+func (identityServer) GetPluginCapabilities(context.Context, *csi.GetPluginCapabilitiesRequest) (*csi.GetPluginCapabilitiesResponse, error) {
+	return &csi.GetPluginCapabilitiesResponse{}, nil
+}
+
+func (identityServer) Probe(context.Context, *csi.ProbeRequest) (*csi.ProbeResponse, error) {
+	return &csi.ProbeResponse{}, nil
 }

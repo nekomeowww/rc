@@ -16,7 +16,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package rcnode
+package hotmountctrl
 
 import (
 	"context"
@@ -72,7 +72,7 @@ func (r *deadlineRuntime) ExecSync(ctx context.Context, _ *runtimeapi.ExecSyncRe
 
 // ROOT CAUSE:
 //
-// criClient passed the pass context, which has no deadline, straight to the
+// CRIClient passed the pass context, which has no deadline, straight to the
 // CRI calls, and ExecSync relied on the runtime to honor its own timeout. A
 // runtime that never answered blocked the single worker while it held the
 // bus lock, so every later pass and every CSI publish and unpublish on the
@@ -86,7 +86,7 @@ func TestCRIClient(t *testing.T) {
 		t.Parallel()
 
 		service := new(deadlineRuntime)
-		client := &criClient{service: service}
+		client := &CRIClient{service: service}
 
 		before := time.Now()
 		_, err := client.ExecSync(t.Context(), "container", testExecCommand, execTimeout)
@@ -100,7 +100,7 @@ func TestCRIClient(t *testing.T) {
 		t.Parallel()
 
 		service := new(deadlineRuntime)
-		client := &criClient{service: service}
+		client := &CRIClient{service: service}
 
 		pid, err := client.ContainerPID(t.Context(), "container")
 		require.NoError(t, err)
@@ -113,7 +113,7 @@ func TestCRIClient(t *testing.T) {
 	t.Run("returns when the runtime never answers", func(t *testing.T) {
 		t.Parallel()
 
-		client := &criClient{service: blockingRuntime{}}
+		client := &CRIClient{service: blockingRuntime{}}
 
 		done := make(chan error, 1)
 		go func() {

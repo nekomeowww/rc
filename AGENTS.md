@@ -30,6 +30,10 @@ internal/rckube/*              Everything rc-kube runs in the Pod
   dockerd, gpucdi              The docker Module (dockerd supervision, lazy socket) and the gpu-cdi Module
   actions, blockmount, editsession, install, osprocess, shell   Leaf helpers of rc-kube subcommands
 internal/rcnode/*              Everything rc-node runs on a node: CSI Identity and Node services of the hot-mount bus, Worktree hot mounts, carrier release
+  hotmount                     Hot-mount reconciler (package hotmountctrl): attach, detach, mount conditions, carrier release
+  csiserver                    CSI Identity and Node services that publish and unpublish the bus volumes
+  nodestate                    Pod and volume records and bus directories below the rc-node state directory
+  hostmount                    Host mount table boundary over pkg/safemount; in-memory fake in hostmounttest
 internal/datad/*               Data plane
   gateway                      Manager-side Data Plane Gateway
   sandbox, envdserver, execdserver, sshserver, deviceserver, dataplane   Pod-side servers in rc-kube and their wiring

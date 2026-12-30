@@ -36,6 +36,7 @@ import (
 
 	"github.com/nekomeowww/rc/internal/rcnode/csiserver"
 	"github.com/nekomeowww/rc/internal/rcnode/hostmount"
+	hotmountctrl "github.com/nekomeowww/rc/internal/rcnode/hotmount"
 	"github.com/nekomeowww/rc/internal/rcnode/nodestate"
 	"github.com/nekomeowww/rc/pkg/opshttp"
 )
@@ -90,7 +91,7 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 
-	cri, err := newCRIClient(cfg.CRIEndpoint)
+	cri, err := hotmountctrl.NewCRIClient(cfg.CRIEndpoint)
 	if err != nil {
 		return err
 	}
@@ -109,24 +110,24 @@ func Run(ctx context.Context, cfg Config) error {
 	busLock := new(nodestate.BusLock)
 	mounts := hostmount.New()
 
-	ctrl, err := newController(controllerConfig{
-		log:        cfg.Log,
-		nodeName:   cfg.NodeName,
-		kubeletDir: cfg.KubeletDir,
-		procRoot:   procRoot,
-		client:     client,
-		pods:       podInformer.Lister(),
-		mounts:     mounts,
-		cri:        cri,
-		recorder:   broadcaster.NewRecorder(scheme.Scheme, fieldManager),
-		store:      store,
-		busLock:    busLock,
+	ctrl, err := hotmountctrl.New(hotmountctrl.Config{
+		Log:        cfg.Log,
+		NodeName:   cfg.NodeName,
+		KubeletDir: cfg.KubeletDir,
+		ProcRoot:   procRoot,
+		Client:     client,
+		Pods:       podInformer.Lister(),
+		Mounts:     mounts,
+		Runtime:    cri,
+		Recorder:   broadcaster.NewRecorder(scheme.Scheme, hotmountctrl.FieldManager),
+		Store:      store,
+		BusLock:    busLock,
 	})
 	if err != nil {
 		return err
 	}
 
-	_, err = podInformer.Informer().AddEventHandler(ctrl.eventHandler())
+	_, err = podInformer.Informer().AddEventHandler(ctrl.EventHandler())
 	if err != nil {
 		return fmt.Errorf("watch Pods: %w", err)
 	}
@@ -180,10 +181,10 @@ func Run(ctx context.Context, cfg Config) error {
 			return nil
 		}
 
-		ctrl.enqueueRecords()
+		ctrl.EnqueueRecords()
 		ready.Store(true)
 		cfg.Log.Info("Started rc-node", "node", cfg.NodeName, "csiEndpoint", cfg.CSIEndpoint)
-		ctrl.run(groupCtx)
+		ctrl.Run(groupCtx)
 
 		return nil
 	})

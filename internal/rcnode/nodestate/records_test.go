@@ -21,10 +21,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/nekomeowww/rc/internal/common/hotmount"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/nekomeowww/rc/internal/common/hotmount"
 )
 
 const (
@@ -100,4 +99,41 @@ func TestAttachmentContainerPath(t *testing.T) {
 
 	assert.Equal(t, "/workspace/src", (&Attachment{Role: hotmount.RoleWorkspace, Rel: testMountPath}).ContainerPath())
 	assert.Equal(t, "/mnt/rc/worktrees/wt-1", (&Attachment{Role: hotmount.RoleRoots, Rel: testWorktree}).ContainerPath())
+}
+
+func TestVolumeStore(t *testing.T) {
+	t.Parallel()
+
+	t.Run("saves, loads, and deletes a volume", func(t *testing.T) {
+		t.Parallel()
+
+		store, err := NewVolumeStore(t.TempDir())
+		require.NoError(t, err)
+
+		volume := PublishedVolume{PodUID: testPodUID, Role: hotmount.RoleWorkspace}
+		require.NoError(t, store.Save("csi-0123", volume))
+
+		loaded, found, err := store.Load("csi-0123")
+		require.NoError(t, err)
+		assert.True(t, found)
+		assert.Equal(t, volume, loaded)
+
+		require.NoError(t, store.Delete("csi-0123"))
+		require.NoError(t, store.Delete("csi-0123"), "deleting a missing volume succeeds")
+
+		_, found, err = store.Load("csi-0123")
+		require.NoError(t, err)
+		assert.False(t, found)
+	})
+
+	t.Run("rejects a record that leaves the bus directories", func(t *testing.T) {
+		t.Parallel()
+
+		store, err := NewVolumeStore(t.TempDir())
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(store.Path("csi-0123"), []byte(`{"podUID":"..","role":"workspace"}`), 0o600))
+
+		_, _, err = store.Load("csi-0123")
+		require.Error(t, err)
+	})
 }

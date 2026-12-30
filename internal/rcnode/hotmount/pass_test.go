@@ -16,18 +16,12 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package rcnode
+package hotmountctrl
 
 import (
 	"errors"
-	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/utils/ptr"
 
 	"github.com/nekomeowww/rc/internal/common/hotmount"
 	"github.com/nekomeowww/rc/internal/common/podmanifest"
@@ -35,6 +29,10 @@ import (
 	"github.com/nekomeowww/rc/internal/rcnode/hostmount/hostmounttest"
 	"github.com/nekomeowww/rc/internal/rcnode/nodestate"
 	"github.com/nekomeowww/rc/pkg/safemount"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/utils/ptr"
 )
 
 func defaultMounts() *hostmounttest.Mounter {
@@ -203,7 +201,7 @@ func TestPassSync(t *testing.T) {
 
 		_, err := env.reconcile()
 		require.NoError(t, err)
-		assert.Equal(t, filepath.Join(env.ctrl.procRoot, "1234", "ns", "user"), env.mounts.Attached[testWorkspaceBus+"/src"].IDMap)
+		assert.Equal(t, filepath.Join(env.ctrl.host.procRoot, "1234", "ns", "user"), env.mounts.Attached[testWorkspaceBus+"/src"].IDMap)
 
 		hostPod := workspacePod(m)
 		hostPod.Spec.HostUsers = ptr.To(true)
@@ -492,23 +490,107 @@ func TestPassSync(t *testing.T) {
 	})
 }
 
-func TestOpenUserNamespace(t *testing.T) {
+func TestOutcomeMountCondition(t *testing.T) {
 	t.Parallel()
 
-	env := newTestEnv(t, defaultMounts())
+	m := testMount()
+	sig := m.Signature()
+	key := nodestate.AttachmentKey(hotmount.RoleWorkspace, testMountPath)
 
-	pod := workspacePod()
-	pod.Spec.HostUsers = ptr.To(false)
-	pod.Status.ContainerStatuses[0].State = corev1.ContainerState{}
+	recordWith := func(state nodestate.AttachmentState) *nodestate.PodRecord {
+		record := nodestate.NewPodRecord(testPodUID, testNamespace, testPodName)
+		record.Attachments[key] = &nodestate.Attachment{Role: hotmount.RoleWorkspace, Rel: testMountPath, Users: []string{sig}, State: state}
 
-	_, err := env.ctrl.newPass(t.Context(), pod, nodestate.NewPodRecord(pod.UID, pod.Namespace, pod.Name)).openUserNamespace()
-	assert.True(t, isWait(err), "a container that has not started is waited for")
+		return record
+	}
+	empty := nodestate.NewPodRecord(testPodUID, testNamespace, testPodName)
 
-	pod.Status.ContainerStatuses[0].State.Running = &corev1.ContainerStateRunning{}
-	userNamespace, err := env.ctrl.newPass(t.Context(), pod, nodestate.NewPodRecord(pod.UID, pod.Namespace, pod.Name)).openUserNamespace()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = userNamespace.Close() })
+	t.Run("reports an attached mount", func(t *testing.T) {
+		t.Parallel()
 
-	_, err = os.Stat(userNamespace.Name())
-	require.NoError(t, err)
+		out := newOutcome()
+		condition := out.mountCondition(m, recordWith(nodestate.StateAttached))
+		assert.Equal(t, corev1.ConditionTrue, condition.Status)
+		assert.Equal(t, hotmount.ReasonAttached, condition.Reason)
+		assert.Equal(t, m.ConditionType(), string(condition.Type))
+	})
+
+	t.Run("reports what an attaching mount waits for", func(t *testing.T) {
+		t.Parallel()
+
+		out := newOutcome()
+		out.wait(&wantedAttachment{Users: []string{sig}}, "waiting for the carrier")
+
+		condition := out.mountCondition(m, empty)
+		assert.Equal(t, corev1.ConditionFalse, condition.Status)
+		assert.Equal(t, hotmount.ReasonAttaching, condition.Reason)
+		assert.Equal(t, "waiting for the carrier", condition.Message)
+	})
+
+	t.Run("reports a failure before anything else", func(t *testing.T) {
+		t.Parallel()
+
+		out := newOutcome()
+		out.fail(&wantedAttachment{Users: []string{sig}}, "claim is a Block volume")
+
+		condition := out.mountCondition(m, recordWith(nodestate.StateAttached))
+		assert.Equal(t, hotmount.ReasonFailed, condition.Reason)
+		assert.Equal(t, "claim is a Block volume", condition.Message)
+	})
+
+	t.Run("reports a detached mount as Busy until its attachment is gone", func(t *testing.T) {
+		t.Parallel()
+
+		detached := m
+		detached.Detach = true
+
+		out := newOutcome()
+		out.setBusy(key, "claim claim-1 is still used by pid 77 (sleep, cwd)")
+
+		condition := out.mountCondition(detached, recordWith(nodestate.StateDetached))
+		assert.Equal(t, hotmount.ReasonBusy, condition.Reason)
+		assert.Equal(t, "claim claim-1 is still used by pid 77 (sleep, cwd)", condition.Message)
+
+		condition = out.mountCondition(detached, empty)
+		assert.Equal(t, hotmount.ReasonReleased, condition.Reason)
+	})
+}
+
+func TestOutcome(t *testing.T) {
+	t.Parallel()
+
+	both := &wantedAttachment{Users: []string{"sig-a", "sig-b"}}
+
+	t.Run("fails a wanted attachment only when every mount it serves failed", func(t *testing.T) {
+		t.Parallel()
+
+		out := newOutcome()
+		out.fail(&wantedAttachment{Users: []string{"sig-a"}}, "failed")
+		assert.False(t, out.allFailed(both))
+
+		out.fail(&wantedAttachment{Users: []string{"sig-b"}}, "failed")
+		assert.True(t, out.allFailed(both))
+	})
+
+	t.Run("waits on a wait error and fails on any other", func(t *testing.T) {
+		t.Parallel()
+
+		out := newOutcome()
+		out.failOrWait(both, waitFor("carrier is not running yet"))
+		assert.True(t, out.pending(), "a wait is rechecked")
+		require.NoError(t, out.err())
+
+		out.failOrWait(both, assert.AnError)
+		require.EqualError(t, out.err(), "2 hot mounts failed")
+	})
+
+	t.Run("is pending while a detach is busy", func(t *testing.T) {
+		t.Parallel()
+
+		out := newOutcome()
+		assert.False(t, out.pending())
+
+		out.setBusy("workspace:src", "busy")
+		assert.True(t, out.pending())
+	})
 }

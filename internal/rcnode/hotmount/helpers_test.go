@@ -20,7 +20,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package rcnode
+package hotmountctrl
 
 import (
 	"context"
@@ -82,20 +82,20 @@ func (r *fakeCRI) ContainerPID(context.Context, string) (int, error) {
 	return testPID, nil
 }
 
-func (r *fakeCRI) ExecSync(_ context.Context, containerID string, cmd []string, _ time.Duration) (execResult, error) {
+func (r *fakeCRI) ExecSync(_ context.Context, containerID string, cmd []string, _ time.Duration) (ExecResult, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	r.execs = append(r.execs, cmd)
 	r.execIn = append(r.execIn, containerID)
 
-	return execResult{}, r.execErr
+	return ExecResult{}, r.execErr
 }
 
 // testEnv is a controller with fake Kubernetes, mounts, and CRI.
 type testEnv struct {
 	t        *testing.T
-	ctrl     *controller
+	ctrl     *Controller
 	client   *fake.Clientset
 	indexer  cache.Indexer
 	mounts   *hostmounttest.Mounter
@@ -141,24 +141,24 @@ func newTestEnv(t *testing.T, mounts *hostmounttest.Mounter, objects ...*corev1.
 	return env
 }
 
-func (e *testEnv) newController() *controller {
+func (e *testEnv) newController() *Controller {
 	e.t.Helper()
 
 	store, err := nodestate.NewRecordStore(e.stateDir)
 	require.NoError(e.t, err)
 
-	ctrl, err := newController(controllerConfig{
-		log:        logr.Discard(),
-		nodeName:   testNode,
-		kubeletDir: testKubeletDir,
-		procRoot:   e.procRoot(),
-		client:     e.client,
-		pods:       corelisters.NewPodLister(e.indexer),
-		mounts:     e.mounts,
-		cri:        e.cri,
-		recorder:   e.recorder,
-		store:      store,
-		busLock:    new(nodestate.BusLock),
+	ctrl, err := New(Config{
+		Log:        logr.Discard(),
+		NodeName:   testNode,
+		KubeletDir: testKubeletDir,
+		ProcRoot:   e.procRoot(),
+		Client:     e.client,
+		Pods:       corelisters.NewPodLister(e.indexer),
+		Mounts:     e.mounts,
+		Runtime:    e.cri,
+		Recorder:   e.recorder,
+		Store:      store,
+		BusLock:    new(nodestate.BusLock),
 	})
 	require.NoError(e.t, err)
 

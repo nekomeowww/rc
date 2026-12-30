@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package rcnode
+package hotmountctrl
 
 import (
 	"context"
@@ -25,19 +25,14 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	corev1 "k8s.io/api/core/v1"
+	"github.com/nekomeowww/rc/internal/rcnode/hostmount"
+	"github.com/nekomeowww/rc/internal/rcnode/nodestate"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	corelisters "k8s.io/client-go/listers/core/v1"
-	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/workqueue"
-
-	"github.com/nekomeowww/rc/internal/common/hotmount"
-	"github.com/nekomeowww/rc/internal/rcnode/hostmount"
-	"github.com/nekomeowww/rc/internal/rcnode/nodestate"
 )
 
 // NOTICE: rc-node is a node agent, not a controller-runtime controller. A
@@ -69,17 +64,15 @@ type queueKey struct {
 	name      string
 }
 
-// controller reconciles the hot mounts of the Workspace Pods on one node and
+// Controller reconciles the hot mounts of the Workspace Pods on one node and
 // releases terminating carrier Pods.
-type controller struct {
+type Controller struct {
 	log        logr.Logger
 	nodeName   string
 	kubeletDir string
-	procRoot   string
 	client     kubernetes.Interface
 	pods       corelisters.PodLister
-	mounts     hostmount.Mounter
-	cri        containerRuntime
+	host       host
 	recorder   events.EventRecorder
 	store      *nodestate.RecordStore
 	queue      workqueue.TypedRateLimitingInterface[queueKey]
@@ -93,113 +86,62 @@ type controller struct {
 	released map[types.UID]string
 }
 
-// controllerConfig holds what newController needs.
-type controllerConfig struct {
-	log        logr.Logger
-	nodeName   string
-	kubeletDir string
-	procRoot   string
-	client     kubernetes.Interface
-	pods       corelisters.PodLister
-	mounts     hostmount.Mounter
-	cri        containerRuntime
-	recorder   events.EventRecorder
-	store      *nodestate.RecordStore
-	busLock    *nodestate.BusLock
+// Config configures a Controller.
+type Config struct {
+	Log logr.Logger
+	// NodeName is the node whose Pods the Controller reconciles.
+	NodeName string
+	// KubeletDir is the kubelet root directory, at the same path as on the
+	// host.
+	KubeletDir string
+	// ProcRoot is the node's /proc; rc-node runs with hostPID.
+	ProcRoot string
+	Client   kubernetes.Interface
+	// Pods lists the Pods of the node.
+	Pods     corelisters.PodLister
+	Mounts   hostmount.Mounter
+	Runtime  ContainerRuntime
+	Recorder events.EventRecorder
+	Store    *nodestate.RecordStore
+	// BusLock is shared with the CSI node service.
+	BusLock *nodestate.BusLock
 }
 
-func newController(cfg controllerConfig) (*controller, error) {
-	records, err := cfg.store.Load()
+// New loads the records of earlier runs and returns a Controller that
+// resumes from them.
+func New(cfg Config) (*Controller, error) {
+	records, err := cfg.Store.Load()
 	if err != nil {
 		return nil, err
 	}
 
-	return &controller{
-		log:        cfg.log,
-		nodeName:   cfg.nodeName,
-		kubeletDir: cfg.kubeletDir,
-		procRoot:   cfg.procRoot,
-		client:     cfg.client,
-		pods:       cfg.pods,
-		mounts:     cfg.mounts,
-		cri:        cfg.cri,
-		recorder:   cfg.recorder,
-		store:      cfg.store,
+	return &Controller{
+		log:        cfg.Log,
+		nodeName:   cfg.NodeName,
+		kubeletDir: cfg.KubeletDir,
+		client:     cfg.Client,
+		pods:       cfg.Pods,
+		host: host{
+			mounts:   cfg.Mounts,
+			runtime:  cfg.Runtime,
+			procRoot: cfg.ProcRoot,
+		},
+		recorder: cfg.Recorder,
+		store:    cfg.Store,
 		queue: workqueue.NewTypedRateLimitingQueueWithConfig(
 			workqueue.DefaultTypedControllerRateLimiter[queueKey](),
 			workqueue.TypedRateLimitingQueueConfig[queueKey]{Name: "rc-node"},
 		),
 		recheck:  workqueue.NewTypedItemExponentialFailureRateLimiter[queueKey](recheckBaseDelay, recheckMaxDelay),
-		busLock:  cfg.busLock,
+		busLock:  cfg.BusLock,
 		records:  records,
 		released: make(map[types.UID]string),
 	}, nil
 }
 
-// eventHandler returns the Pod informer handler.
-func (c *controller) eventHandler() cache.ResourceEventHandler {
-	return cache.ResourceEventHandlerFuncs{
-		AddFunc: c.enqueuePod,
-		UpdateFunc: func(_, obj any) {
-			c.enqueuePod(obj)
-		},
-		DeleteFunc: c.enqueuePod,
-	}
-}
-
-func (c *controller) enqueuePod(obj any) {
-	if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
-		obj = tombstone.Obj
-	}
-
-	pod, ok := obj.(*corev1.Pod)
-	if !ok {
-		return
-	}
-
-	if isCarrier(pod) {
-		c.queue.Add(queueKey{kind: keyRelease, namespace: pod.Namespace})
-		// A carrier that starts running, or a new carrier of the same
-		// claims, changes what the Workspace Pods of its namespace can
-		// attach.
-		c.enqueueWorkspaces(pod.Namespace)
-	}
-
-	if isWorkspacePod(pod) {
-		c.queue.Add(queueKey{kind: keyWorkspace, namespace: pod.Namespace, name: pod.Name})
-	}
-}
-
-func (c *controller) enqueueWorkspaces(namespace string) {
-	pods, err := c.pods.Pods(namespace).List(labels.Everything())
-	if err != nil {
-		c.log.Error(err, "Could not list Pods", "namespace", namespace)
-
-		return
-	}
-
-	for _, pod := range pods {
-		if isWorkspacePod(pod) {
-			c.queue.Add(queueKey{kind: keyWorkspace, namespace: pod.Namespace, name: pod.Name})
-		}
-	}
-}
-
-// enqueueRecords queues the Pod of every loaded record, so mounts of Pods
-// that went away while rc-node was down are detached.
-func (c *controller) enqueueRecords() {
-	c.busLock.Lock()
-	defer c.busLock.Unlock()
-
-	for _, record := range c.records {
-		c.queue.Add(queueKey{kind: keyWorkspace, namespace: record.Namespace, name: record.Name})
-		c.queue.Add(queueKey{kind: keyRelease, namespace: record.Namespace})
-	}
-}
-
-// run processes the queue until ctx ends. It runs one worker, so passes of
+// Run processes the queue until ctx ends. It runs one worker, so passes of
 // one Pod never overlap.
-func (c *controller) run(ctx context.Context) {
+func (c *Controller) Run(ctx context.Context) {
 	go func() {
 		<-ctx.Done()
 		c.queue.ShutDown()
@@ -209,7 +151,7 @@ func (c *controller) run(ctx context.Context) {
 	}
 }
 
-func (c *controller) processNext(ctx context.Context) bool {
+func (c *Controller) processNext(ctx context.Context) bool {
 	key, quit := c.queue.Get()
 	if quit {
 		return false
@@ -237,7 +179,7 @@ func (c *controller) processNext(ctx context.Context) bool {
 
 // reconcile runs one pass for key. recheck asks for a pass on the local
 // timer because something no watch reports is pending.
-func (c *controller) reconcile(ctx context.Context, key queueKey) (bool, error) {
+func (c *Controller) reconcile(ctx context.Context, key queueKey) (bool, error) {
 	c.busLock.Lock()
 	defer c.busLock.Unlock()
 
@@ -265,8 +207,8 @@ func (c *controller) reconcile(ctx context.Context, key queueKey) (bool, error) 
 		}
 
 		pass := c.newPass(ctx, nil, c.records[uid])
-		err := pass.sync()
-		recheck = recheck || pass.recheck
+		passRecheck, err := pass.sync()
+		recheck = recheck || passRecheck
 
 		errs = append(errs, err)
 	}
@@ -278,8 +220,8 @@ func (c *controller) reconcile(ctx context.Context, key queueKey) (bool, error) 
 		}
 
 		pass := c.newPass(ctx, pod, record)
-		err := pass.sync()
-		recheck = recheck || pass.recheck
+		passRecheck, err := pass.sync()
+		recheck = recheck || passRecheck
 
 		errs = append(errs, err)
 	}
@@ -287,7 +229,7 @@ func (c *controller) reconcile(ctx context.Context, key queueKey) (bool, error) 
 	return recheck, errors.Join(errs...)
 }
 
-func (c *controller) recordUIDs(namespace, name string) []types.UID {
+func (c *Controller) recordUIDs(namespace, name string) []types.UID {
 	var uids []types.UID
 
 	for uid, record := range c.records {
@@ -303,7 +245,7 @@ func (c *controller) recordUIDs(namespace, name string) []types.UID {
 
 // saveRecord persists record and tracks it in memory; a record without
 // attachments is forgotten.
-func (c *controller) saveRecord(record *nodestate.PodRecord) error {
+func (c *Controller) saveRecord(record *nodestate.PodRecord) error {
 	err := c.store.Save(record)
 	if err != nil {
 		return err
@@ -320,7 +262,7 @@ func (c *controller) saveRecord(record *nodestate.PodRecord) error {
 
 // claimInUse reports whether any attachment on the node still uses the
 // claim, in any state.
-func (c *controller) claimInUse(namespace, claimName string) bool {
+func (c *Controller) claimInUse(namespace, claimName string) bool {
 	for _, record := range c.records {
 		if record.Namespace != namespace {
 			continue
@@ -338,7 +280,7 @@ func (c *controller) claimInUse(namespace, claimName string) bool {
 
 // treeAttached reports whether an attachment other than except still
 // attaches the file system on device.
-func (c *controller) treeAttached(except *nodestate.Attachment) bool {
+func (c *Controller) treeAttached(except *nodestate.Attachment) bool {
 	for _, record := range c.records {
 		for _, a := range record.Attachments {
 			if a != except && a.HasDevice && a.State != nodestate.StateDetached && sharesTree(a, except) {
@@ -361,20 +303,4 @@ func sharesTree(a, b *nodestate.Attachment) bool {
 // whole file system.
 func withinRoot(path, root string) bool {
 	return root == "" || root == "/" || path == root || strings.HasPrefix(path, root+"/")
-}
-
-func isCarrier(pod *corev1.Pod) bool {
-	return pod.Labels[hotmount.CarrierLabel] == hotmount.CarrierLabelValue
-}
-
-// isWorkspacePod reports whether pod has a hot-mount bus or desired hot
-// mounts.
-func isWorkspacePod(pod *corev1.Pod) bool {
-	if _, ok := pod.Annotations[hotmount.DesiredAnnotation]; ok {
-		return true
-	}
-
-	return slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool {
-		return v.CSI != nil && v.CSI.Driver == hotmount.DriverName
-	})
 }

@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package rcnode
+package hotmountctrl
 
 import (
 	"context"
@@ -28,18 +28,17 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/nekomeowww/rc/internal/common/hotmount"
-	"github.com/nekomeowww/rc/internal/rcnode/nodestate"
 )
 
-// fieldManager is the field manager of rc-node's Pod status patches.
-const fieldManager = "rc-node"
+// FieldManager is the field manager of rc-node's Pod status patches.
+const FieldManager = "rc-node"
 
 // writeConditions writes one condition per desired mount on the Workspace
 // Pod and removes the conditions of mounts no longer desired.
 func (p *pass) writeConditions(desired hotmount.Desired) error {
 	want := make([]corev1.PodCondition, 0, len(desired.Mounts))
 	for _, m := range desired.Mounts {
-		want = append(want, p.mountCondition(m))
+		want = append(want, p.out.mountCondition(m, p.record))
 	}
 
 	patch, failed := conditionPatch(p.pod.Status.Conditions, want, metav1.Now())
@@ -50,80 +49,16 @@ func (p *pass) writeConditions(desired hotmount.Desired) error {
 	ctx, cancel := context.WithTimeout(p.ctx, apiTimeout)
 	defer cancel()
 
-	_, err := p.client.CoreV1().Pods(p.pod.Namespace).Patch(ctx, p.pod.Name, types.StrategicMergePatchType, patch, metav1.PatchOptions{FieldManager: fieldManager}, "status")
+	_, err := p.ctrl.client.CoreV1().Pods(p.pod.Namespace).Patch(ctx, p.pod.Name, types.StrategicMergePatchType, patch, metav1.PatchOptions{FieldManager: FieldManager}, "status")
 	if err != nil {
 		return fmt.Errorf("patch hot-mount conditions of Pod %s/%s: %w", p.pod.Namespace, p.pod.Name, err)
 	}
 
 	for _, condition := range failed {
-		p.recorder.Eventf(p.pod, nil, corev1.EventTypeWarning, "HotMountFailed", "Attach", "Could not attach hot mount: %s", condition.Message)
+		p.ctrl.recorder.Eventf(p.pod, nil, corev1.EventTypeWarning, "HotMountFailed", "Attach", "Could not attach hot mount: %s", condition.Message)
 	}
 
 	return nil
-}
-
-// mountCondition derives the condition of one desired mount from the
-// attachments that serve it and what this pass found.
-func (p *pass) mountCondition(mount hotmount.Mount) corev1.PodCondition {
-	sig := mount.Signature()
-	condition := corev1.PodCondition{
-		Type:   corev1.PodConditionType(mount.ConditionType()),
-		Status: corev1.ConditionFalse,
-	}
-
-	if mount.Detach {
-		condition.Reason = hotmount.ReasonReleased
-		condition.Message = "The mount is detached and released"
-
-		for _, key := range slices.Sorted(maps.Keys(p.record.Attachments)) {
-			if slices.Contains(p.record.Attachments[key].Users, sig) {
-				condition.Reason = hotmount.ReasonBusy
-				condition.Message = p.busy[key]
-
-				if condition.Message == "" {
-					condition.Message = "The mount is being detached"
-				}
-
-				break
-			}
-		}
-
-		return condition
-	}
-
-	if reason, ok := p.failed[sig]; ok {
-		condition.Reason = hotmount.ReasonFailed
-		condition.Message = reason
-
-		return condition
-	}
-
-	keys := []string{nodestate.AttachmentKey(hotmount.RoleWorkspace, mount.Path)}
-	if mount.SubPath != "" {
-		keys = append(keys, nodestate.AttachmentKey(hotmount.RoleRoots, mount.Worktree))
-	}
-
-	attached := !slices.ContainsFunc(keys, func(key string) bool {
-		a, ok := p.record.Attachments[key]
-
-		return !ok || a.State != nodestate.StateAttached || !slices.Contains(a.Users, sig)
-	})
-	if attached {
-		condition.Status = corev1.ConditionTrue
-		condition.Reason = hotmount.ReasonAttached
-		condition.Message = "The mount is attached"
-
-		return condition
-	}
-
-	condition.Reason = hotmount.ReasonAttaching
-	condition.Message = p.waiting[sig]
-
-	if condition.Message == "" {
-		condition.Message = "The mount is being attached"
-	}
-
-	return condition
 }
 
 // conditionPatch builds a strategic merge patch of the Pod status that sets

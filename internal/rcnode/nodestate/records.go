@@ -17,12 +17,14 @@ limitations under the License.
 package nodestate
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
-
-	"k8s.io/apimachinery/pkg/types"
+	"sync"
 
 	"github.com/nekomeowww/rc/internal/common/hotmount"
+	"github.com/nekomeowww/rc/internal/rcnode/hostmount"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // AttachmentState is where an attachment is in its life cycle. rc-node
@@ -176,4 +178,67 @@ func (s *RecordStore) Delete(uid types.UID) error {
 	}
 
 	return nil
+}
+
+// PublishedVolume is what NodeUnpublishVolume needs to find the bus
+// directory of a volume: kubelet sends only the volume ID and target path.
+type PublishedVolume struct {
+	PodUID string `json:"podUID"`
+	Role   string `json:"role"`
+}
+
+// VolumeStore keeps one PublishedVolume per CSI volume ID.
+type VolumeStore struct {
+	files *jsonFiles
+}
+
+// NewVolumeStore opens the volume records below stateDir.
+func NewVolumeStore(stateDir string) (*VolumeStore, error) {
+	files, err := newJSONFiles(filepath.Join(stateDir, volumesDir))
+	if err != nil {
+		return nil, err
+	}
+
+	return &VolumeStore{files: files}, nil
+}
+
+// Path returns the file of the volume volumeID.
+func (s *VolumeStore) Path(volumeID string) string {
+	return s.files.path(volumeID)
+}
+
+// Save records the volume volumeID atomically.
+func (s *VolumeStore) Save(volumeID string, volume PublishedVolume) error {
+	return s.files.write(volumeID, volume)
+}
+
+// Load reads the volume volumeID. It reports false when there is no record,
+// and fails on a record that does not name a Pod UID and a bus role.
+func (s *VolumeStore) Load(volumeID string) (PublishedVolume, bool, error) {
+	var volume PublishedVolume
+
+	found, err := s.files.read(volumeID, &volume)
+	if err != nil || !found {
+		return PublishedVolume{}, false, err
+	}
+
+	if !hostmount.IsPathComponent(volume.PodUID) || !hotmount.IsRole(volume.Role) {
+		return PublishedVolume{}, false, errors.New("volume " + volumeID + " has an invalid record")
+	}
+
+	return volume, true, nil
+}
+
+// Delete removes the record of volumeID.
+func (s *VolumeStore) Delete(volumeID string) error {
+	return s.files.remove(volumeID)
+}
+
+// BusLock orders the CSI node service against the hot-mount reconciler. A
+// publish or unpublish of a bus and a reconcile pass that attaches below a
+// bus never run at the same time, so an attach never races the unpublish of
+// its bus. The reconciler holds it for a whole pass and also guards its
+// in-memory records with it.
+type BusLock struct {
+	sync.Mutex
 }

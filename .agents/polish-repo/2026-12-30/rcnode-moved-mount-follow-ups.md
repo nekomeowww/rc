@@ -15,3 +15,5 @@ When Kata Workspaces use hot mounts in production, or when a runtime evidence no
 
 ## Candidate `alint` Rule / Refactor
 Record the mount ID (`statx` `STATX_MNT_ID`, Linux 5.8) of each attachment and find it in mountinfo by ID instead of by path, both to detach and before a record is dropped. Then a failed handle detach can keep the record in a `Detached` state that still blocks carrier release.
+
+> NOTICE: `internal/rcnode` was later split into `hotmount` (package `hotmountctrl`), `csiserver`, `nodestate`, and `hostmount`; the file names above refer to the layout before that split. See `internal/rcnode/hotmount/doc.go` for the current file map.

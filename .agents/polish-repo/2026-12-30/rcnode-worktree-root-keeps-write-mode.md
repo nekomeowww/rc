@@ -18,3 +18,5 @@ Treat "attached read-write, wanted read-only" as a different identity for roots 
 
 ## Resolution
 Fixed on `feat/hot-mount-node-plugin`: `sameIdentity` no longer lets a writable root serve a read-only want, so the root is detached (Busy while held) and attached again read-only. A read-only root kept for a writable want is unchanged. Tests: the two Worktree root subtests of `TestPassSync` in `internal/rcnode/attach_test.go`.
+
+> NOTICE: `internal/rcnode` was later split into `hotmount` (package `hotmountctrl`), `csiserver`, `nodestate`, and `hostmount`; the file names above refer to the layout before that split. See `internal/rcnode/hotmount/doc.go` for the current file map.

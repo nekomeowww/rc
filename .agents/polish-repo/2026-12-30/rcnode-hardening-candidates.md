@@ -18,3 +18,5 @@ Next `house-keeping` pass over `internal/rcnode`, or before hot mounts leave the
 
 ## Candidate `alint` Rule / Refactor
 Item 1: run the holder scan outside the bus lock with a per-process time budget. Item 3: check `pv.Spec.ClaimRef.UID == claim.UID` and `claim.Status.Phase == Bound` in `boundVolume`. Items 2, 4, 5 need tests in `attach_test.go` and `csi_test.go` first.
+
+> NOTICE: `internal/rcnode` was later split into `hotmount` (package `hotmountctrl`), `csiserver`, `nodestate`, and `hostmount`; the file names above refer to the layout before that split. See `internal/rcnode/hotmount/doc.go` for the current file map.

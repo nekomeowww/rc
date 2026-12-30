@@ -17,3 +17,5 @@ Next change that adds a hot-mount mode or a second carrier kind.
 
 ## Candidate `alint` Rule / Refactor
 Move the hot-mount parts of `mounts.go` next to `HotMounter`, split `PlanHotMounts` into a carrier step and a condition step, and give `pass` a named `shared *controller` field instead of an embedding.
+
+> NOTICE: `internal/rcnode` was later split into `hotmount` (package `hotmountctrl`), `csiserver`, `nodestate`, and `hostmount`; the file names above refer to the layout before that split. See `internal/rcnode/hotmount/doc.go` for the current file map.

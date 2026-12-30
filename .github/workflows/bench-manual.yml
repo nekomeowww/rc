@@ -39,6 +39,7 @@ jobs:
           go-version-file: go.mod
       - name: Capture profiles separately from timings
         run: bash hack/bench/profile.sh
+
       - uses: actions/upload-artifact@v7
         with:
           name: go-profiles
@@ -90,6 +91,7 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Run audited lifecycle suite
         run: make "bench-e2e-$SUITE"
+
       - name: Measure cold and hot commands on real Pods
         if: matrix.suite == 'kind'
         run: |
@@ -98,6 +100,7 @@ jobs:
       - name: Delete the isolated cluster
         if: always()
         run: kind delete cluster --name "rc-bench-$SUITE"
+
       - name: Summarize measured phases
         if: always()
         run: |

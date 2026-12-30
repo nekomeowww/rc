@@ -49,6 +49,7 @@ jobs:
           echo "BENCH_TOOLS=$tools" >> "$GITHUB_ENV"
       - name: Test report calculations
         run: cd "$BENCH_TOOLS" && go test ./test/bench/...
+
       - id: prefix
         name: Resolve the public benchmark prefix
         env:
@@ -66,6 +67,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash "$BENCH_TOOLS/hack/bench/history.sh"
+
       - name: Measure both revisions on this runner
         run: |
           bash "$BENCH_TOOLS/hack/bench/compare.sh"

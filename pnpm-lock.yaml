@@ -207,7 +207,7 @@ catalogs:
       version: 1.2.95
     '@iconify-json/lucide':
       specifier: ^1.2.125
-      version: 1.2.169
+      version: 1.2.170
     '@iconify-json/mingcute':
       specifier: ^1.2.10
       version: 1.2.10
@@ -354,7 +354,7 @@ importers:
         version: 1.2.95
       '@iconify-json/lucide':
         specifier: catalog:docs
-        version: 1.2.169
+        version: 1.2.170
       '@iconify-json/mingcute':
         specifier: catalog:docs
         version: 1.2.10
@@ -682,8 +682,8 @@ packages:
   '@iconify-json/icon-park-outline@1.2.4':
     resolution: {integrity: sha512-NyZxXe2gD2TbTOyoRRMdtEJhr6i2KQCdDlYYoOn5oZLndQjwpIhw79hzeFhXvP38/o40D3gQ+l+IaSJgbB+0TQ==}
 
-  '@iconify-json/lucide@1.2.169':
-    resolution: {integrity: sha512-GnhLzCgHttslo1V6BpHHDVh12jlEoG0xkpSxrCjMU4k3iJBBeWrOudNNgc6xmfDZ3NDc8LSy2kOrsGmwNgI9TQ==}
+  '@iconify-json/lucide@1.2.170':
+    resolution: {integrity: sha512-IgddReMgIS5/i16aP+ZEgSMHIbP4Vdzl3QBLuCygEykxo5fgz4xW/t/0Rf/Ny76vOSkkSM3DG3Un+tSXw+EVgQ==}
 
   '@iconify-json/mingcute@1.2.10':
     resolution: {integrity: sha512-TK1iGbnEpR8vcM3VMbKxWT2V3+PN1EYorh0HV4V5Fi4mF+2i/PRG4IJi84Sdu2jIMAqeYghN1wiAUOu8R7EPCg==}
@@ -3553,7 +3553,7 @@ snapshots:
     dependencies:
       '@iconify/types': 2.0.0
 
-  '@iconify-json/lucide@1.2.169':
+  '@iconify-json/lucide@1.2.170':
     dependencies:
       '@iconify/types': 2.0.0
 

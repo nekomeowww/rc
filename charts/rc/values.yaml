@@ -406,7 +406,7 @@ rcNode:
     image:
       # Source: https://github.com/kubernetes-csi/node-driver-registrar/releases/tag/v2.13.0
       repository: registry.k8s.io/sig-storage/csi-node-driver-registrar
-      tag: v2.13.0
+      tag: v2.18.1
       pullPolicy: IfNotPresent
     # Port of the registrar /healthz endpoint used by its liveness probe.
     healthPort: 9809

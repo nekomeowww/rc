@@ -116,6 +116,16 @@ func New(cfg Config) (*Controller, error) {
 		return nil, err
 	}
 
+	// Only the records survive a node reboot. Let resumeAttach
+	// check each wanted mount before reporting it as attached again.
+	for _, record := range records {
+		for _, a := range record.Attachments {
+			if a.State == nodestate.StateAttached {
+				a.State = nodestate.StateAttaching
+			}
+		}
+	}
+
 	return &Controller{
 		log:        cfg.Log,
 		nodeName:   cfg.NodeName,

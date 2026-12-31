@@ -126,6 +126,53 @@ func assertBusLockFreeWhileBlocked(t *testing.T, env *testEnv, started <-chan st
 func TestNewController(t *testing.T) {
 	t.Parallel()
 
+	// ROOT CAUSE:
+	//
+	// A node reboot leaves the attachment record on disk but clears the
+	// mount table. The controller trusted Attached and reported the mount
+	// ready even before kubelet republished the bus. It now checks the
+	// recorded mount point on restart and restores only missing mounts.
+	t.Run("rechecks recorded mounts after a restart", func(t *testing.T) {
+		t.Parallel()
+
+		m := testMount()
+		env := newTestEnv(t, defaultMounts(), workspacePod(m), carrierPod("carrier-a", "carrier-uid-a", testClaim))
+
+		_, err := env.reconcile()
+		require.NoError(t, err)
+
+		target := testWorkspaceBus + "/" + m.Path
+		require.True(t, env.mounts.IsMounted(target))
+
+		// Restarting rc-node alone leaves the mount in place.
+		env.ctrl = env.newController()
+		_, err = env.reconcile()
+		require.NoError(t, err)
+		assert.Equal(t, 1, env.mounts.Attaches, "do not stack mounts")
+
+		// After a node reboot the carrier returns before the bus.
+		env.mounts = defaultMounts()
+		env.mounts.Unmount(testWorkspaceBus)
+		env.ctrl = env.newController()
+		recheck, err := env.reconcile()
+		require.NoError(t, err)
+		assert.True(t, recheck, "wait for kubelet to publish the bus")
+
+		condition, ok := env.condition(m)
+		require.True(t, ok)
+		assert.Equal(t, hotmount.ReasonAttaching, condition.Reason)
+		assert.Empty(t, env.loadRecords(), "the missing mount no longer has an Attached record")
+
+		env.mounts.Mount(testWorkspaceBus)
+		recheck, err = env.reconcile()
+		require.NoError(t, err)
+		assert.False(t, recheck)
+		assert.True(t, env.mounts.IsMounted(target))
+		condition, ok = env.condition(m)
+		require.True(t, ok)
+		assert.Equal(t, hotmount.ReasonAttached, condition.Reason)
+	})
+
 	t.Run("reloads records and detaches the mounts of Pods that went away", func(t *testing.T) {
 		t.Parallel()
 

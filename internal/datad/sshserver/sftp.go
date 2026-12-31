@@ -30,7 +30,7 @@ func (s *Server) handleSFTP(sess charmssh.Session) {
 		defer end()
 	}
 
-	opts := make([]sftp.ServerOption, 0)
+	opts := []sftp.ServerOption{sftp.WithAllocator()}
 	if s.env.WorkspaceDir != "" {
 		opts = append(opts, sftp.WithServerWorkingDirectory(s.env.WorkspaceDir))
 	}

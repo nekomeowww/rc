@@ -17,15 +17,18 @@ limitations under the License.
 package sshserver
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 
@@ -335,6 +338,123 @@ func startSSHServer(tb testing.TB) (net.Listener, *providerspiffe.StaticSource, 
 	})
 
 	return ln, gwSrc, rogueSrc, wsID, tmp
+}
+
+func TestSFTPRoundTripAndConcurrentTransfers(t *testing.T) {
+	t.Parallel()
+
+	ln, gwSrc, _, wsID, _ := startSSHServer(t)
+	addr := ln.Addr().String()
+	cfg := providerspiffe.MTLSClientConfig(gwSrc, wsID, []string{sshproto.ProtocolALPN})
+
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", addr, cfg)
+	require.NoError(t, err)
+
+	c, chans, reqs, err := ssh.NewClientConn(conn, addr, &ssh.ClientConfig{
+		User:            "sftp-agent",
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), //nolint:gosec // The test verifies the server identity through mTLS.
+		Timeout:         5 * time.Second,
+	})
+	require.NoError(t, err)
+
+	client := ssh.NewClient(c, chans, reqs)
+	t.Cleanup(func() { _ = client.Close() })
+
+	fs, err := sftp.NewClient(client)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = fs.Close() })
+
+	// Cover sub-packet, single-packet, and multi-packet (>256 KiB) transfers
+	// concurrently across a single SFTP session to verify allocator page reuse
+	// never corrupts overlapping or sequential payloads.
+	sizes := []int{17, 4096, 64 << 10, 300 << 10, 512 << 10}
+
+	var wg sync.WaitGroup
+
+	errCh := make(chan error, 4)
+
+	for worker := range 4 {
+		wg.Add(1)
+
+		go func(workerID int) {
+			defer wg.Done()
+
+			for round := range 3 {
+				for sizeIdx, sz := range sizes {
+					payload := make([]byte, sz)
+					for i := range payload {
+						payload[i] = byte((i*31 + workerID*17 + round*7 + sizeIdx*13) & 0xff)
+					}
+
+					// Use a relative SFTP path so pkg/sftp resolves it against
+					// WorkspaceDir across POSIX and Windows (where filepath.Join
+					// produces a drive-letter path that pkg/sftp treats as relative).
+					name := fmt.Sprintf("w%d-r%d-s%d.bin", workerID, round, sz)
+
+					wf, createErr := fs.Create(name)
+					if createErr != nil {
+						errCh <- fmt.Errorf("create %s: %w", name, createErr)
+
+						return
+					}
+
+					n, writeErr := wf.Write(payload)
+					closeErr := wf.Close()
+					if writeErr != nil {
+						errCh <- fmt.Errorf("write %s: %w", name, writeErr)
+
+						return
+					}
+
+					if closeErr != nil {
+						errCh <- fmt.Errorf("close written %s: %w", name, closeErr)
+
+						return
+					}
+
+					if n != sz {
+						errCh <- fmt.Errorf("short write %s: wrote %d of %d bytes", name, n, sz)
+
+						return
+					}
+
+					rf, openErr := fs.Open(name)
+					if openErr != nil {
+						errCh <- fmt.Errorf("open %s: %w", name, openErr)
+
+						return
+					}
+
+					got, readErr := io.ReadAll(rf)
+					readCloseErr := rf.Close()
+					if readErr != nil {
+						errCh <- fmt.Errorf("read %s: %w", name, readErr)
+
+						return
+					}
+
+					if readCloseErr != nil {
+						errCh <- fmt.Errorf("close read %s: %w", name, readCloseErr)
+
+						return
+					}
+
+					if !bytes.Equal(payload, got) {
+						errCh <- fmt.Errorf("payload mismatch for %s (got %d bytes, want %d)", name, len(got), len(payload))
+
+						return
+					}
+				}
+			}
+		}(worker)
+	}
+
+	wg.Wait()
+	close(errCh)
+
+	for workerErr := range errCh {
+		require.NoError(t, workerErr)
+	}
 }
 
 func BenchmarkSSH(b *testing.B) {

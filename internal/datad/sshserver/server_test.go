@@ -343,7 +343,7 @@ func startSSHServer(tb testing.TB) (net.Listener, *providerspiffe.StaticSource, 
 func TestSFTPRoundTripAndConcurrentTransfers(t *testing.T) {
 	t.Parallel()
 
-	ln, gwSrc, _, wsID, root := startSSHServer(t)
+	ln, gwSrc, _, wsID, _ := startSSHServer(t)
 	addr := ln.Addr().String()
 	cfg := providerspiffe.MTLSClientConfig(gwSrc, wsID, []string{sshproto.ProtocolALPN})
 
@@ -386,10 +386,12 @@ func TestSFTPRoundTripAndConcurrentTransfers(t *testing.T) {
 						payload[i] = byte((i*31 + workerID*17 + round*7 + sizeIdx*13) & 0xff)
 					}
 
+					// Use a relative SFTP path so pkg/sftp resolves it against
+					// WorkspaceDir across POSIX and Windows (where filepath.Join
+					// produces a drive-letter path that pkg/sftp treats as relative).
 					name := fmt.Sprintf("w%d-r%d-s%d.bin", workerID, round, sz)
-					relPath := filepath.Join(root, name)
 
-					wf, createErr := fs.Create(relPath)
+					wf, createErr := fs.Create(name)
 					if createErr != nil {
 						errCh <- fmt.Errorf("create %s: %w", name, createErr)
 
@@ -416,7 +418,7 @@ func TestSFTPRoundTripAndConcurrentTransfers(t *testing.T) {
 						return
 					}
 
-					rf, openErr := fs.Open(relPath)
+					rf, openErr := fs.Open(name)
 					if openErr != nil {
 						errCh <- fmt.Errorf("open %s: %w", name, openErr)
 

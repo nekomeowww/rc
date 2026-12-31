@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.67.1](https://github.com/nekomeowww/rc/compare/v0.67.0...v0.67.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **deps:** update module github.com/onsi/ginkgo/v2 to v2.41.0 ([#757](https://github.com/nekomeowww/rc/issues/757)) ([0d57bde](https://github.com/nekomeowww/rc/commit/0d57bdee3effab50deeba06a1da90984beadb58d))
+* **rc-node:** restore missing Worktree hot mounts after a node reboot ([#756](https://github.com/nekomeowww/rc/issues/756)) ([fdcc385](https://github.com/nekomeowww/rc/commit/fdcc385204647731fb2ec248c544de2b3ce4b3f0))
+
+
+### Performance Improvements
+
+* **sshserver:** enable packet allocator for SFTP server ([#760](https://github.com/nekomeowww/rc/issues/760)) ([8bb278c](https://github.com/nekomeowww/rc/commit/8bb278c8ca875e4b3414483405d0d2bfa98dfd34))
+
 ## [0.67.0](https://github.com/nekomeowww/rc/compare/v0.66.3...v0.67.0) (2026-12-30)
 
 

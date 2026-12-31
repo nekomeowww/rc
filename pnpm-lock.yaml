@@ -204,7 +204,7 @@ catalogs:
   docs:
     '@iconify-json/devicon':
       specifier: ^1.2.95
-      version: 1.2.95
+      version: 1.2.96
     '@iconify-json/lucide':
       specifier: ^1.2.125
       version: 1.2.169
@@ -351,7 +351,7 @@ importers:
     devDependencies:
       '@iconify-json/devicon':
         specifier: catalog:docs
-        version: 1.2.95
+        version: 1.2.96
       '@iconify-json/lucide':
         specifier: catalog:docs
         version: 1.2.169
@@ -676,8 +676,8 @@ packages:
   '@fontsource/dm-serif-display@5.3.1':
     resolution: {integrity: sha512-+Vq8Hb+npY4D/b2kgYMCBFuaMYHM0zfZy/rAdZ032qbt/RHCuvXfEYVbyF7OgK3oq2WaO5ZPf6lnxZUahZnG0w==}
 
-  '@iconify-json/devicon@1.2.95':
-    resolution: {integrity: sha512-W7mfYEkOCFc6NTJ1FbnBgZGSkpZc7O+JM8QSNgql+KCXj4gZ06Qzbi1qEusYAv0i/ZgtEcyAM+bLbEvdKtHMGg==}
+  '@iconify-json/devicon@1.2.96':
+    resolution: {integrity: sha512-rfvESd26aFnYh9xz1WOXthKedy7D2ylrVs/FLJgRFmKeboa+LC16H5zNBbkKkBBSLwnXLKN7t7hAauR4O2I3cw==}
 
   '@iconify-json/icon-park-outline@1.2.4':
     resolution: {integrity: sha512-NyZxXe2gD2TbTOyoRRMdtEJhr6i2KQCdDlYYoOn5oZLndQjwpIhw79hzeFhXvP38/o40D3gQ+l+IaSJgbB+0TQ==}
@@ -3545,7 +3545,7 @@ snapshots:
 
   '@fontsource/dm-serif-display@5.3.1': {}
 
-  '@iconify-json/devicon@1.2.95':
+  '@iconify-json/devicon@1.2.96':
     dependencies:
       '@iconify/types': 2.0.0
 

@@ -538,7 +538,7 @@ func (p *RecoverTerminalRuntimePhase) Act(state *workspaceState) (reconcilex.Obs
 	recorded := state.recordedCondition(workspacesv1alpha1.WorkspaceConditionRuntimeReady)
 	persisted := recorded != nil &&
 		recorded.Reason == workspacesv1alpha1.WorkspaceReasonRuntimeTerminal &&
-		strings.HasPrefix(recorded.Message, plan.Message)
+		strings.HasPrefix(recorded.Message, reconcilex.TrimConditionMessage(plan.Message))
 	if !persisted {
 		return reconcilex.Observation{}, nil
 	}

@@ -71,7 +71,7 @@ func (s *pass) isLeaseDue(cached *workspacesv1alpha1.Workspace) bool {
 		return true
 	}
 
-	renewAt, held := admission.ExecutorLeaseRenewAt(cached, s.Object().UID)
+	renewAt, held := admission.ExecutorLeaseRenewAt(cached, s.Object().UID, s.Now())
 	if !held || !s.Now().Before(renewAt) {
 		return true
 	}
@@ -127,7 +127,7 @@ func (s *pass) releaseExecutorLeases() error {
 			continue
 		}
 
-		if _, held := admission.ExecutorLeaseRenewAt(cached, actor.UID); !held {
+		if _, held := admission.ExecutorLeaseRenewAt(cached, actor.UID, s.Now()); !held {
 			continue
 		}
 

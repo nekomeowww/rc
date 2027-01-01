@@ -32,13 +32,15 @@ import (
 	workspacesmodel "github.com/nekomeowww/rc/internal/objects/workspaces/admission"
 )
 
+const testWorkspaceUID = "workspace-uid"
+
 func admissionObjects(t *testing.T) (*runtime.Scheme, *workspacesv1alpha1.Workspace, *workspacesv1alpha1.WorkspaceExec) {
 	t.Helper()
 
 	scheme := runtime.NewScheme()
 	require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
 
-	workspace := &workspacesv1alpha1.Workspace{Name: "dev", Namespace: "development", UID: "workspace-uid"}
+	workspace := &workspacesv1alpha1.Workspace{Name: "dev", Namespace: "development", UID: testWorkspaceUID}
 	process := &workspacesv1alpha1.WorkspaceExec{
 		Name:       "command",
 		Namespace:  workspace.Namespace,

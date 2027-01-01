@@ -110,15 +110,16 @@ func AcquireExecutorLease(
 		}
 
 		admitted = false
+		deadline := until
 
 		if current.UID != workspace.UID || current.DeletionTimestamp != nil || current.Spec.IsTemporary() ||
-			(current.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended && !CanWakeExecutor(&current)) || !now.Before(until) {
+			(current.Spec.DesiredState == workspacesv1alpha1.WorkspaceDesiredStateSuspended && !CanWakeExecutor(&current)) || !now.Before(deadline) {
 			return nil
 		}
 
 		if current.Spec.MaxRunDuration != nil && current.Spec.MaxRunDuration.Duration > 0 && current.Status.RunningSince != nil {
-			until = minTime(until, current.Status.RunningSince.Add(current.Spec.MaxRunDuration.Duration))
-			if !now.Before(until) {
+			deadline = minTime(deadline, current.Status.RunningSince.Add(current.Spec.MaxRunDuration.Duration))
+			if !now.Before(deadline) {
 				return nil
 			}
 		}
@@ -134,12 +135,12 @@ func AcquireExecutorLease(
 			}
 
 			if previous.ActorUID == actor.UID && previous.WorkspaceUID == current.UID {
-				until = minTime(until, previous.Until.Time)
-				if !now.Before(until) {
+				deadline = minTime(deadline, previous.Until.Time)
+				if !now.Before(deadline) {
 					return nil
 				}
 
-				if previous.ExpiresAt.After(now.Add(settings.duration/2)) && !previous.ExpiresAt.After(minTime(now.Add(settings.duration), until)) {
+				if previous.ExpiresAt.After(now.Add(settings.duration/2)) && !previous.ExpiresAt.After(minTime(now.Add(settings.duration), deadline)) {
 					admitted = true
 					return nil
 				}
@@ -150,8 +151,8 @@ func AcquireExecutorLease(
 			ActorName:    actor.Name,
 			ActorUID:     actor.UID,
 			WorkspaceUID: current.UID,
-			ExpiresAt:    metav1.NewTime(minTime(now.Add(settings.duration), until)),
-			Until:        metav1.NewTime(until),
+			ExpiresAt:    metav1.NewTime(minTime(now.Add(settings.duration), deadline)),
+			Until:        metav1.NewTime(deadline),
 		}
 
 		encoded, err := json.Marshal(value)
@@ -180,9 +181,12 @@ func AcquireExecutorLease(
 
 // ExecutorLeaseRenewAt reads, from workspace as given (for example from the
 // informer cache), when AcquireExecutorLease would next write this Actor's
-// lease. The boolean is false when workspace holds no lease of this Actor for
-// its current incarnation, or the lease cannot be decoded.
-func ExecutorLeaseRenewAt(workspace *workspacesv1alpha1.Workspace, actorUID types.UID) (time.Time, bool) {
+// lease relative to now. A lease that extends past now+LeaseDuration (for
+// example, one held across CreateRun) is due immediately so regular
+// reconciliation restores the short grace. The boolean is false when workspace
+// holds no lease of this Actor for its current incarnation, or the lease
+// cannot be decoded.
+func ExecutorLeaseRenewAt(workspace *workspacesv1alpha1.Workspace, actorUID types.UID, now time.Time) (time.Time, bool) {
 	raw := workspace.Annotations[executorLeasePrefix+string(actorUID)]
 	if raw == "" {
 		return time.Time{}, false
@@ -193,6 +197,13 @@ func ExecutorLeaseRenewAt(workspace *workspacesv1alpha1.Workspace, actorUID type
 	err := json.Unmarshal([]byte(raw), &lease)
 	if err != nil || lease.ActorUID != actorUID || lease.WorkspaceUID != workspace.UID {
 		return time.Time{}, false
+	}
+
+	// NOTICE: AcquireExecutorLease writes whenever a lease extends past
+	// now+LeaseDuration (for example after WithLeaseDuration), so regular
+	// reconciliation tightens it back to LeaseDuration immediately.
+	if !now.IsZero() && lease.ExpiresAt.After(now.Add(LeaseDuration)) {
+		return now, true
 	}
 
 	// NOTICE: AcquireExecutorLease skips the write while the lease expires

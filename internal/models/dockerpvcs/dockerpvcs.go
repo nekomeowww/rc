@@ -87,16 +87,18 @@ func findAdoptedWarm(ctx context.Context, reader client.Reader, ws *workspacesv1
 		workspacesv1alpha1.WorkspaceManagedByLabel:  ws.Name,
 		workspacesv1alpha1.WorkspaceVolumeRoleLabel: workspacesv1alpha1.WorkspaceVolumeRoleEphemeralDocker,
 	})
-	if err == nil {
-		ephemeralName := EphemeralName(ws.Name)
-		for i := range claims.Items {
-			claim := &claims.Items[i]
-			if claim.Name == ephemeralName || IsTerminating(claim) || !IsOwnedBy(claim, ws) {
-				continue
-			}
+	if err != nil {
+		return nil, fmt.Errorf("list ephemeral Docker PVCs: %w", err)
+	}
 
-			return claim, nil
+	ephemeralName := EphemeralName(ws.Name)
+	for i := range claims.Items {
+		claim := &claims.Items[i]
+		if claim.Name == ephemeralName || IsTerminating(claim) || !IsOwnedBy(claim, ws) {
+			continue
 		}
+
+		return claim, nil
 	}
 
 	if ws.Status.PodName == "" || ws.Status.PodName == ws.Name {

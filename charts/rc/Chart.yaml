@@ -4,8 +4,8 @@ description: >-
   Official Helm chart for rc (Remote Code) Kubernetes controller manager and
   optional Data Plane Gateway
 type: application
-version: 0.67.1
-appVersion: 0.67.1
+version: 0.68.0
+appVersion: 0.68.0
 home: https://github.com/nekomeowww/rc
 sources:
   - https://github.com/nekomeowww/rc

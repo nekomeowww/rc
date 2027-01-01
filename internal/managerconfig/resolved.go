@@ -62,6 +62,15 @@ func (c *ResolvedHomeConfig) HomeVolumeMode() cfval.Field[corev1.PersistentVolum
 	return c.storage.mode
 }
 
+// ResolveTolerations joins the selected defaults with the Workspace's own placement.
+func (c *ResolvedHomeConfig) ResolveTolerations(explicit []corev1.Toleration) []corev1.Toleration {
+	if c == nil || len(c.Rollouts.WorkspaceDefaults.Tolerations) == 0 {
+		return cloneObjects(explicit)
+	}
+
+	return podspec.MergeTolerations(c.Rollouts.WorkspaceDefaults.Tolerations, explicit)
+}
+
 // DefaultWarmPool returns the pool selected by the matching Workspace defaults.
 func (c *ResolvedHomeConfig) DefaultWarmPool() string {
 	return ptr.Deref(c.Rollouts.WorkspaceDefaults.WarmPoolRef, LocalReferenceDefault{}).Name
@@ -185,7 +194,9 @@ func (r RuntimeConfig) ResolveRunnerImage(os corev1.OSName, linux cfval.Field[st
 // ForEnvironment resolves storage and images against the Environment's own metadata.
 func (c ResolvedConfig) ForEnvironment(env *workspacesv1alpha1.WorkspaceEnvironment) ResolvedEnvironmentConfig {
 	cfg := c.snapshot.Config
-	defaults, _ := cfg.Defaults.ResolveEnv(targetContext(env.ObjectMeta))
+	ctx := targetContext(env.ObjectMeta)
+	ctx.OS = env.Spec.OS
+	defaults, _ := cfg.Defaults.ResolveEnv(ctx)
 	explicit := cfval.Explicit(env.Spec.Image).When(env.Spec.Image != "")
 	runtime := cfg.Runtime
 	kube := cfval.Default(runtime.RCKubeImage).When(runtime.RCKubeImage != "")
@@ -231,6 +242,7 @@ func (t homeTarget) placement(defaults WorkspaceDefaults, dockerClass string) (c
 func (c ResolvedConfig) resolveHome(target homeTarget) *ResolvedHomeConfig {
 	cfg := c.snapshot.Config
 	// Defaults see base placement. Rollouts see placement after conditional defaults.
+	target.ctx.OS = cmp.Or(target.os, corev1.Linux)
 	base, _ := target.placement(cfg.Defaults.Workspace, cfg.Docker.RuntimeClass)
 	target.ctx.RuntimeClass = base.ToValue()
 	defaults, rules := cfg.Defaults.ResolveWorkspace(target.ctx)
@@ -244,7 +256,8 @@ func (c ResolvedConfig) resolveHome(target homeTarget) *ResolvedHomeConfig {
 	// native Windows targets. Darwin and Hyper-V VM runtimes do not support
 	// Kubernetes ServiceAccount token mounting by default, so cluster defaults
 	// are ignored there while explicit Workspace specs still win.
-	supportsDefaultAutomount := target.os != podspec.Darwin && !target.hyperVVM
+	supportsDefaultAutomount := target.os != podspec.Darwin && !target.hyperVVM &&
+		!podspec.IsHyperVVMPlacement(target.os, nil, defaults.Tolerations)
 	automountSAToken := cfval.Coalesce(
 		cfval.FromPtr(target.automountServiceAccountToken, cfval.SourceExplicit),
 		cfval.FromPtr(defaults.AutomountServiceAccountToken, cfval.SourceDefault).When(supportsDefaultAutomount),

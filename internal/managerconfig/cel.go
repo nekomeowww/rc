@@ -17,12 +17,14 @@ limitations under the License.
 package managerconfig
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"strings"
 	"sync"
 
 	"cel.dev/cel-go/cel"
+	corev1 "k8s.io/api/core/v1"
 )
 
 const (
@@ -34,6 +36,7 @@ var rolloutCELEnv = sync.OnceValues(func() (*cel.Env, error) {
 	return cel.NewEnv(
 		cel.Variable("workspace", cel.MapType(cel.StringType, cel.DynType)),
 		cel.Variable("env", cel.MapType(cel.StringType, cel.DynType)),
+		cel.Variable("os", cel.StringType),
 		cel.Variable("name", cel.StringType),
 		cel.Variable("uid", cel.StringType),
 		cel.Variable("runtimeClass", cel.StringType),
@@ -144,10 +147,12 @@ func evalWhenExpression(prog cel.Program, expr string, ctx EvalContext) bool {
 		annotations = make(map[string]string)
 	}
 
+	osName := string(cmp.Or(ctx.OS, corev1.Linux))
 	target := map[string]any{
 		"namespace":         ctx.Namespace,
 		"name":              ctx.Name,
 		"uid":               ctx.UID,
+		"os":                osName,
 		"runtimeClass":      ctx.RuntimeClass,
 		"labels":            labels,
 		"annotations":       annotations,
@@ -160,6 +165,7 @@ func evalWhenExpression(prog cel.Program, expr string, ctx EvalContext) bool {
 		"env":               target,
 		"name":              ctx.Name,
 		"uid":               ctx.UID,
+		"os":                osName,
 		"runtimeClass":      ctx.RuntimeClass,
 		"labels":            labels,
 		"annotations":       annotations,

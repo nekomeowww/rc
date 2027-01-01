@@ -199,7 +199,7 @@ match selects which Workspaces and WorkspaceWarmPools this RuntimeDefinition is 
 | `labels` | map[string]string | No | — | — | labels requires all listed label key/value pairs to match the workload. |
 | `namespaces` | []string | No | — | — | namespaces matches workload namespaces using path.Match glob patterns. |
 | `runtimeClasses` | []string | No | — | — | runtimeClasses matches effective RuntimeClass names using path.Match glob patterns (for example "sysbox-\*", "kata-\*", or "" for the default container runtime). |
-| `when` | string | No | — | — | when is an optional CEL boolean expression evaluated against the workload context (name, uid, runtimeClass, labels, annotations, env, hasGPU, hasResourceClaims, workspace — including workspace.namespace). |
+| `when` | string | No | — | — | when is an optional CEL boolean expression evaluated against the workload context (name, uid, os, runtimeClass, labels, annotations, env, hasGPU, hasResourceClaims, workspace — including workspace.namespace). |
 
 ### `spec.pod` {#runtimedefinition-spec-pod}
 

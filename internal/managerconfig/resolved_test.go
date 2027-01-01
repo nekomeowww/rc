@@ -469,3 +469,91 @@ defaults:
 		assert.NotEqual(t, before, after)
 	})
 }
+
+func TestHyperVDefaultToleration(t *testing.T) {
+	t.Parallel()
+
+	var cfg ManagerConfig
+
+	cfg.Defaults.Workspace.AutomountServiceAccountToken = new(true)
+	cfg.Defaults.Workspace.Tolerations = []corev1.Toleration{{
+		Key:   podspec.VirtualKubeletProviderKey,
+		Value: podspec.HyperVVirtualKubeletProvider,
+	}}
+	store, err := NewStore(cfg, nil, "")
+	require.NoError(t, err)
+
+	ws := new(workspacesv1alpha1.Workspace)
+	ws.Spec.OS = corev1.Windows
+	assert.False(t, store.Current().Resolved().ForWorkspace(ws).AutomountServiceAccountToken().IsSet())
+}
+
+func TestOSDefaults(t *testing.T) {
+	t.Parallel()
+
+	store, err := NewStore(ManagerConfig{}, []byte(`
+defaults:
+  workspace:
+    storage: {storageClassName: block-sc, volumeMode: Block}
+    tolerations:
+      - {key: pool, operator: Exists}
+  rules:
+    - name: linux
+      when: 'os == "linux" && workspace.os == os'
+      workspace:
+        runtimeClassName: kata
+    - name: windows
+      when: 'os == "windows" && workspace.os == os && env.os == os'
+      workspace:
+        storage: {storageClassName: windows-smb, volumeMode: Filesystem}
+        tolerations:
+          - {key: os, value: windows, effect: NoSchedule}
+          - {key: maintenance, operator: Exists, effect: NoExecute, tolerationSeconds: 30}
+      env:
+        storage: {storageClassName: windows-smb}
+    - name: clear
+      when: 'name == "clear"'
+      workspace:
+        tolerations: []
+`), "")
+	require.NoError(t, err)
+
+	view := store.Current().Resolved()
+
+	ws := new(workspacesv1alpha1.Workspace)
+	linux := view.ForWorkspace(ws)
+	assert.Equal(t, "block-sc", linux.HomeStorageClass().ToValue())
+	assert.Equal(t, corev1.PersistentVolumeBlock, linux.HomeVolumeMode().ToValue())
+	assert.Equal(t, "kata", linux.RuntimeClassName().ToValue())
+	assert.Equal(t, "kata", view.ForWarmPool(new(workspacesv1alpha1.WorkspaceWarmPool)).RuntimeClassName().ToValue())
+	assert.Equal(t, []corev1.Toleration{{Key: "pool", Operator: corev1.TolerationOpExists}}, linux.ResolveTolerations(nil))
+
+	ws.Spec.OS = corev1.Windows
+	windows := view.ForWorkspace(ws)
+	assert.Equal(t, "windows-smb", windows.HomeStorageClass().ToValue())
+	assert.Equal(t, corev1.PersistentVolumeFilesystem, windows.HomeVolumeMode().ToValue())
+	assert.Empty(t, windows.RuntimeClassName().ToValue())
+	defaults := windows.ResolveTolerations(nil)
+	require.Len(t, defaults, 2)
+
+	own := corev1.Toleration{Key: "dedicated", Operator: corev1.TolerationOpExists}
+	ws.Spec.Tolerations = []corev1.Toleration{
+		{Key: "os", Operator: corev1.TolerationOpEqual, Value: "windows", Effect: corev1.TaintEffectNoSchedule},
+		*defaults[1].DeepCopy(),
+		own,
+	}
+	before := ws.DeepCopy()
+	merged := windows.ResolveTolerations(ws.Spec.Tolerations)
+	require.Equal(t, append(defaults, own), merged)
+	*merged[1].TolerationSeconds = 60
+
+	assert.Equal(t, before, ws)
+	assert.Equal(t, defaults, windows.ResolveTolerations(nil))
+
+	ws.Name = "clear"
+	assert.Equal(t, ws.Spec.Tolerations, view.ForWorkspace(ws).ResolveTolerations(ws.Spec.Tolerations))
+
+	env := new(workspacesv1alpha1.WorkspaceEnvironment)
+	env.Spec.OS = corev1.Windows
+	assert.Equal(t, "windows-smb", view.ForEnvironment(env).StorageClass().ToValue())
+}

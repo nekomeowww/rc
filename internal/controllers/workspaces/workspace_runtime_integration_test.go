@@ -11,6 +11,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	nodev1 "k8s.io/api/node/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -415,5 +416,110 @@ var _ = Describe("Workspace watch-driven convergence", func() {
 		Consistently(func() int64 {
 			return mgrWrites.Load() - writesAtSteadyState
 		}, 1500*time.Millisecond, 100*time.Millisecond).Should(Equal(int64(0)), "steady-state Workspace must emit zero writes and zero polling")
+	})
+})
+
+// ROOT CAUSE:
+//
+// Default rules could not select the OS or supply tolerations, so Windows
+// inherited Linux Block storage. Blank Workspaces also stopped before the
+// manager could apply a configured home class. Exercise both paths through
+// admission and reconciliation with no storage or placement overrides.
+var _ = Describe("Workspace OS defaults", func() {
+	It("selects storage and placement for blank Windows and Linux Workspaces", func() {
+		Expect(repositoriesv1alpha1.AddToScheme(k8sClient.Scheme())).To(Succeed())
+
+		namespace := &corev1.Namespace{GenerateName: "os-defaults-"}
+		Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, namespace)).To(Succeed()) })
+
+		kata := &nodev1.RuntimeClass{
+			Name:    "kata",
+			Handler: "kata",
+		}
+		Expect(k8sClient.Create(ctx, kata)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, kata)).To(Succeed()) })
+
+		store, err := managerconfig.NewStore(managerconfig.ManagerConfig{}, []byte(`
+runtime:
+  runnerImage: registry.example.com/runner:linux
+  windowsRunnerImage: registry.example.com/runner:windows
+defaults:
+  workspace:
+    runtimeClassName: kata
+    storage:
+      storageClassName: block-sc
+      volumeMode: Block
+  rules:
+    - name: windows
+      when: 'os == "windows"'
+      workspace:
+        storage:
+          storageClassName: windows-smb
+          volumeMode: Filesystem
+        tolerations:
+          - key: os
+            operator: Equal
+            value: windows
+            effect: NoSchedule
+`), "")
+		Expect(err).NotTo(HaveOccurred())
+
+		reconciler := &workspacectrl.WorkspaceReconciler{
+			Client:    k8sClient,
+			APIReader: k8sClient,
+			Scheme:    k8sClient.Scheme(),
+			Config:    store,
+		}
+		for _, tc := range []struct {
+			name  string
+			os    corev1.OSName
+			class string
+			mode  corev1.PersistentVolumeMode
+		}{
+			{"windows", corev1.Windows, "windows-smb", corev1.PersistentVolumeFilesystem},
+			{"linux", "", "block-sc", corev1.PersistentVolumeBlock},
+		} {
+			By("creating a " + tc.name + " Workspace")
+			ws := &workspacesv1alpha1.Workspace{
+				Name:      tc.name,
+				Namespace: namespace.Name,
+				Spec:      workspacesv1alpha1.WorkspaceSpec{OS: tc.os},
+			}
+			Expect(k8sClient.Create(ctx, ws)).To(Succeed())
+			key := client.ObjectKeyFromObject(ws)
+			startWorkspaceRuntime(reconciler, key)
+			Expect(k8sClient.Get(ctx, key, ws)).To(Succeed())
+			Expect(ws.Spec.Tolerations).To(BeEmpty())
+			Expect(ws.Spec.Storage).To(BeNil())
+
+			claim := new(corev1.PersistentVolumeClaim)
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace.Name, Name: ws.Status.HomeVolumeClaimName}, claim)).To(Succeed())
+			Expect(claim.Spec.StorageClassName).To(HaveValue(Equal(tc.class)))
+			Expect(claim.Spec.VolumeMode).To(HaveValue(Equal(tc.mode)))
+			Expect(claim.Spec.Resources.Requests.Storage().Cmp(resource.MustParse("20Gi"))).To(BeZero())
+
+			pod := new(corev1.Pod)
+			Expect(k8sClient.Get(ctx, key, pod)).To(Succeed())
+			Expect(pod.Spec.NodeSelector).To(HaveKeyWithValue(corev1.LabelOSStable, tc.name))
+			Expect(pod.Spec.Containers).To(ContainElement(And(
+				HaveField("Name", workspaceobj.RuntimeContainerName),
+				HaveField("Image", "registry.example.com/runner:"+tc.name),
+			)))
+
+			toleration := corev1.Toleration{
+				Key:      "os",
+				Operator: corev1.TolerationOpEqual,
+				Value:    "windows",
+				Effect:   corev1.TaintEffectNoSchedule,
+			}
+			if tc.os == corev1.Windows {
+				Expect(pod.Spec.RuntimeClassName).To(BeNil())
+				Expect(pod.Spec.Tolerations).To(ContainElement(toleration))
+			} else {
+				Expect(pod.Spec.RuntimeClassName).To(HaveValue(Equal("kata")))
+				Expect(pod.Spec.Tolerations).NotTo(ContainElement(toleration))
+			}
+		}
 	})
 })

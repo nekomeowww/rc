@@ -166,6 +166,7 @@ func (b bucketSelector) resolve(ctx EvalContext) string {
 // EvalContext carries the stable attributes of one Workspace for deterministic
 // progressive rollout evaluation.
 type EvalContext struct {
+	OS                corev1.OSName
 	Namespace         string
 	Name              string
 	UID               string

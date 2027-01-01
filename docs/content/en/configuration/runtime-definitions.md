@@ -39,7 +39,7 @@ All set fields in `spec.match` must match (logical AND); omitted fields match ev
 | `namespaces` | Glob patterns against the workload <KubernetesNamespace>namespace</KubernetesNamespace> |
 | `labels` | Exact label key-value pairs that must all be present |
 | `annotations` | Exact annotation key-value pairs that must all be present |
-| `when` | CEL boolean expression with variables `name`, `uid`, `runtimeClass`, `labels`, `annotations`, `hasGPU`, `hasResourceClaims`, plus maps `workspace` and `env` (each including `namespace`) |
+| `when` | CEL boolean expression with variables `name`, `uid`, `os`, `runtimeClass`, `labels`, `annotations`, `hasGPU`, `hasResourceClaims`, plus maps `workspace` and `env` (each including `namespace`) |
 
 A <RcWorkspaceWarmPool /> matches on its own metadata, not on <RcWorkspace>Workspaces</RcWorkspace> that later claim its Pods.
 

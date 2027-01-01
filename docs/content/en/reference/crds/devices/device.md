@@ -203,7 +203,7 @@ DeviceStatus reports the observed state of a Device.
 | `accessTokenSecretName` | string | No | — | — | AccessTokenSecretName is the Secret storing the scoped bearer token for in-cluster access. |
 | `attachedWorkspaces` | []string | No | — | — | AttachedWorkspaces lists the currently verified attached Workspace names. |
 | `conditions` | [][Condition](https://pkg.go.dev/k8s.io/apimachinery/pkg/apis/meta/v1#Condition) | No | — | List type: `map` (keys: `type`) | Conditions tracks fine-grained progress for CLI spinners and controllers. |
-| `driverKind` | string | No | — | Enum: ``, `x86Sim`, `peachSim`, `android`, `qemu`, `external` | DriverKind mirrors the active oneof branch of the resolved DeviceDefinition driver. |
+| `driverKind` | string | No | — | Enum: `""`, `x86Sim`, `peachSim`, `android`, `qemu`, `external` | DriverKind mirrors the active oneof branch of the resolved DeviceDefinition driver. |
 | `endpoints` | [][object](#device-status-endpoints-items) | No | — | List type: `map` (keys: `name`) | Endpoints lists the live native protocol endpoints advertised by this Device. |
 | `lastActivityTime` | string (date-time) | No | — | — | LastActivityTime records the last observed endpoint or stream activity. |
 | `model` | string | No | — | — | Model mirrors the resolved DeviceDefinition model. |

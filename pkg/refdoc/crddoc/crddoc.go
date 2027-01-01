@@ -498,12 +498,13 @@ func appendBound(parts []string, label string, value *int64) []string {
 	return append(parts, label+": "+strconv.FormatInt(*value, 10))
 }
 
-// enumText renders a string enum value without JSON quotes.
+// enumText removes JSON quotes from nonempty strings. An empty string needs
+// its quotes so the Markdown code span has visible content.
 func enumText(raw []byte) string {
 	var text string
 
 	err := json.Unmarshal(raw, &text)
-	if err != nil {
+	if err != nil || text == "" {
 		return jsonText(raw)
 	}
 

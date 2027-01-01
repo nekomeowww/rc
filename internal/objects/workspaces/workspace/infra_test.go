@@ -368,6 +368,48 @@ docker:
 		assert.Equal(t, workspaceobj.ReasonIncompatibleRuntimeCapabilities, blocked.Reason)
 	})
 
+	// ROOT CAUSE:
+	//
+	// After a runtime change, SyncDocker reused retained Block claims even
+	// though the unprivileged Docker renderer rejects block storage.
+	// Validate the actual claim mode before publishing the Docker plan.
+	// Reference: https://github.com/nekomeowww/rc/pull/712
+	for _, name := range []string{
+		dockerpvcs.EphemeralName("ws-retained"),
+		workspaceobj.WorkspaceDockerClaimName("warm-slot"),
+	} {
+		t.Run("rejects retained Block storage on an unprivileged runtime/"+name, func(t *testing.T) {
+			t.Parallel()
+
+			raw := &workspacesv1alpha1.Workspace{
+				Name:      "ws-retained",
+				Namespace: testObjNamespace,
+				UID:       "00000000-0000-0000-0000-000000000015",
+				Spec: workspacesv1alpha1.WorkspaceSpec{
+					RuntimeClassName: ptr.To("sysbox-runc"),
+					Storage:          &workspacesv1alpha1.PersistentStorageSpec{Size: resource.MustParse("10Gi")},
+					Docker:           &workspacesv1alpha1.WorkspaceDockerSpec{Enabled: true},
+				},
+			}
+			kube := k8stest.NewFakeClient(t, raw)
+			claim := dockerpvcs.NewEphemeral(raw, "fast-iscsi", resource.MustParse("20Gi"), true)
+			claim.Name = name
+			require.NoError(t, dockerpvcs.Create(t.Context(), kube, raw, claim))
+			claim.Status.Phase = corev1.ClaimBound
+			require.NoError(t, kube.Status().Update(t.Context(), claim))
+
+			ws := New(raw)
+			ws.Plan = resolve(t, baseConfig, raw)
+			require.Equal(t, runtimedef.DockerModeUnprivileged, ws.Plan.RuntimeDef.DockerMode)
+
+			err := ws.SyncDocker(t.Context(), kube)
+			blocked, ok := conditions.AsBlockedError(err)
+			require.True(t, ok, "expected an incompatible runtime condition, got %v", err)
+			assert.Equal(t, workspaceobj.ReasonIncompatibleRuntimeCapabilities, blocked.Reason)
+			assert.Nil(t, ws.Plan.Docker)
+		})
+	}
+
 	t.Run("spec.docker.tmpfs bypasses cluster StorageClass and mounts guest memory emptyDir", func(t *testing.T) {
 		t.Parallel()
 

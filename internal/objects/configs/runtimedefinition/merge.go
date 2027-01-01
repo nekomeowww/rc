@@ -23,11 +23,10 @@ import (
 	"slices"
 	"strconv"
 
-	"golang.org/x/exp/collection/set"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/utils/ptr"
 
+	"github.com/nekomeowww/rc/internal/k8s/podspec"
 	"github.com/nekomeowww/rc/pkg/k8s/runtimedef"
 )
 
@@ -77,7 +76,7 @@ func mergeScheduling(w Workload, def runtimedef.PodRequirements, source string) 
 		maps.Copy(merged.NodeSelector, own.NodeSelector)
 	}
 
-	merged.Tolerations = uniqueTolerations(slices.Concat(def.Tolerations, own.Tolerations))
+	merged.Tolerations = podspec.MergeTolerations(def.Tolerations, own.Tolerations)
 
 	switch {
 	case own.Affinity != nil && def.Affinity != nil:
@@ -112,39 +111,4 @@ func compactJSON(v any) string {
 	}
 
 	return string(raw)
-}
-
-// uniqueTolerations keeps the first of equal tolerations, in order.
-func uniqueTolerations(tolerations []corev1.Toleration) []corev1.Toleration {
-	type key struct {
-		corev1.Toleration
-
-		seconds    int64
-		hasSeconds bool
-	}
-
-	seen := make(set.Set[key], len(tolerations))
-	out := make([]corev1.Toleration, 0, len(tolerations))
-
-	for _, toleration := range tolerations {
-		k := key{Toleration: toleration}
-		k.TolerationSeconds = nil
-		if toleration.TolerationSeconds != nil {
-			k.seconds, k.hasSeconds = *toleration.TolerationSeconds, true
-		}
-
-		if seen.Contains(k) {
-			continue
-		}
-
-		seen.Insert(k)
-
-		out = append(out, *toleration.DeepCopy())
-	}
-
-	if len(out) == 0 {
-		return nil
-	}
-
-	return out
 }

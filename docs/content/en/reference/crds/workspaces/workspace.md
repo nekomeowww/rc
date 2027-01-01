@@ -84,7 +84,7 @@ Validation rules:
 | `secretRefs` | [][object](#workspace-spec-secretrefs-items) | No | — | List type: `map` (keys: `name`) | secretRefs are projected into the Workspace runtime. |
 | `serviceAccountName` | string | No | — | — | serviceAccountName overrides the namespace rc-workspace ServiceAccount. |
 | `services` | [][object](#workspace-spec-services-items) | No | — | Max items: 16<br>List type: `map` (keys: `name`) | services are resident processes kept running in the runtime, such as an agent that serves tool calls. Each one receives the Workspace env, like a WorkspaceExec, plus RC_KUBE_SOCKET. A change replaces the runtime Pod once no execution is active. Linux and Windows runtimes only. |
-| `storage` | [object](#workspace-spec-storage) | No | — | — | storage is required for a blank Workspace. When cloning a Home environment, storage may be omitted to inherit the environment's storage shape, or set with a size at least as large as the environment's size. Increasing size after creation expands the home PersistentVolumeClaim online when the StorageClass supports volume expansion. |
+| `storage` | [object](#workspace-spec-storage) | No | — | — | storage is required for a blank Workspace unless the manager selects a default home StorageClass. With a default class, omitting storage requests a 20Gi home. When cloning a Home environment, storage may be omitted to inherit the environment's storage shape, or set with a size at least as large as the environment's size. Increasing size after creation expands the home PersistentVolumeClaim online when the StorageClass supports volume expansion. |
 | `tolerations` | [][Toleration](https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/pod-v1/#scheduling) | No | — | — | tolerations configure runtime placement. |
 | `warmPoolRef` | [object](#workspace-spec-warmpoolref) | No | — | — | warmPoolRef claims a pre-warmed Linux runtime Pod and Home PVC from the named WorkspaceWarmPool in the same namespace when starting a new Workspace, falling back to cold start when the pool is empty. |
 
@@ -399,7 +399,7 @@ WorkspaceService is one resident process that the runtime supervisor starts when
 
 ### `spec.storage` {#workspace-spec-storage}
 
-storage is required for a blank Workspace. When cloning a Home environment, storage may be omitted to inherit the environment's storage shape, or set with a size at least as large as the environment's size. Increasing size after creation expands the home PersistentVolumeClaim online when the StorageClass supports volume expansion.
+storage is required for a blank Workspace unless the manager selects a default home StorageClass. With a default class, omitting storage requests a 20Gi home. When cloning a Home environment, storage may be omitted to inherit the environment's storage shape, or set with a size at least as large as the environment's size. Increasing size after creation expands the home PersistentVolumeClaim online when the StorageClass supports volume expansion.
 
 | Field | Type | Required | Default | Validation | Description |
 | --- | --- | --- | --- | --- | --- |

@@ -25,6 +25,7 @@ import (
 	"github.com/nekomeowww/rc/pkg/k8s/conditions"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
 	"github.com/nekomeowww/rc/internal/common/lifecycle"
@@ -107,7 +108,7 @@ func resolveWorkspacePlatform(workspace *workspacesv1alpha1.Workspace, cfg Recon
 		OS: workspace.Spec.OS,
 		Placement: podspec.Placement{
 			NodeSelector:     workspace.Spec.NodeSelector,
-			Tolerations:      workspace.Spec.Tolerations,
+			Tolerations:      cfg.ResolveTolerations(workspace.Spec.Tolerations),
 			Affinity:         workspace.Spec.Affinity,
 			RuntimeClassName: cfg.RuntimeClassName().ToPtr(),
 		},
@@ -210,11 +211,18 @@ func PlanPlatform(workspace *workspacesv1alpha1.Workspace, cfg ReconciledManager
 // PlanBlankWorkspace validates and resolves storage and image defaults for a
 // Workspace without a Home environment.
 func PlanBlankWorkspace(workspace *workspacesv1alpha1.Workspace, resolved *ResolvedWorkspace) error {
-	if workspace.Spec.Storage == nil {
-		return conditions.Block("StorageRequired", "A blank Workspace requires spec.storage")
+	if workspace.Spec.Storage != nil {
+		resolved.Storage = *workspace.Spec.Storage
+	} else {
+		cfg := resolved.ManagerConfig.ResolvedHomeConfig
+		if cfg == nil || cfg.HomeStorageClass().ToValue() == "" {
+			return conditions.Block("StorageRequired", "A blank Workspace requires spec.storage or a default home StorageClass")
+		}
+
+		// Match rcctl workspace create when the manager supplies the home class.
+		resolved.Storage.Size = resource.MustParse("20Gi")
 	}
 
-	resolved.Storage = *workspace.Spec.Storage
 	resolved.DesiredImage = resolved.ManagerConfig.RunnerImage().ToValue()
 
 	if resolved.Image == "" {

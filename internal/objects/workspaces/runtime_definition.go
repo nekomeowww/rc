@@ -417,6 +417,7 @@ func (cfg ReconciledManagerConfig) RuntimeInput(defs []configsv1alpha1.RuntimeDe
 		Kind:               "WorkspaceWarmPool",
 		OS:                 corev1.Linux,
 		EvalContext:        cfg.RuntimeContext(),
+		Tolerations:        cfg.ResolveTolerations(nil),
 		HomeVolume:         homeVolumeInput{Requested: cfg.HomeVolumeMode()},
 		RuntimeDefinitions: defs,
 		GPU:                cfg.Effective.GPU,
@@ -533,7 +534,7 @@ func (cfg ReconciledManagerConfig) workspaceRuntimeInput(
 	in.Kind = "Workspace"
 	in.OS = os
 	in.NodeSelector = workspace.Spec.NodeSelector
-	in.Tolerations = workspace.Spec.Tolerations
+	in.Tolerations = cfg.ResolveTolerations(workspace.Spec.Tolerations)
 	in.Affinity = workspace.Spec.Affinity
 	in.DataPlaneEnabled = workspace.Spec.DataPlane != nil && workspace.Spec.DataPlane.Enabled
 	in.Current = runtimedefinition.Current{

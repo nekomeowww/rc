@@ -93,7 +93,7 @@ func (cfg ReconciledManagerConfig) ArchivePlacement(workspace *workspacesv1alpha
 	// RuntimeClass.
 	in := runtimeDefinitionInput{
 		NodeSelector: workspace.Spec.NodeSelector,
-		Tolerations:  workspace.Spec.Tolerations,
+		Tolerations:  cfg.ResolveTolerations(workspace.Spec.Tolerations),
 		Affinity:     workspace.Spec.Affinity,
 	}
 

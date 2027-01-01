@@ -567,6 +567,7 @@ func cloneLocalReferenceDefault(in LocalReferenceDefault) LocalReferenceDefault 
 }
 
 var fieldsWorkspaceDefaults = struct {
+	Tolerations                  cfv.Field[WorkspaceDefaults, []corev1.Toleration]
 	Image                        cfv.Field[WorkspaceDefaults, string]
 	RuntimeClassName             cfv.Field[WorkspaceDefaults, string]
 	AutomountServiceAccountToken cfv.Field[WorkspaceDefaults, bool]
@@ -574,6 +575,7 @@ var fieldsWorkspaceDefaults = struct {
 	Docker                       cfv.Field[WorkspaceDefaults, DockerDefaults]
 	WarmPoolRef                  cfv.Field[WorkspaceDefaults, LocalReferenceDefault]
 }{
+	Tolerations:                  cfvalutils.Slice("tolerations", func(c WorkspaceDefaults) []corev1.Toleration { return c.Tolerations }),
 	Image:                        cfvalutils.NonEmpty("image", func(c WorkspaceDefaults) string { return c.Image }),
 	RuntimeClassName:             cfvalutils.NonEmpty("runtimeClassName", func(c WorkspaceDefaults) string { return c.RuntimeClassName }),
 	AutomountServiceAccountToken: cfvalutils.Optional("automountServiceAccountToken", func(c WorkspaceDefaults) *bool { return c.AutomountServiceAccountToken }),
@@ -585,6 +587,7 @@ var fieldsWorkspaceDefaults = struct {
 func resolveWorkspaceDefaults[S any](layers cfval.Resolver[S, WorkspaceDefaults]) WorkspaceDefaults {
 	fields := &fieldsWorkspaceDefaults
 	return WorkspaceDefaults{
+		Tolerations:                  layers.Resolve(fields.Tolerations).Map(cloneObjects).ToValue(),
 		Image:                        layers.Resolve(fields.Image).ToValue(),
 		RuntimeClassName:             layers.Resolve(fields.RuntimeClassName).ToValue(),
 		AutomountServiceAccountToken: layers.Resolve(fields.AutomountServiceAccountToken).ToPtr(),
@@ -596,6 +599,7 @@ func resolveWorkspaceDefaults[S any](layers cfval.Resolver[S, WorkspaceDefaults]
 
 func cloneWorkspaceDefaults(in WorkspaceDefaults) WorkspaceDefaults {
 	out := in
+	out.Tolerations = cloneObjects(in.Tolerations)
 	if in.AutomountServiceAccountToken != nil {
 		out.AutomountServiceAccountToken = new(*in.AutomountServiceAccountToken)
 	}

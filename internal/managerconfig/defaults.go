@@ -21,11 +21,13 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 
 	"cel.dev/cel-go/cel"
 	"golang.org/x/exp/collection/set"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	"github.com/nekomeowww/rc/pkg/cfval"
@@ -40,7 +42,7 @@ type RuleMatcher struct {
 	MatchLabels         map[string]string `json:"matchLabels,omitempty"`
 	MatchAnnotations    map[string]string `json:"matchAnnotations,omitempty"`
 	// When is an optional CEL boolean expression evaluated against workspace/env
-	// metadata (namespace, name, uid, runtimeClass, labels, annotations) and
+	// attributes (namespace, name, uid, os, runtimeClass, labels, annotations) and
 	// top-level shorthands (ANDed with the structured matchers above).
 	When string `json:"when,omitempty"`
 	// Percentage in [0, 100]. Nil means 100% of matching targets.
@@ -185,8 +187,10 @@ type DefaultsConfig struct {
 }
 
 // WorkspaceDefaults mirrors the subset of WorkspaceSpec fields that can be
-// defaulted at the cluster level when omitted on a Workspace CR.
+// defaulted at the cluster level. The manager combines default tolerations
+// with the Workspace's own tolerations.
 type WorkspaceDefaults struct {
+	Tolerations                  []corev1.Toleration    `cfval:"clone=cloneObjects"                    json:"tolerations,omitempty"`
 	Image                        string                 `json:"image,omitempty"`
 	RuntimeClassName             string                 `json:"runtimeClassName,omitempty"`
 	AutomountServiceAccountToken *bool                  `json:"automountServiceAccountToken,omitempty"`
@@ -248,13 +252,12 @@ func (c DefaultsConfig) ResolveEnv(ctx EvalContext) (EnvDefaults, []string) {
 	return applyDefaults(c.ResolveEnvLayers(ctx), resolveEnvDefaults[string])
 }
 
-func (c DefaultsConfig) matchDefaults[T comparable](ctx EvalContext, base T, read func(DefaultRule) T) cfval.Layers[string, T] {
+func (c DefaultsConfig) matchDefaults[T interface{ empty() bool }](ctx EvalContext, base T, read func(DefaultRule) T) cfval.Layers[string, T] {
 	layers := cfval.Layers[string, T]{{Data: base}}
 
-	var empty T
 	for _, rule := range c.Rules {
 		patch := read(rule)
-		if patch == empty {
+		if patch.empty() {
 			continue
 		}
 		if ok, _ := rule.matchBucket("defaults."+rule.Name, ctx); ok {
@@ -296,6 +299,10 @@ func (c DefaultsConfig) validate(fldPath *field.Path, dockerCfg DockerConfig) fi
 func (c WorkspaceDefaults) validate(fldPath *field.Path, dockerCfg DockerConfig) field.ErrorList {
 	var errs field.ErrorList
 
+	for i, toleration := range c.Tolerations {
+		errs = append(errs, validateToleration(toleration, fldPath.Child("tolerations").Index(i))...)
+	}
+
 	if c.Storage != nil {
 		errs = append(errs, c.Storage.validate(fldPath.Child("storage"))...)
 	}
@@ -306,6 +313,48 @@ func (c WorkspaceDefaults) validate(fldPath *field.Path, dockerCfg DockerConfig)
 			true,
 			"requires docker.runtimeClass or docker.allowUnsafeDefaultRuntime",
 		))
+	}
+
+	return errs
+}
+
+func validateToleration(toleration corev1.Toleration, fldPath *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	if toleration.Key == "" {
+		if toleration.Operator != corev1.TolerationOpExists {
+			errs = append(errs, field.Required(fldPath.Child("key"), "only Exists allows an empty key"))
+		}
+	} else if problems := validation.IsQualifiedName(toleration.Key); len(problems) > 0 {
+		errs = append(errs, field.Invalid(fldPath.Child("key"), toleration.Key, strings.Join(problems, "; ")))
+	}
+
+	switch toleration.Operator {
+	case "", corev1.TolerationOpEqual:
+		if problems := validation.IsValidLabelValue(toleration.Value); len(problems) > 0 {
+			errs = append(errs, field.Invalid(fldPath.Child("value"), toleration.Value, strings.Join(problems, "; ")))
+		}
+	case corev1.TolerationOpExists:
+		if toleration.Value != "" {
+			errs = append(errs, field.Forbidden(fldPath.Child("value"), "must be empty for Exists"))
+		}
+	case corev1.TolerationOpGt, corev1.TolerationOpLt:
+		_, err := strconv.ParseInt(toleration.Value, 10, 64)
+		if err != nil || len(validation.IsValidLabelValue(toleration.Value)) != 0 {
+			errs = append(errs, field.Invalid(fldPath.Child("value"), toleration.Value, "must be an integer label value"))
+		}
+	default:
+		errs = append(errs, field.NotSupported(fldPath.Child("operator"), toleration.Operator, []corev1.TolerationOperator{
+			corev1.TolerationOpEqual,
+			corev1.TolerationOpExists,
+			corev1.TolerationOpGt,
+			corev1.TolerationOpLt,
+		}))
+	}
+
+	errs = append(errs, validateOptionalEnum(fldPath.Child("effect"), string(toleration.Effect),
+		string(corev1.TaintEffectNoSchedule), string(corev1.TaintEffectPreferNoSchedule), string(corev1.TaintEffectNoExecute))...)
+	if toleration.TolerationSeconds != nil && toleration.Effect != corev1.TaintEffectNoExecute {
+		errs = append(errs, field.Forbidden(fldPath.Child("tolerationSeconds"), "requires NoExecute"))
 	}
 
 	return errs
@@ -360,3 +409,11 @@ func cloneRules(rules []DefaultRule) []DefaultRule {
 
 	return out
 }
+
+// An explicit empty toleration list is a patch that clears inherited defaults.
+func (c WorkspaceDefaults) empty() bool {
+	return c.Tolerations == nil && c.Image == "" && c.RuntimeClassName == "" &&
+		c.AutomountServiceAccountToken == nil && c.Storage == nil && c.Docker == nil && c.WarmPoolRef == nil
+}
+
+func (c EnvDefaults) empty() bool { return c.Storage == nil }

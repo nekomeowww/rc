@@ -374,8 +374,10 @@ func BuildRuntimePod(workspace *workspacesv1alpha1.Workspace, resolved *Resolved
 		var err error
 
 		platform, err = podspec.Resolve(podspec.Target{OS: workspace.Spec.OS, Placement: podspec.Placement{
-			NodeSelector: workspace.Spec.NodeSelector, Tolerations: workspace.Spec.Tolerations,
-			Affinity: workspace.Spec.Affinity, RuntimeClassName: workspace.Spec.RuntimeClassName,
+			NodeSelector:     workspace.Spec.NodeSelector,
+			Tolerations:      resolved.ManagerConfig.ResolveTolerations(workspace.Spec.Tolerations),
+			Affinity:         workspace.Spec.Affinity,
+			RuntimeClassName: workspace.Spec.RuntimeClassName,
 		}})
 		if err != nil {
 			return nil, err
@@ -603,8 +605,11 @@ func ComputePlanFingerprint(workspace *workspacesv1alpha1.Workspace, resolved *R
 		Credentials: workspace.Spec.CredentialRefs, ServiceAccount: resolved.ServiceAccount, HomeHostPath: resolved.HomeHostPath,
 		AutomountSAToken: resolved.AutomountSAToken, Resources: podresize.NonResizableResources(resources),
 		ResourceQoSClass: resourceQoSClass(resources), ResizePolicy: workspace.Spec.ResizePolicy,
-		NodeSelector: workspace.Spec.NodeSelector, Tolerations: workspace.Spec.Tolerations,
-		Affinity: workspace.Spec.Affinity, RuntimeClassName: workspace.Spec.RuntimeClassName, Lifecycle: workspace.Spec.Lifecycle,
+		NodeSelector:      workspace.Spec.NodeSelector,
+		Tolerations:       resolved.ManagerConfig.ResolveTolerations(workspace.Spec.Tolerations),
+		Affinity:          workspace.Spec.Affinity,
+		RuntimeClassName:  workspace.Spec.RuntimeClassName,
+		Lifecycle:         workspace.Spec.Lifecycle,
 		PriorityClassName: workspace.Spec.PriorityClassName,
 		Services:          resolved.Services, ServiceEnvironment: resolved.ServiceEnvironment,
 		LXCFSDir:          resolved.LXCFSDir,

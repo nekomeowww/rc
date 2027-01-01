@@ -380,3 +380,39 @@ rollouts:
 	check.Equal([]Origin{Document}, first.Sources("rollouts.runnerImage"))
 	check.Equal([]Origin{Document}, first.Sources("rollouts.features.dockerLazy"))
 }
+
+func TestValidateWorkspaceDefaults(t *testing.T) {
+	t.Parallel()
+
+	_, err := NewStore(ManagerConfig{}, []byte(`
+defaults:
+  workspace:
+    tolerations:
+      - {operator: Equal}
+      - {key: "bad key", operator: Bad, effect: Unknown}
+      - {key: pool, value: "bad value"}
+  rules:
+    - name: invalid
+      when: 'os == 1'
+      workspace:
+        tolerations:
+          - {key: pool, operator: Exists, value: reserved}
+          - {key: pool, effect: NoSchedule, tolerationSeconds: 60}
+          - {key: pool, operator: Gt, value: large}
+`), "")
+	require.Error(t, err)
+
+	for _, path := range []string{
+		"defaults.workspace.tolerations[0].key",
+		"defaults.workspace.tolerations[1].key",
+		"defaults.workspace.tolerations[1].operator",
+		"defaults.workspace.tolerations[1].effect",
+		"defaults.workspace.tolerations[2].value",
+		"defaults.rules[0].when",
+		"defaults.rules[0].workspace.tolerations[0].value",
+		"defaults.rules[0].workspace.tolerations[1].tolerationSeconds",
+		"defaults.rules[0].workspace.tolerations[2].value",
+	} {
+		assert.ErrorContains(t, err, path)
+	}
+}

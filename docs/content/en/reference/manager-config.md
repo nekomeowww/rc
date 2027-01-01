@@ -179,7 +179,8 @@ Fallback values applied when a Workspace or WorkspaceEnvironment omits fields, p
 | Field | Type | Description |
 | --- | --- | --- |
 | `defaults.workspace.image` | string | Default Linux runner image (overrides `runtime.runnerImage`). |
-| `defaults.workspace.runtimeClassName` | string | Default RuntimeClass. |
+| `defaults.workspace.runtimeClassName` | string | Default Linux RuntimeClass. |
+| `defaults.workspace.tolerations` | array | Kubernetes tolerations to add before the Workspace's own tolerations. A matching rule can replace the list or clear it with `[]`. |
 | `defaults.workspace.automountServiceAccountToken` | bool | Default <KubernetesServiceAccount /> token automount. Applies to Linux and native Windows Workspaces; Darwin and Hyper-V VMs stay `false` unless explicitly set on the Workspace. |
 | `defaults.workspace.storage.storageClassName` | string | Default home StorageClass. |
 | `defaults.workspace.storage.volumeMode` | string | `Filesystem` or `Block`. |
@@ -194,6 +195,8 @@ Fallback values applied when a Workspace or WorkspaceEnvironment omits fields, p
 | `defaults.env.storage.volumeMode` | string | `Filesystem` or `Block`. |
 
 ### `defaults.rules[]` {#defaults-rules}
+
+The CEL string `os` is the target operating system (`linux`, `windows`, or `darwin`). It defaults to `linux`. The maps expose the same value as `workspace.os` and `env.os`.
 
 Each entry combines the [Rule matcher](#rule-matcher) fields with a `workspace` overlay (`defaults.workspace` schema) and an `env` overlay (`defaults.env` schema).
 
@@ -227,7 +230,7 @@ Shared by `defaults.rules[]` and all rollout rules. All set fields must match (l
 | `matchRuntimeClasses` | []string | Glob patterns matched against the RuntimeClass name. |
 | `matchLabels` | map[string]string | Exact label key-value pairs that must be present. |
 | `matchAnnotations` | map[string]string | Exact annotation key-value pairs that must be present. |
-| `when` | string | CEL boolean expression (cost limit `1000`); variables: `name`, `uid`, `runtimeClass`, `labels`, `annotations`, `hasGPU`, `hasResourceClaims`, plus maps `workspace` and `env` (including `namespace`). Compile errors reject the document. |
+| `when` | string | CEL boolean expression (cost limit `1000`); variables: `name`, `uid`, `os`, `runtimeClass`, `labels`, `annotations`, `hasGPU`, `hasResourceClaims`, plus maps `workspace` and `env` (including `namespace`). Compile errors reject the document. |
 | `percentage` | int | `0` to `100` (omitted = all matching objects). |
 | `bucketBy` | string | Stable hash key for `percentage`: `workspace.uid` (default), `workspace.name`, `namespace`, `label:<key>`, or `annotation:<key>`. Missing label/annotation falls back to UID. |
 

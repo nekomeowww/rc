@@ -352,7 +352,9 @@ type WorkspaceSpec struct {
 	// +optional
 	ImagePullSecrets []corev1.LocalObjectReference `json:"imagePullSecrets,omitempty"`
 
-	// storage is required for a blank Workspace. When cloning a Home
+	// storage is required for a blank Workspace unless the manager selects a
+	// default home StorageClass. With a default class, omitting storage requests
+	// a 20Gi home. When cloning a Home
 	// environment, storage may be omitted to inherit the environment's storage
 	// shape, or set with a size at least as large as the environment's size.
 	// Increasing size after creation expands the home PersistentVolumeClaim

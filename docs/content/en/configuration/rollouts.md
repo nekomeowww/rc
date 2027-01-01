@@ -65,7 +65,7 @@ Evaluation semantics (`ResolveForWorkspaceWithDefaults` and `selectValue` in [`r
 | `matchNamespaces` | Glob patterns against <RcWorkspace /> <KubernetesNamespace>namespace</KubernetesNamespace> (e.g., `["canary-*"]`) |
 | `matchLabels` | Exact label key-value pairs on the Workspace |
 | `matchAnnotations` | Exact annotation key-value pairs on the Workspace |
-| `when` | CEL boolean expression (cost limit `1000`); variables: `name`, `uid`, `runtimeClass`, `labels`, `annotations`, `hasGPU`, `hasResourceClaims`, and maps `workspace` / `env` (each with `namespace`). Compile errors reject the document. |
+| `when` | CEL boolean expression (cost limit `1000`); variables: `name`, `uid`, `os`, `runtimeClass`, `labels`, `annotations`, `hasGPU`, `hasResourceClaims`, and maps `workspace` / `env` (each with `namespace`). Compile errors reject the document. |
 | `percentage` (`0` to `100`) | Deterministic share of Workspaces passing all other matchers; omitted means `100` |
 | `bucketBy` | Hash key for `percentage`: `workspace.uid` (default), `workspace.name`, `namespace`, `label:<key>`, or `annotation:<key>`. Missing label/annotation falls back to UID. |
 

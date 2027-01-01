@@ -164,6 +164,48 @@ defaults:
 
 All matching rules apply in list order; later rules override earlier ones.
 
+### Select Windows storage and tolerations by OS
+
+Use `os` to select a different home volume and tolerate the Windows node taint.
+Set the following fields under `managerConfig.config` in Helm values. Replace the
+image and class names with those for your cluster.
+
+```yaml
+runtime:
+  windowsRunnerImage: registry.example.com/runner:windows
+defaults:
+  workspace:
+    runtimeClassName: kata
+    storage:
+      storageClassName: block-sc
+      volumeMode: Block
+  rules:
+    - name: windows
+      when: 'os == "windows"'
+      workspace:
+        storage:
+          storageClassName: windows-smb
+          volumeMode: Filesystem
+        tolerations:
+          - key: os
+            operator: Equal
+            value: windows
+            effect: NoSchedule
+```
+
+Run `rcctl workspace create example --os windows`. A Workspace with no OS
+uses Linux. The same CEL variable selects `env` defaults from a
+WorkspaceEnvironment's own OS.
+
+A rule that sets `tolerations` replaces the previous default list. Use `[]`
+to clear it. The manager adds the Workspace's own tolerations after the
+defaults and keeps the first copy of each duplicate.
+
+For a blank Workspace submitted without `spec.storage`, the manager requests
+a 20Gi home if it selects a default StorageClass. Without a default class,
+supply `spec.storage`. This also applies to existing blank Workspaces that
+were waiting for storage.
+
 ### Turn on S3 archiving {#turn-on-s3-archiving}
 
 ```yaml

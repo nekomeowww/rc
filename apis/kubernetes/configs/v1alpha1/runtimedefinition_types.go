@@ -47,7 +47,7 @@ type RuntimeDefinitionMatch struct {
 	Annotations map[string]string `json:"annotations,omitempty"`
 
 	// when is an optional CEL boolean expression evaluated against the workload
-	// context (name, uid, runtimeClass, labels, annotations, env, hasGPU,
+	// context (name, uid, os, runtimeClass, labels, annotations, env, hasGPU,
 	// hasResourceClaims, workspace — including workspace.namespace).
 	// +optional
 	When string `json:"when,omitempty"`

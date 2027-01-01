@@ -22,7 +22,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -31,7 +34,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/nekomeowww/rc/apis/kubernetes/metadata"
 	workspacesv1alpha1 "github.com/nekomeowww/rc/apis/kubernetes/workspaces/v1alpha1"
@@ -224,4 +229,83 @@ func TestRuntimeResultReadsTheSupervisor(t *testing.T) {
 	processes := &ProcessClient{Kube: kube, Runtime: podexec.NewKubeRuntime(stateExecutor{state: processwire.State{Phase: supervisorPhaseExited, ExitCode: &zero}})}
 	known, _ := processes.RuntimeResult(t.Context(), replaced)
 	assert.False(t, known, "never report a result from a replacement runtime")
+}
+
+// ROOT CAUSE:
+//
+// Logs took a non-following snapshot as soon as the reader ran, then deleted
+// it. A partial transcript or a failed reader's diagnostics looked successful.
+//
+// Wait for the one-shot reader to succeed before requesting its logs.
+func TestOfflineLogs(t *testing.T) {
+	t.Parallel()
+
+	for _, phase := range []corev1.PodPhase{corev1.PodSucceeded, corev1.PodFailed} {
+		t.Run(string(phase), func(t *testing.T) {
+			t.Parallel()
+
+			scheme := runtime.NewScheme()
+			require.NoError(t, corev1.AddToScheme(scheme))
+			require.NoError(t, workspacesv1alpha1.AddToScheme(scheme))
+
+			workspace := &workspacesv1alpha1.Workspace{
+				Name:      testInventoryWorkspace,
+				Namespace: testInventoryNamespace,
+			}
+			process := &workspacesv1alpha1.WorkspaceExec{
+				Name:      "process",
+				Namespace: workspace.Namespace,
+				Spec: workspacesv1alpha1.WorkspaceExecSpec{
+					TargetRef: workspacesv1alpha1.WorkspaceExecTargetReference{
+						Kind: workspacesv1alpha1.WorkspaceExecTargetWorkspace,
+						Name: workspace.Name,
+					},
+				},
+			}
+
+			var observations atomic.Int32
+
+			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					err := c.Get(ctx, key, obj, opts...)
+					if err != nil {
+						return err
+					}
+					if reader, ok := obj.(*corev1.Pod); ok {
+						reader.Status.Phase = phase
+						if observations.Add(1) == 1 && phase == corev1.PodSucceeded {
+							reader.Status.Phase = corev1.PodRunning
+						}
+					}
+
+					return nil
+				},
+			}).Build()
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, "first")
+				if observations.Load() > 1 {
+					_, _ = io.WriteString(w, " last")
+				}
+			}))
+			defer server.Close()
+
+			processes := &ProcessClient{Kube: kube, Config: &rest.Config{Host: server.URL}}
+
+			var output bytes.Buffer
+
+			err := processes.Logs(t.Context(), process, &output, io.Discard)
+			if phase == corev1.PodFailed {
+				require.ErrorContains(t, err, "log helper Pod")
+				assert.Empty(t, output.String())
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, "first last", output.String())
+			}
+
+			pods := new(corev1.PodList)
+			require.NoError(t, kube.List(t.Context(), pods))
+			assert.Empty(t, pods.Items)
+		})
+	}
 }

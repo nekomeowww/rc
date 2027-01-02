@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.68.0](https://github.com/nekomeowww/rc/compare/v0.67.1...v0.68.0) (2027-01-01)
+
+
+### Features
+
+* **managerconfig:** select Workspace storage and tolerations by OS ([#767](https://github.com/nekomeowww/rc/issues/767)) ([fa5ccda](https://github.com/nekomeowww/rc/commit/fa5ccda138d9b348fe9b7f96d12f69d53d730d91))
+
 ## [0.67.1](https://github.com/nekomeowww/rc/compare/v0.67.0...v0.67.1) (2026-12-31)
 
 
